@@ -274,6 +274,14 @@ function rejectedStatus(url, options) {
   });
 }
 
+test("refuses a non-loopback bind before opening the store", async (t) => {
+  const parts = fixture(t);
+  await assert.rejects(
+    startHostServer({ home: parts.home, uiDir: parts.uiDir, host: "0.0.0.0" }),
+    (error) => error.code === "E_HOST_BIND" && /non-loopback/.test(error.message),
+  );
+});
+
 test("health is public, login sets an HttpOnly cookie and 401s are JSON", async (t) => {
   const parts = fixture(t);
   const server = await start(t, parts);

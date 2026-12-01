@@ -35,6 +35,19 @@ const DEFAULT_RELAY_PORT = 8797;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_PENDING_LINE_BYTES = 1024 * 1024;
 const MAX_PANES = 255;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+/** The host is loopback-only by contract; a remote bind needs a separate decision. */
+function requireLoopbackHost(host: string): string {
+  if (!LOOPBACK_HOSTS.has(host)) {
+    throw new TermError(
+      "E_HOST_BIND",
+      `refusing non-loopback bind '${host}': the host serves credentials and PTY/SSH sessions`,
+      { status: 500 },
+    );
+  }
+  return host;
+}
 
 type Send = (payload: unknown) => void;
 
@@ -279,6 +292,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   if (typeof options.uiDir !== "string" || options.uiDir.length === 0) {
     throw new TermError("E_HOST_BIND", "uiDir is required", { status: 500 });
   }
+  const bindHost = requireLoopbackHost(options.host ?? "127.0.0.1");
   const log = options.log ?? (() => {});
   const ownsStore = options.store === undefined;
   const store = options.store ?? new TermStore({ home: options.home });
@@ -867,7 +881,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     host = await createLoopbackHost({
       appName: "sure-agent-term",
       uiDir: options.uiDir,
-      host: options.host ?? "127.0.0.1",
+      host: bindHost,
       port: options.port ?? DEFAULT_UI_PORT,
       relayPort: options.relayPort ?? DEFAULT_RELAY_PORT,
       noOpen: options.noOpen ?? true,
