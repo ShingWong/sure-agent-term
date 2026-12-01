@@ -1,7 +1,7 @@
 {
   "name": "@shing.wong/sure-agent-term-host-node",
-  "version": "0.1.0",
-  "description": "Host port interfaces for sure-agent-term (PTY, SSH, vault, brain)",
+  "version": "0.2.0",
+  "description": "Host port implementations for sure-agent-term (SQLite store, vault, auth, fencing, PTY, SSH, brain, server, updater)",
   "type": "module",
   "license": "MIT",
   "private": false,
@@ -10,9 +10,9 @@
   },
   "exports": {
     ".": {
-      "types": "./dist/ports.d.ts",
-      "import": "./dist/ports.js",
-      "default": "./dist/ports.js"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     }
   },
   "files": [
@@ -22,8 +22,12 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@shing.wong/sure-state": "^0.1.10",
     "@shing.wong/sure-wasm-helper": "^0.1.3",
     "node-pty": "^1.1.0",
     "ssh2": "^1.17.0"
+  },
+  "devDependencies": {
+    "ws": "^8.23.1"
   }
 }

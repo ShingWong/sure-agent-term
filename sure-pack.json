@@ -1,0 +1,13 @@
+{
+  "app": "sure-agent-term",
+  "entry": "packages/cli/src/index.ts",
+  "uiDir": "ui",
+  "core": "packages/core/dist/core.wasm",
+  "out": "dist/sure-agent-term",
+  "envCore": "SURE_TERM_CORE_WASM",
+  "envBuild": "SURE_TERM_BUILD",
+  "envUi": "SURE_TERM_UI_DIR",
+  "envLaunch": "SURE_TERM_LAUNCH_ARGS",
+  "noArgsArgs": "serve --ui --ui-dir {uiDir}",
+  "external": ["node-pty"]
+}

@@ -1,0 +1,635 @@
+// SPDX-License-Identifier: MIT
+// Host server behaviour: login/401/cookie session, hosts/groups/scriptlets,
+// vault keys without plaintext, Origin and cookie checks on the relay,
+// authenticated WebSocket traffic, fence 409, resize/group, pane cleanup,
+// buffer bounds and no secret in responses or logs.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { WebSocket } from "ws";
+
+import { startHostServer, TermAuth, TermStore, Vault } from "../dist/index.js";
+
+const EMAIL = "admin@example.com";
+const PASSWORD = ["Local", "Admin", "1"].join("");
+const WRONG_PASSWORD = `${PASSWORD}-wrong`;
+const SECRET = ["top", "secret", "value", "123"].join("-");
+
+class FakeHandle {
+  constructor(pid = 4100) {
+    this.pid = pid;
+    this.data = new Set();
+    this.exit = new Set();
+    this.writes = [];
+    this.resizes = [];
+    this.kills = [];
+    this.exited = false;
+  }
+
+  write(bytes) {
+    if (this.exited) throw Object.assign(new Error("closed"), { code: "E_PTY_CLOSED" });
+    this.writes.push(Buffer.from(bytes));
+  }
+
+  resize(cols, rows) {
+    this.resizes.push([cols, rows]);
+  }
+
+  kill(signal = "SIGTERM") {
+    if (this.exited) return;
+    this.kills.push(signal);
+    this.emitExit(0, null);
+  }
+
+  onData(listener) {
+    this.data.add(listener);
+    return () => this.data.delete(listener);
+  }
+
+  onExit(listener) {
+    this.exit.add(listener);
+    return () => this.exit.delete(listener);
+  }
+
+  emitData(value) {
+    const bytes = Buffer.isBuffer(value) ? value : Buffer.from(value, "utf8");
+    for (const listener of [...this.data]) listener(bytes);
+  }
+
+  emitExit(exitCode, signal) {
+    if (this.exited) return;
+    this.exited = true;
+    for (const listener of [...this.exit]) listener(exitCode, signal);
+    this.exit.clear();
+  }
+}
+
+class FakePtyPort {
+  constructor() {
+    this.spawned = [];
+    this.handles = [];
+  }
+
+  async available() {
+    return true;
+  }
+
+  async spawn(options) {
+    this.spawned.push(options);
+    const handle = new FakeHandle(4100 + this.handles.length);
+    this.handles.push(handle);
+    return handle;
+  }
+}
+
+class FakeSshPort {
+  constructor() {
+    this.connections = [];
+  }
+
+  async connect(options) {
+    const stream = new FakeHandle(5100 + this.connections.length);
+    const session = {
+      id: `fake-ssh-${this.connections.length}`,
+      write: (bytes) => stream.write(bytes),
+      resize: (cols, rows) => stream.resize(cols, rows),
+      close: async () => stream.kill("SIGTERM"),
+      onData: (listener) => stream.onData(listener),
+      onExit: (listener) => stream.onExit((code) => listener(String(code))),
+    };
+    this.connections.push({ options, session, stream });
+    return session;
+  }
+}
+
+function fixture(t) {
+  const home = mkdtempSync(join(tmpdir(), "sure-term-server-"));
+  const uiDir = join(home, "ui");
+  mkdirSync(uiDir, { recursive: true });
+  writeFileSync(join(uiDir, "index.html"), "<!doctype html><title>fixture</title>");
+  const store = new TermStore({ home });
+  const vault = new Vault(store);
+  const pty = new FakePtyPort();
+  const ssh = new FakeSshPort();
+  const logs = [];
+  t.after(() => {
+    store.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  return { home, uiDir, store, vault, pty, ssh, logs };
+}
+
+async function start(t, parts) {
+  const auth = await TermAuth.create({
+    env: { SURE_TERM_ADMIN_EMAIL: EMAIL, SURE_TERM_ADMIN_PASSWORD: PASSWORD },
+  });
+  const server = await startHostServer({
+    uiDir: parts.uiDir,
+    home: parts.home,
+    store: parts.store,
+    vault: parts.vault,
+    pty: parts.pty,
+    ssh: parts.ssh,
+    auth,
+    port: 0,
+    relayPort: 0,
+    noOpen: true,
+    log: (message) => parts.logs.push(message),
+  });
+  t.after(async () => {
+    await server.close();
+  });
+  return server;
+}
+
+function base(server) {
+  return server.uiUrl.replace(/\/$/, "");
+}
+
+async function api(server, path, options = {}) {
+  const headers = {};
+  if (options.cookie) headers.cookie = options.cookie;
+  if (options.body !== undefined) headers["content-type"] = "application/json";
+  const response = await fetch(`${base(server)}${path}`, {
+    method: options.method ?? "GET",
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+  const text = await response.text();
+  let json = null;
+  try {
+    json = text.length === 0 ? null : JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return {
+    status: response.status,
+    headers: response.headers,
+    text,
+    json,
+    cookie: (response.headers.getSetCookie?.() ?? [])[0],
+  };
+}
+
+async function login(server) {
+  const response = await api(server, "/api/auth/login", {
+    method: "POST",
+    body: { email: EMAIL, password: PASSWORD },
+  });
+  assert.equal(response.status, 200);
+  return response.cookie.split(";")[0];
+}
+
+class Client {
+  constructor(ws) {
+    this.ws = ws;
+    this.messages = [];
+    this.waiters = [];
+    ws.on("message", (data, isBinary) => {
+      const value = isBinary ? Buffer.from(data) : data.toString("utf8");
+      this.messages.push(value);
+      this.#flush();
+    });
+    ws.on("close", () => {
+      for (const waiter of this.waiters.splice(0)) waiter.reject(new Error("socket closed"));
+    });
+  }
+
+  #flush() {
+    for (const waiter of [...this.waiters]) {
+      const index = this.messages.findIndex(waiter.predicate);
+      if (index >= 0) {
+        const [value] = this.messages.splice(index, 1);
+        this.waiters.splice(this.waiters.indexOf(waiter), 1);
+        waiter.resolve(value);
+      }
+    }
+  }
+
+  next(predicate, timeoutMs = 2000) {
+    return new Promise((resolve, reject) => {
+      const waiter = { predicate, resolve, reject };
+      this.waiters.push(waiter);
+      this.#flush();
+      setTimeout(() => {
+        const at = this.waiters.indexOf(waiter);
+        if (at >= 0) {
+          this.waiters.splice(at, 1);
+          reject(new Error("timed out waiting for a websocket message"));
+        }
+      }, timeoutMs);
+    });
+  }
+
+  json(predicate, timeoutMs) {
+    return this.next((value) => {
+      if (typeof value !== "string") return false;
+      try {
+        return predicate(JSON.parse(value));
+      } catch {
+        return false;
+      }
+    }, timeoutMs).then((value) => JSON.parse(value));
+  }
+
+  binary(predicate = () => true, timeoutMs) {
+    return this.next(
+      (value) => Buffer.isBuffer(value) && predicate(value),
+      timeoutMs,
+    );
+  }
+}
+
+function openClient(server, cookie, origin) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(server.relayUrl, {
+      headers: { cookie },
+      ...(origin === undefined ? {} : { origin }),
+    });
+    ws.once("open", () => resolve(new Client(ws)));
+    ws.once("error", reject);
+  });
+}
+
+function rejectedStatus(url, options) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, options);
+    ws.once("unexpected-response", (_req, response) => {
+      const status = response.statusCode;
+      ws.terminate();
+      resolve(status);
+    });
+    ws.once("open", () => {
+      ws.terminate();
+      reject(new Error("the upgrade unexpectedly succeeded"));
+    });
+    ws.once("error", () => {
+      // `unexpected-response` is the expected path; ignore the socket error.
+    });
+    setTimeout(() => reject(new Error("timed out waiting for a rejected upgrade")), 2000);
+  });
+}
+
+test("refuses a non-loopback bind before opening the store", async (t) => {
+  const parts = fixture(t);
+  await assert.rejects(
+    startHostServer({ home: parts.home, uiDir: parts.uiDir, host: "0.0.0.0" }),
+    (error) => error.code === "E_HOST_BIND" && /non-loopback/.test(error.message),
+  );
+});
+
+test("health is public, login sets an HttpOnly cookie and 401s are JSON", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+
+  const health = await api(server, "/api/health");
+  assert.equal(health.status, 200);
+  assert.equal(health.json.status, "ok");
+  assert.equal(health.text.includes("token"), false);
+
+  const anonymous = await api(server, "/api/hosts");
+  assert.equal(anonymous.status, 401);
+  assert.equal(anonymous.json.code, "E_AUTH_DENIED");
+  assert.equal(anonymous.headers.get("www-authenticate"), null);
+
+  const wrong = await api(server, "/api/auth/login", {
+    method: "POST",
+    body: { email: EMAIL, password: WRONG_PASSWORD },
+  });
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.json.code, "E_AUTH_DENIED");
+  assert.equal(wrong.text.includes(WRONG_PASSWORD), false);
+
+  const ok = await api(server, "/api/auth/login", {
+    method: "POST",
+    body: { email: EMAIL, password: PASSWORD },
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.identity.metadata.email, EMAIL);
+  assert.equal(ok.text.includes("token"), false);
+  assert.equal(ok.text.includes(PASSWORD), false);
+  assert.match(ok.cookie, /sure_term_session=/);
+  assert.match(ok.cookie, /HttpOnly/);
+  assert.match(ok.cookie, /SameSite=Lax/);
+
+  const cookie = ok.cookie.split(";")[0];
+  const session = await api(server, "/api/auth/session", { cookie });
+  assert.equal(session.status, 200);
+  assert.equal(session.json.identity.metadata.email, EMAIL);
+  assert.equal(session.text.includes("token"), false);
+
+  const hosts = await api(server, "/api/hosts", { cookie });
+  assert.equal(hosts.status, 200);
+  assert.deepEqual(hosts.json.hosts, []);
+
+  const logout = await api(server, "/api/auth/logout", { method: "POST", cookie });
+  assert.equal(logout.status, 200);
+  assert.match(logout.cookie, /Max-Age=0/);
+  const after = await api(server, "/api/auth/session", { cookie });
+  assert.equal(after.status, 401);
+
+  for (const line of parts.logs) {
+    assert.equal(line.includes(PASSWORD), false);
+    assert.equal(line.includes(EMAIL), false);
+  }
+});
+
+test("hosts, groups and scriptlets validate input and never interpolate SQL", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+
+  const created = await api(server, "/api/hosts", {
+    method: "POST",
+    cookie,
+    body: { name: "dev", kind: "ssh", address: "127.0.0.1", port: 22, username: "dev" },
+  });
+  assert.equal(created.status, 201);
+  const hostId = created.json.host.id;
+
+  const duplicate = await api(server, "/api/hosts", {
+    method: "POST",
+    cookie,
+    body: { name: "dev", kind: "ssh", address: "127.0.0.1", port: 22, username: "dev" },
+  });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.json.code, "E_STORE_CONFLICT");
+
+  const invalid = await api(server, "/api/hosts", {
+    method: "POST",
+    cookie,
+    body: { name: "bad", kind: "ssh", address: "127.0.0.1", port: 0, username: "dev" },
+  });
+  assert.equal(invalid.status, 400);
+
+  const quoted = await api(server, "/api/hosts", {
+    method: "POST",
+    cookie,
+    body: {
+      name: "quote'; DROP TABLE hosts; --",
+      kind: "ssh",
+      address: "127.0.0.1",
+      port: 22,
+      username: "dev",
+    },
+  });
+  assert.equal(quoted.status, 201);
+  const listed = await api(server, "/api/hosts", { cookie });
+  assert.equal(listed.json.hosts.length, 2);
+
+  const group = await api(server, "/api/groups", {
+    method: "POST",
+    cookie,
+    body: { name: "lab" },
+  });
+  assert.equal(group.status, 201);
+  const groupId = group.json.group.id;
+  const added = await api(server, `/api/groups/${groupId}/hosts`, {
+    method: "POST",
+    cookie,
+    body: { hostId },
+  });
+  assert.equal(added.status, 200);
+  const members = await api(server, `/api/groups/${groupId}/hosts`, { cookie });
+  assert.deepEqual(members.json.hosts.map((host) => host.id), [hostId]);
+  const removed = await api(server, `/api/groups/${groupId}/hosts/${hostId}`, {
+    method: "DELETE",
+    cookie,
+  });
+  assert.equal(removed.status, 200);
+
+  const scriptlet = await api(server, "/api/scriptlets", {
+    method: "POST",
+    cookie,
+    body: { name: "build", mode: "manual", body: "npm test" },
+  });
+  assert.equal(scriptlet.status, 201);
+  const scripts = await api(server, "/api/scriptlets", { cookie });
+  assert.deepEqual(scripts.json.scriptlets.map((item) => item.name), ["build"]);
+
+  const gone = await api(server, `/api/hosts/${hostId}`, { method: "DELETE", cookie });
+  assert.equal(gone.status, 200);
+  const missing = await api(server, `/api/hosts/${hostId}`, { method: "DELETE", cookie });
+  assert.equal(missing.status, 404);
+});
+
+test("vault keys never return plaintext and stay locked until unlocked", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+
+  const locked = await api(server, "/api/keys", { cookie });
+  assert.equal(locked.status, 423);
+  assert.equal(locked.json.code, "E_VAULT_LOCKED");
+
+  const unlocked = await api(server, "/api/vault/unlock", {
+    method: "POST",
+    cookie,
+    body: { passphrase: "correct horse battery staple" },
+  });
+  assert.equal(unlocked.status, 200);
+  assert.equal(unlocked.json.unlocked, true);
+
+  assert.equal((await api(server, "/api/vault/lock", { method: "POST", cookie })).status, 200);
+  const wrong = await api(server, "/api/vault/unlock", {
+    method: "POST",
+    cookie,
+    body: { passphrase: "wrong-passphrase" },
+  });
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.json.code, "E_VAULT_DECRYPT");
+  assert.equal(
+    (await api(server, "/api/vault/unlock", {
+      method: "POST",
+      cookie,
+      body: { passphrase: "correct horse battery staple" },
+    })).status,
+    200,
+  );
+
+  const stored = await api(server, "/api/keys/api-token", {
+    method: "PUT",
+    cookie,
+    body: { value: SECRET },
+  });
+  assert.equal(stored.status, 200);
+  assert.equal(stored.text.includes(SECRET), false);
+
+  const keys = await api(server, "/api/keys", { cookie });
+  assert.equal(keys.status, 200);
+  assert.deepEqual(keys.json.keys.map((key) => key.name), ["api-token"]);
+  assert.equal(keys.json.keys[0].value, null);
+  assert.equal(keys.text.includes(SECRET), false);
+
+  const record = parts.store.secrets.get("api-token");
+  assert.equal(record.ciphertext.includes(SECRET), false);
+  const raw = JSON.stringify(record);
+  assert.equal(raw.includes(SECRET), false);
+
+  const lockedAgain = await api(server, "/api/vault/lock", { method: "POST", cookie });
+  assert.equal(lockedAgain.status, 200);
+  const after = await api(server, "/api/keys", { cookie });
+  assert.equal(after.status, 423);
+
+  for (const line of parts.logs) {
+    assert.equal(line.includes(SECRET), false);
+    assert.equal(line.includes("correct horse battery staple"), false);
+  }
+});
+
+test("the relay rejects missing/foreign origins and missing sessions", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const origin = `http://127.0.0.1:${server.uiPort}`;
+
+  assert.equal(await rejectedStatus(server.relayUrl, { headers: { cookie } }), 403);
+  assert.equal(
+    await rejectedStatus(server.relayUrl, {
+      headers: { cookie },
+      origin: "http://evil.example:9999",
+    }),
+    403,
+  );
+  assert.equal(
+    await rejectedStatus(server.relayUrl, { origin }),
+    401,
+  );
+
+  const client = await openClient(server, cookie, origin);
+  await client.ws.close();
+});
+
+test("SURE_TERM_ALLOWED_ORIGINS extends the origin allow list", async (t) => {
+  const previous = process.env.SURE_TERM_ALLOWED_ORIGINS;
+  process.env.SURE_TERM_ALLOWED_ORIGINS = "http://allowed.example:3210";
+  t.after(() => {
+    if (previous === undefined) delete process.env.SURE_TERM_ALLOWED_ORIGINS;
+    else process.env.SURE_TERM_ALLOWED_ORIGINS = previous;
+  });
+
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const client = await openClient(server, cookie, "http://allowed.example:3210");
+  await client.ws.close();
+
+  assert.equal(
+    await rejectedStatus(server.relayUrl, {
+      headers: { cookie },
+      origin: "http://other.example:3210",
+    }),
+    403,
+  );
+});
+
+test("authenticated writes are fenced, resize/group round-trip and output is binary", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const origin = `http://127.0.0.1:${server.uiPort}`;
+  const client = await openClient(server, cookie, origin);
+  t.after(() => client.ws.terminate());
+
+  const created = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  assert.equal(created.status, 201);
+  const paneId = created.json.pane.id;
+  assert.equal(parts.pty.spawned.length, 1);
+  assert.equal(parts.pty.spawned[0].cols, 80);
+  const handle = parts.pty.handles[0];
+
+  client.ws.send(JSON.stringify({ type: "write", pane: paneId, seq: 1, b64: Buffer.from("ls\n").toString("base64") }));
+  const greeting = await client.json((message) => message.type === "status" && typeof message.socket === "string");
+  assert.match(greeting.socket, /^ws_/);
+  assert.equal(handle.writes.length, 1);
+  assert.equal(handle.writes[0].toString(), "ls\n");
+
+  client.ws.send(JSON.stringify({ type: "write", pane: paneId, seq: 1, b64: Buffer.from("dup\n").toString("base64") }));
+  const stale = await client.json((message) => message.code === "stale");
+  assert.equal(stale.status, 409);
+  assert.equal(stale.expected, 2);
+  assert.equal(stale.got, 1);
+  assert.equal(handle.writes.length, 1);
+
+  client.ws.send(JSON.stringify({ type: "resize", pane: paneId, cols: 100, rows: 40 }));
+  const resized = await client.json((message) => message.state === "resized");
+  assert.equal(resized.cols, 100);
+  assert.deepEqual(handle.resizes.at(-1), [100, 40]);
+
+  client.ws.send(JSON.stringify({ type: "group", group: 5, b64: Buffer.from("grp").toString("base64") }));
+  const groupFrame = await client.binary((frame) => frame[0] === 0x02);
+  assert.deepEqual(groupFrame, Buffer.from([0x02, 0x05, ...Buffer.from("grp")]));
+
+  handle.emitData("hello\r\nworld\r\n");
+  const dataFrame = await client.binary((frame) => frame[0] === 0x00 && frame[1] === paneId);
+  assert.equal(dataFrame.subarray(2).toString(), "hello\r\nworld\r\n");
+
+  const buffer = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
+  assert.equal(buffer.status, 200);
+  assert.deepEqual(buffer.json.lines, ["hello", "world"]);
+
+  const cleared = await api(server, "/api/buffer/clear", {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(cleared.status, 200);
+  const empty = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
+  assert.deepEqual(empty.json.lines, []);
+
+  client.ws.close();
+  const started = Date.now();
+  while (!handle.kills.includes("SIGTERM")) {
+    if (Date.now() - started > 2000) throw new Error("onWsClose did not kill the pane");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const panes = await api(server, "/api/panes", { cookie });
+  assert.deepEqual(panes.json.panes, []);
+});
+
+test("buffer stops at 2000 lines, reports 507 and clears", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const origin = `http://127.0.0.1:${server.uiPort}`;
+  const client = await openClient(server, cookie, origin);
+  t.after(() => client.ws.terminate());
+
+  const created = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  const paneId = created.json.pane.id;
+  const handle = parts.pty.handles[0];
+  // The first client message binds the socket to the pane, so relay errors are
+  // delivered to this connection.
+  client.ws.send(JSON.stringify({ type: "write", pane: paneId, seq: 1, b64: "" }));
+  await client.json((message) => message.type === "status" && typeof message.socket === "string");
+
+  const many = Array.from({ length: 2001 }, (_, index) => `line ${index}`).join("\r\n") + "\r\n";
+  handle.emitData(many);
+  const limited = await client.json((message) => message.code === "buffer_limit");
+  assert.equal(limited.status, 507);
+
+  const buffer = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
+  assert.equal(buffer.json.lines.length, 2000);
+  assert.equal(buffer.json.lines[1999], "line 1999");
+
+  const cleared = await api(server, "/api/buffer/clear", {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(cleared.status, 200);
+  const empty = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
+  assert.deepEqual(empty.json.lines, []);
+});

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Host port interfaces for sure-agent-term. M0/M1 defines types and contracts
-// only: there is no PTY, SSH, vault or brain runtime in this milestone. The
-// implementations are M2 (host) and M4 (real brain federation).
+// Host port interfaces for sure-agent-term. M2a implements PTY, SSH, vault and
+// the deterministic fake brain in packages/host-node/src; the real Positronic
+// adapter stays M4. Interfaces are dependency injection points, never a second
+// implementation of the core.
 
 /** Options used to start a local terminal process. */
 export interface PtySpawnOptions {
@@ -47,6 +48,10 @@ export interface SshConnectOptions {
   hostKey: "strict" | "accept-new";
   cols: number;
   rows: number;
+  /** Optional password from the vault. Never logged. */
+  password?: string;
+  /** Optional private key from the vault. Never logged. */
+  privateKey?: string | Uint8Array;
 }
 
 /** A live SSH shell channel. */
@@ -64,22 +69,18 @@ export interface SshPort {
   connect(options: SshConnectOptions): Promise<SshSession>;
 }
 
-/** An encrypted local record. The vault owns the key material. */
-export interface VaultRecord {
-  readonly name: string;
-  readonly value: Uint8Array;
-}
-
 /**
  * Vault boundary. A locked vault raises `E_VAULT_LOCKED`; a failed
  * authentication raises `E_VAULT_DECRYPT`. There is no plaintext fallback.
+ * Values are opaque bytes: encryption belongs to the vault, not the store.
  */
 export interface VaultPort {
   unlock(passphrase: string): Promise<void>;
   lock(): Promise<void>;
-  get(name: string): Promise<VaultRecord | null>;
-  set(record: VaultRecord): Promise<void>;
+  get(name: string): Promise<Uint8Array | null>;
+  set(name: string, value: Uint8Array): Promise<void>;
   delete(name: string): Promise<boolean>;
+  list(): Promise<readonly string[]>;
 }
 
 /** One turn offered to the brain. Bytes stay opaque to the terminal core. */
@@ -114,9 +115,9 @@ export interface BrainPort {
 }
 
 /**
- * A deterministic `BrainPort` for tests and offline use. This is a type only
- * in M1; the M2 implementation returns stable, order-independent results and
- * never reaches a network.
+ * A deterministic `BrainPort` for tests and offline use. `FakeBrain` in
+ * `brain.ts` implements this: stable ordering, bounded results, no network and
+ * no clock.
  */
 export interface FakeBrainPort extends BrainPort {
   readonly deterministic: true;

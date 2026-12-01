@@ -1,7 +1,7 @@
 {
   "name": "@shing.wong/sure-agent-term-cli",
-  "version": "0.1.0",
-  "description": "CLI skeleton for sure-agent-term; M1 exposes --version only",
+  "version": "0.2.0",
+  "description": "CLI for sure-agent-term: serve, doctor, hosts, groups, vault keys, scriptlets and the bounded buffer",
   "type": "module",
   "license": "MIT",
   "private": false,
@@ -22,6 +22,10 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "build": "tsc -p tsconfig.json && node scripts/shebang.mjs"
+  },
+  "dependencies": {
+    "@shing.wong/sure-agent-term-host-node": "^0.2.0",
+    "@shing.wong/sure-wasm-helper": "^0.1.3"
   }
 }

@@ -33,20 +33,23 @@ components stay generic.
 
 ## Scope discipline
 
-M0 and M1 are delivered here: foundation, docs, gates and the AssemblyScript
-core with its A1 tests. M2–M4 (PTY/SSH/vault host, xterm UI, brain federation,
-Playwright E2E) are interfaces and plans only. Do not claim a later milestone
-is implemented when only its skeleton exists.
+M0, M1 and M2 (v0.2.0) are delivered here: foundation, gates, docs, the
+AssemblyScript core with its A1 tests, the host-side store/vault/auth/fencing/
+PTY/SSH/fake brain foundation, the loopback server and relay, the full CLI, the
+`/__update` boundary and the SEA package with the real cold gate. M3 (CRT UI)
+and M4 (federation, real brain adapter, Playwright E2E) are plans. Do not claim
+a later milestone is implemented when only its plan exists.
 
 ## Layout
 
 ```
 packages/core/        AssemblyScript zero-I/O core (ABI v1, frame/OSC/buffer/FSM)
-packages/host-node/   host port interfaces (PTY, SSH, vault, brain) — skeleton
-packages/cli/         CLI — skeleton, `--version` only
+packages/host-node/   host foundation + server + update: store, vault, auth, fence,
+                     PTY, SSH, fake brain, CoreBridge, startHostServer, updater
+packages/cli/         CLI (doctor, serve, hosts/groups/keys/scriptlets/buffer)
 packages/*/test/      node --test suites against built artifacts
-bench/                tiny loopback application used by the cold-start gate
-scripts/              build, docs and bench gates
+ui/                   M2 status page (M3 replaces it with the xterm console)
+scripts/              docs, package and cold-start gates (sure-pack wrapper)
 docs/                 public contract: index, design ADRs, errors, ABI, keys, plan
 githooks/             pre-commit checks
 ```
@@ -70,6 +73,7 @@ npm run build
 npm test
 npm run verify:docs
 npm run verify
+npm run package
 npm run bench:cold
 git config core.hooksPath githooks
 ```

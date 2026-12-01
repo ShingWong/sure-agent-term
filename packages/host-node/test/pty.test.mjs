@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: MIT
+// PTY behaviour: fake node-pty wiring, the real POSIX `script` fallback when
+// available, safe quoting, and the Windows capability gap.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { createPtyPort } from "../dist/index.js";
+import { quotePosixArg } from "../dist/pty.js";
+
+class FakeIpty {
+  constructor() {
+    this.pid = 4242;
+    this.dataListeners = new Set();
+    this.exitListeners = new Set();
+    this.writes = [];
+    this.resizes = [];
+    this.kills = [];
+  }
+
+  onData(listener) {
+    this.dataListeners.add(listener);
+    return { dispose: () => this.dataListeners.delete(listener) };
+  }
+
+  onExit(listener) {
+    this.exitListeners.add(listener);
+    return { dispose: () => this.exitListeners.delete(listener) };
+  }
+
+  write(data) {
+    this.writes.push(data);
+  }
+
+  resize(cols, rows) {
+    this.resizes.push([cols, rows]);
+  }
+
+  kill(signal) {
+    this.kills.push(signal);
+  }
+
+  emitData(data) {
+    for (const listener of [...this.dataListeners]) listener(data);
+  }
+
+  emitExit(exitCode, signal) {
+    for (const listener of [...this.exitListeners]) listener({ exitCode, signal });
+  }
+}
+
+function fakeModule() {
+  const spawned = [];
+  return {
+    spawned,
+    spawn(command, args, options) {
+      const child = new FakeIpty();
+      child.spawned = { command, args, options };
+      spawned.push(child);
+      return child;
+    },
+  };
+}
+
+test("node-pty adapter wires data, write, resize, kill and listener removal", async () => {
+  const module = fakeModule();
+  const port = createPtyPort({
+    platform: "linux",
+    importer: async () => module,
+    scriptPath: null,
+  });
+  assert.equal(await port.available(), true);
+
+  const handle = await port.spawn({
+    command: "sh",
+    args: ["-c", "printf hi"],
+    cwd: "/data",
+    env: { TERM_EXTRA: "1" },
+    cols: 80,
+    rows: 24,
+  });
+
+  const child = module.spawned[0];
+  assert.equal(child.spawned.command, "sh");
+  assert.deepEqual(child.spawned.args, ["-c", "printf hi"]);
+  assert.equal(child.spawned.options.name, "xterm-256color");
+  assert.equal(child.spawned.options.cwd, "/data");
+  assert.equal(child.spawned.options.cols, 80);
+  assert.equal(child.spawned.options.rows, 24);
+  assert.equal(child.spawned.options.env.TERM_EXTRA, "1");
+  assert.equal(handle.pid, 4242);
+
+  const chunks = [];
+  const exits = [];
+  const offData = handle.onData((data) => chunks.push(Buffer.from(data)));
+  handle.onExit((code, signal) => exits.push([code, signal]));
+
+  child.emitData("hello");
+  handle.write(Buffer.from("typed"));
+  handle.resize(100, 40);
+  handle.kill("SIGINT");
+
+  assert.deepEqual(Buffer.concat(chunks).toString(), "hello");
+  assert.deepEqual(child.writes, ["typed"]);
+  assert.deepEqual(child.resizes, [[100, 40]]);
+  assert.deepEqual(child.kills, ["SIGINT"]);
+
+  offData();
+  child.emitData("after-unsubscribe");
+  assert.deepEqual(Buffer.concat(chunks).toString(), "hello");
+
+  child.emitExit(0, 9);
+  assert.deepEqual(exits, [[0, "9"]]);
+  assert.equal(child.dataListeners.size, 0);
+  assert.equal(child.exitListeners.size, 0);
+});
+
+test("spawn validation rejects an empty command and bad size", async () => {
+  const port = createPtyPort({ importer: async () => fakeModule(), scriptPath: null });
+  await assert.rejects(
+    port.spawn({ command: "", cols: 80, rows: 24 }),
+    (error) => error.code === "E_PTY_INVALID",
+  );
+  await assert.rejects(
+    port.spawn({ command: "sh", cols: 0, rows: 24 }),
+    (error) => error.code === "E_PTY_INVALID",
+  );
+});
+
+test("POSIX quoting never lets an argument become shell syntax", () => {
+  assert.equal(quotePosixArg("plain"), "'plain'");
+  assert.equal(quotePosixArg(""), "''");
+  assert.equal(quotePosixArg("a'b"), "'a'\\''b'");
+  assert.equal(quotePosixArg("a; echo pwn"), "'a; echo pwn'");
+});
+
+test("script fallback runs sh -c without node-pty", async (t) => {
+  const port = createPtyPort({
+    platform: "linux",
+    importer: async () => {
+      throw new Error("native addon is not installed");
+    },
+  });
+  if (!(await port.available())) {
+    t.skip("POSIX script is not installed in this environment");
+    return;
+  }
+
+  const handle = await port.spawn({
+    command: "sh",
+    args: ["-c", "printf hi"],
+    cols: 80,
+    rows: 24,
+  });
+  const chunks = [];
+  const done = new Promise((resolve) => {
+    handle.onExit((code, signal) => resolve({ code, signal }));
+  });
+  handle.onData((data) => chunks.push(Buffer.from(data)));
+  const result = await Promise.race([
+    done,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("fallback timed out")), 5000)),
+  ]);
+  assert.deepEqual(result, { code: 0, signal: null });
+  assert.equal(Buffer.concat(chunks).toString(), "hi");
+});
+
+test("script fallback keeps a shell-looking argument literal", async (t) => {
+  const port = createPtyPort({
+    platform: "linux",
+    importer: async () => {
+      throw new Error("native addon is not installed");
+    },
+  });
+  if (!(await port.available())) {
+    t.skip("POSIX script is not installed in this environment");
+    return;
+  }
+
+  const handle = await port.spawn({
+    command: "sh",
+    args: ["-c", "printf %s \"$1\"", "sh", "a; printf INJECTED"],
+    cols: 80,
+    rows: 24,
+  });
+  const chunks = [];
+  const done = new Promise((resolve) => handle.onExit((code) => resolve(code)));
+  handle.onData((data) => chunks.push(Buffer.from(data)));
+  const code = await Promise.race([
+    done,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("fallback timed out")), 5000)),
+  ]);
+  assert.equal(code, 0);
+  assert.equal(Buffer.concat(chunks).toString(), "a; printf INJECTED");
+});
+
+test("Windows without node-pty reports E_PTY_UNAVAILABLE", async () => {
+  const port = createPtyPort({
+    platform: "win32",
+    importer: async () => {
+      throw new Error("native addon is not installed");
+    },
+  });
+  assert.equal(await port.available(), false);
+  await assert.rejects(
+    port.spawn({ command: "cmd.exe", cols: 80, rows: 24 }),
+    (error) => error.code === "E_PTY_UNAVAILABLE",
+  );
+});
+
+test("no backend at all is a capability gap, not a crash", async () => {
+  const port = createPtyPort({
+    platform: "linux",
+    importer: async () => {
+      throw new Error("absent");
+    },
+    scriptPath: null,
+  });
+  assert.equal(await port.available(), false);
+  await assert.rejects(
+    port.spawn({ command: "sh", cols: 80, rows: 24 }),
+    (error) => error.code === "E_PTY_UNAVAILABLE",
+  );
+});

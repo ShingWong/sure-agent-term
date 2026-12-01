@@ -4,9 +4,7 @@ dist/
 .DS_Store
 *.log
 
-# Local bench output and package caches
-bench/.tmp/
-bench/dist/
+# Local package caches
 *.tgz
 
 # Local Positronic brain (per-checkout memory)

@@ -1,21 +1,31 @@
 # Design and decisions
 
-This document records the decisions that shape M0 and M1 and constrain M2–M4.
-It is part of the contract: changing an interface requires changing this file
-in the same commit.
+This document records the decisions that shape M0–M2 and constrain M3–M4. It
+is part of the contract: changing an interface requires changing this file in
+the same commit.
 
-## ADR-001 — Scope is M0 + M1, and later milestones are explicit
+## ADR-001 — Scope is M0–M2 (v0.2.0)
 
-**Decision.** This repository ships the foundation (M0) and the zero-I/O core
-with A1 tests (M1). The host, UI and federation arrive in M2–M4.
+**Decision.** This repository ships the foundation (M0), the zero-I/O core with
+A1 tests (M1) and the complete M2 host: security and port foundation (M2a), the
+loopback server and binary relay (M2b-1), and the CLI, update boundary and SEA
+packaging (M2b-2). The CRT console is M3 (v0.3.0); federation and Playwright
+E2E are M4 (v0.4.0).
 
 **Consequences.**
 
-- `packages/host-node` exports interfaces only. It contains no PTY, SSH, vault
-  or brain implementation.
-- `packages/cli` answers `--version` only. It does not serve, spawn or connect.
-- `ui/README.md` describes the M3 plan. There is no HTML implementation.
-- No document, badge or package description claims that M2–M4 work.
+- `packages/host-node` implements `TermStore`, `Vault`, `TermAuth`,
+  `WriteFence`, `createPtyPort`, `createSshPort` and `FakeBrain` behind the
+  existing port interfaces, plus `CoreBridge`, `startHostServer` and the
+  self-update boundary.
+- `packages/cli` is the real M2 CLI: `doctor`, `serve --ui`, hosts, groups,
+  vault keys, scriptlets, the bounded buffer, the `--agent` envelope and
+  `apply-update`.
+- `ui/index.html` is a static status page, not a terminal. M3 replaces it with
+  the xterm CRT console.
+- `dist/sure-agent-term` is the single-file SEA build; the cold gate measures
+  it instead of the M0 fixture.
+- No document, badge or package description claims M3/M4 work.
 
 ## ADR-002 — The core is AssemblyScript with raw bindings
 
@@ -40,25 +50,25 @@ import section auditable.
 
 ## ADR-003 — PTY strategy: optional `node-pty`, `script` fallback
 
-**Decision.** M2 will attempt `node-pty` first and fall back to a POSIX
-`script` process when the native addon is unavailable or cannot load. Windows
-without ConPTY support reports `E_PTY_UNAVAILABLE`; there is no silent
-emulation.
+**Decision.** M2a attempts `node-pty` first and falls back to a POSIX `script`
+process when the native addon is unavailable or cannot load. Windows without a
+working `node-pty` reports `E_PTY_UNAVAILABLE`; there is no silent emulation.
 
 **Consequences.**
 
-- `node-pty` is a dependency but is never required for the core or the A1
-  tests. Its absence is a host capability, not a build failure.
-- The fallback uses `script -q -c <command> /dev/null` and documents the
-  differences (resize is best-effort, exit status is forwarded) in M2.
+- `node-pty` is a dependency but is never required by the core or the A1 tests.
+  Its absence is a host capability, not a build failure.
+- The Linux fallback runs `script -qefc <quoted-command> /dev/null`. macOS runs
+  `script -q /dev/null <command> <args...>`, where the command and arguments
+  stay separate argv entries. See ADR-013 for quoting and resize limits.
 - PTY output is framed by the host with the 0x00 data frame. The core never
   sees a file descriptor.
 
 ## ADR-004 — Brain boundary is a port, not a dependency
 
 **Decision.** The brain is reached through `BrainPort` with
-`ingestTurn(turn)` and `querySiblings(query)`. M2 provides a CLI adapter and a
-deterministic fake; no network implementation belongs in the core.
+`ingestTurn(turn)` and `querySiblings(query)`. M2a provides a deterministic
+in-memory fake; a CLI/network adapter and the real Positronic bridge remain M4.
 
 **Consequences.**
 
@@ -128,7 +138,390 @@ handshake: version, init, idle effects and an accepting feed. The low-level
 the version. Removing or renaming an export, changing the frame header or
 changing a return-code meaning requires ABI v2 and a migration note.
 
+## ADR-009 — TermStore uses one SQLite engine and the sure-store dialect
+
+**Decision.** The host has exactly one local database: `sure.db` in
+`SURE_TERM_HOME` (`~/.sure-agent-term` by default), opened with
+`node:sqlite`'s `DatabaseSync`. The schema follows the SQLite dialect declared
+by `@shing.wong/sure-store` `contracts/engines.json`; there is no second
+storage engine and no ORM.
+
+**Schema (forward-only, `PRAGMA user_version = 1`).**
+
+| Table | Columns | Notes |
+| --- | --- | --- |
+| `hosts` | `id`, `name`, `kind`, `address`, `port`, `username`, `created_at` | `id` is `INTEGER PRIMARY KEY AUTOINCREMENT`; `name` is unique. |
+| `groups` | `id`, `name`, `created_at` | `name` is unique. |
+| `group_hosts` | `group_id`, `host_id` | Composite primary key; both foreign keys cascade on delete. |
+| `secrets` | `name`, `ciphertext`, `iv`, `tag`, `created_at` | `name` is the primary key. Values are base64 ciphertext only. |
+| `scriptlets` | `id`, `name`, `mode`, `body`, `created_at` | `body` is the stored script text, not a secret. |
+| `settings` | `key`, `value` | Small scalar settings, including the vault salt/verifier. |
+
+**Operational rules.**
+
+- The home directory is created `0700`; the database file is set to `0600`
+  where the platform exposes POSIX modes.
+- `journal_mode = WAL`, `foreign_keys = ON`, `busy_timeout = 5000` and
+  `synchronous = NORMAL` are applied on open.
+- Every DDL statement is `IF NOT EXISTS`. A database with a newer
+  `user_version` is refused with `E_STORE_OPEN`; migrations add tables/columns
+  and never drop or rename them in place.
+- `TermStore` stores ciphertext only. It never encrypts, decrypts or accepts a
+  plaintext secret; that boundary belongs to `Vault`.
+
+## ADR-010 — Vault: scrypt + AES-256-GCM, key only in memory
+
+**Decision.** `Vault` derives a 32-byte key with scrypt `N=16384`, `r=8`, `p=1`
+and a random 16-byte salt, then seals each record with AES-256-GCM using a
+fresh 12-byte IV and a 16-byte authentication tag. `ciphertext`, `iv` and `tag`
+are stored as base64 in `secrets`. The record name is the GCM additional
+authenticated data, so copying a sealed record to another name fails.
+
+- The salt lives in `settings` under `vault.kdf.salt`; it is not secret, but it
+  is unique per vault.
+- `settings` also holds `vault.verifier`: a fixed marker encrypted with the
+  derived key. `unlock()` decrypts it before accepting the passphrase, so a
+  wrong passphrase fails immediately with `E_VAULT_DECRYPT` and the vault stays
+  locked.
+- `lock()` zero-fills the key buffer and drops the reference. No key, passphrase
+  or plaintext value is written to SQLite or to a log.
+- There is no plaintext fallback. A missing salt/verifier with existing records,
+  tampered ciphertext, or a wrong tag is `E_VAULT_DECRYPT`.
+- Any secret operation while locked is `E_VAULT_LOCKED`.
+
+Scrypt is intentionally synchronous in M2a: the vault is unlocked on the host
+thread and the call happens once per session, not per keystroke. Moving it to a
+worker is a possible M2b change if unlock latency becomes a UI problem.
+
+## ADR-011 — Local auth wraps sure-state; sessions are in memory in M2
+
+**Decision.** `TermAuth` wraps `createSimpleAuth` from
+`@shing.wong/sure-state` 0.1.10. It bootstraps a local admin from
+`SURE_TERM_ADMIN_EMAIL` and `SURE_TERM_ADMIN_PASSWORD`, then exposes
+`login`, `logout`, `session` and `identity`. The bootstrapped email is elevated
+to the `admin` role for this host; sure-state still creates the account with its
+default policy (`minLength` 8, one uppercase letter, one digit). A password that
+does not meet the policy is `E_AUTH_CONFIG`, never a silently weakened policy.
+
+**Consequences.**
+
+- Failed logins map to `E_AUTH_DENIED` (status 401) with one generic message;
+  the caller cannot distinguish an unknown email from a wrong password.
+- Sure-state's rate limiter still applies. M2a does not bypass it.
+- Sessions live in sure-state's in-memory store. **A host restart signs every
+  session out**; clients must log in again. Cookie and WebSocket-bound sessions
+  exist in M2, but persistent sessions remain a later change.
+- Passwords and tokens are never logged. `authDeniedEvent()` produces the
+  `auth:denied` payload (identity, action, reason, timestamp) that the product
+  layer maps to the closed `error` event kind; it contains no credential.
+- `SURE_TERM_ADMIN_PASSWORD` is a development/test bootstrap, not a production
+  identity provider. It never appears in source, docs or test output.
+
+## ADR-012 — Write fencing is per pane, in memory
+
+**Decision.** `WriteFence.accept(pane, seq)` accepts exactly the next number
+(`last + 1`) for that pane. A duplicate, an older number, a gap or an invalid
+number throws `E_STALE_WRITE` with `status: 409` and top-level `expected` /
+`got` (also mirrored in `details`). Panes are independent; `reset(pane)` starts
+that pane at 1.
+
+**Why.** A network relay can reorder or replay keystrokes. The fence makes the
+last writer observable and lets the server reject a stale write instead of
+applying it twice. The state is deliberately not durable: it guards a live pane
+session, and a restarted pane starts a new sequence.
+
+## ADR-013 — PTY: guarded node-pty, quoted `script` fallback
+
+**Decision.** `createPtyPort` loads `node-pty` with a guarded dynamic import. If
+that fails, it uses `script` on POSIX:
+
+- Linux: `script -qefc <quoted command> /dev/null`.
+- macOS: `script -q /dev/null <command> <args...>`.
+
+The requested command and its arguments are never interpolated into a shell by
+this module. Linux `script -c` requires one string, so each argv element is
+wrapped in single quotes and an embedded quote becomes `'\''`
+(`quotePosixArg`). macOS keeps the argv array intact. `script` itself starts a
+shell for the `-c` string; the quoting is what makes that shell see exactly one
+literal argument per element.
+
+**Limits.**
+
+- `script` does not expose the child terminal size, so `resize()` validates its
+  arguments and is otherwise best effort. `node-pty` resizes normally.
+- Exit code and signal are forwarded by the process `close` event. A child that
+  dies without a status reports `null`; that is a successful capability report,
+  not a fake exit code.
+- On Windows, a failed `node-pty` load reports `E_PTY_UNAVAILABLE`; there is no
+  ConPTY emulation in M2a.
+- Output is delivered directly to subscribers. Up to 64 KiB is replayed if
+  output arrives before the first `onData` subscription; after that there is no
+  unbounded buffering. Listener sets are cleared on exit and on close.
+- `node-pty.write` accepts UTF-8 strings, so a Uint8Array is converted to UTF-8.
+  Terminal input is UTF-8 text; arbitrary binary input is not a supported pane
+  operation.
+
+## ADR-014 — SSH: strict or accept-new host keys, credentials from the vault
+
+**Decision.** `createSshPort` uses `ssh2`'s `Client`, opens an `xterm-256color`
+shell with a PTY and forwards data, resize, close and exit. The host key is
+verified against a `sha256:<base64>` fingerprint:
+
+- `strict`: the key must already be stored and match. An unknown key is
+  rejected before a connection is attempted with `E_SSH_HOST_KEY` (status 403).
+- `accept-new`: an unknown key is accepted and stored on first use; a changed
+  key is still rejected. This is trust-on-first-use, not trust-every-time.
+
+The default `MemoryHostKeyStore` is per `createSshPort` instance. M2b must wire a
+persistent store (for example a `settings` key per host) before SSH is exposed
+as a product feature; a restart otherwise re-runs first-use acceptance. That
+limitation is explicit, not hidden.
+
+Credentials are passed by the caller, normally from `Vault`; the module never
+logs a password, private key or token. Authentication failures map to
+`E_SSH_AUTH` (401); connection/shell failures map to `E_SSH_CONNECT`; a missing
+`ssh2` maps to `E_SSH_UNAVAILABLE`. ProxyJump, agent forwarding and known_hosts
+file parsing are **not** implemented in M2a; ProxyJump belongs to M2b/M4 if it
+stays small, otherwise it is an explicit non-goal.
+
+## ADR-015 — FakeBrain is deterministic and offline
+
+**Decision.** `FakeBrain` is the M2a `BrainPort`: turns are kept in an
+instance-local map, `ingestTurn` replaces by id, and `querySiblings` ranks by
+word overlap, then id ascending. The default limit is 8 and the hard cap is
+100. It uses no network, clock or global state, so two instances are isolated
+and repeated queries return identical ordering. `E_BRAIN_INVALID` rejects a
+malformed turn or query. `E_BRAIN_UNAVAILABLE` remains reserved for the real
+adapter in M4.
+
+
+## ADR-016 — Server API is a loopback JSON surface
+
+**Decision.** `startHostServer` composes `createLoopbackHost` with an
+`onHttp` router. The UI is served from `uiDir` at the UI port; the binary relay
+runs on `relayPort` (8797 by default) and the UI listens on `port` (8798 by
+default). Both bind `127.0.0.1` unless `host` is overridden, and a non-loopback
+bind is an explicit caller decision that already requires its own network
+policy.
+
+Routes (all under the UI port):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/auth/login` | `{email,password}`; sets an HttpOnly cookie and returns `{identity}`. |
+| `POST` | `/api/auth/logout` | Revokes the session and clears the cookie. |
+| `GET` | `/api/auth/session` | Returns `{identity, expiresAt}` for the live cookie. |
+| `GET` | `/api/health` | Public `{status:"ok",name}`; no secrets or build internals. |
+| `GET/POST` | `/api/hosts` | List or add a host. |
+| `DELETE` | `/api/hosts/:id` | Remove a host. |
+| `GET/POST` | `/api/groups` | List or add a group. |
+| `GET/POST` | `/api/groups/:id/hosts` | List or add group membership. |
+| `DELETE` | `/api/groups/:id/hosts/:hostId` | Remove group membership. |
+| `GET/POST` | `/api/scriptlets` | List or add a scriptlet. |
+| `DELETE` | `/api/scriptlets/:id` | Remove a scriptlet. |
+| `POST` | `/api/vault/unlock`, `/api/vault/lock` | Unlock or lock the vault. |
+| `GET` | `/api/keys` | Key names plus masked metadata; never plaintext. |
+| `PUT/DELETE` | `/api/keys/:name` | Store or delete one key value. |
+| `GET/POST` | `/api/panes` | List panes or spawn a local/SSH pane. |
+| `DELETE` | `/api/panes/:id` | Close a pane. |
+| `POST` | `/api/panes/:id/resize` | Resize a pane. |
+| `GET` | `/api/buffer?pane=` | Read the pane's bounded scrollback. |
+| `POST` | `/api/buffer/clear` | Clear one pane or every pane. |
+| `GET` | `/__update` | Authenticated update check; `E_UPDATE_CONFIG` when no URL is set. |
+| `POST` | `/__update/download` | Download and verify this platform's payload. |
+| `POST` | `/__update/apply` | Packaged only: download, swap and relaunch. |
+
+The static status page and its assets are public (`/` and friends) and are
+served by the loopback helper; every `/api/*` and `/__*` path goes through
+this router. Every failure is JSON `{error, code, status, message}` with an
+optional `expected`/`got`/`details`. `error` and `code` carry the same stable
+`E_*` value. Unknown API routes are `E_HTTP_NOT_FOUND`/404. The router never
+builds SQL text from request data: `TermStore` uses prepared statements for
+every write and read.
+
+## ADR-017 — Cookie sessions and strict Origin checks
+
+**Decision.** Login returns the session only as the `sure_term_session` cookie:
+`HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` from the session expiry, and no
+`Secure` flag on the loopback HTTP origin. The token is never placed in a JSON
+body, URL, WebSocket message or log. Missing/expired sessions are
+`E_AUTH_DENIED`/401 with no `WWW-Authenticate` header.
+
+WebSocket upgrades require both a valid cookie and a matching `Origin`. The
+allow list is exactly:
+
+- `http://127.0.0.1:<uiPort>`
+- `http://localhost:<uiPort>`
+- `http://[::1]:<uiPort>`
+- every comma-separated value in `SURE_TERM_ALLOWED_ORIGINS`
+
+A missing or foreign Origin is rejected with 403; a missing/invalid session is
+rejected with 401. `Origin` is not accepted from a request body or query
+parameter, and there is no "null" origin exception.
+
+## ADR-018 — WebSocket relay protocol and the 409 fence
+
+**Decision.** The relay is the helper's WebSocket server; the host supplies
+`onWsUpgrade`, `onWsMessage` and `onWsClose`. Client-to-server frames are JSON
+text only:
+
+```text
+{type:"write",  pane, seq, b64}
+{type:"resize", pane, cols, rows}
+{type:"close",  pane}
+{type:"group",  group, b64}
+```
+
+`write` decodes base64 and calls `WriteFence.accept(pane,seq)` before touching
+the PTY/SSH session. A stale, duplicate, gapped or invalid sequence writes
+nothing and returns:
+
+```json
+{"type":"error","code":"stale","status":409,"expected":2,"got":1}
+```
+
+Server-to-client frames are binary core frames (`0x00` data, `0x01` resize,
+`0x02` group) and JSON text for status/errors. `b64` payloads are copied out of
+wasm memory before the next call; a frame never carries a credential. A binary
+client frame is rejected with a JSON error because the protocol has no binary
+input direction.
+
+The first client message returns `{type:"status",socket}`. The socket id is not
+a credential; it lets a client pass `socketId` when creating a pane over HTTP
+so the pane is owned by that relay connection.
+
+## ADR-019 — CoreBridge owns wasm memory and keeps the core zero-I/O
+
+**Decision.** `CoreBridge` mounts `packages/core/dist/core.wasm` through
+`mountWasmCore` with an `instantiate` hook that supplies `env.abort` plus the
+helper's `sure` imports. It exposes `encodeData`, `encodeResize`, `encodeGroup`,
+`decodeFrame`, `appendLine`, `bufferLines`, `clearBuffer` and `parseOsc`.
+
+- Input bytes are copied to a host-owned scratch region at the end of linear
+  memory. The bridge grows memory at the end when the region is too small,
+  writes, calls the core, and copies every output out before the next call.
+- The core never receives a file descriptor, socket, path, clock or pointer
+  that outlives the call. All I/O stays in the host.
+- A pane owns one bridge so its 2000-line scrollback is independent. A separate
+  bridge validates client resize/group frames on the shared codec path.
+- `appendLine` surfaces `E_BUFFER_LIMIT`/507 when the core rejects the 2001st
+  line; `clearBuffer` resets the core error slot.
+- `parseOsc` normalises OSC 133 A/B/C/D (including the exit code) and OSC 52
+  clipboard/primary; OSC 52 `payload` is the decoded buffer, not the base64
+  text.
+
+## ADR-020 — Pane lifecycle is per socket, never leaked
+
+**Decision.** A pane is either local (`PtyHandle`) or SSH (`SshSession`). It
+owns its wasm bridge, subscribers and line-splitting state. Output is split on
+LF/CRLF, appended to the core buffer and sent as a `0x00` frame; OSC sequences
+at the start of a chunk are forwarded as JSON.
+
+`onWsClose` deletes the socket and closes every pane in its set (PTY
+`SIGTERM`, SSH `close()`), resets the pane's fence and closes its bridge. A
+pane created over HTTP while relay sockets exist is bound to them; a pane
+created before a socket connects binds on the first write/resize/close. The
+server's `close()` drains every pane, the codec bridge, the listeners and the
+store it created. There is no cross-socket pane map left behind.
+
+## ADR-021 — CLI verbs and the `--agent` JSON envelope
+
+**Decision.** The CLI is a thin, synchronous surface over the host store and
+server. Human output is tab-separated; `--agent '<json>'` runs exactly one
+command and prints one JSON object. Envelope shape:
+
+```json
+{"command":"host.list"}
+{"command":"host.add","args":{"positional":["edge"],"kind":"ssh","address":"example.com","port":2222,"username":"deploy"}}
+```
+
+`args` may be an argv array or an object (`positional`/`_` plus flags). For
+CRUD verbs the conventional keys (`name`, `host`, `group`, `id`) are accepted
+as positionals, so `{"command":"host.add","args":{"name":"edge","kind":"ssh"}}`
+is accepted as the argv form is. The CLI returns `{ok:false, code, error}` and a
+non-zero exit on failure, never a prompt. `serve` is long-running and is
+rejected in agent mode with `E_CLI_UNSUPPORTED`.
+`apply-update <pid> <target> [--relaunch ...]` is forwarded verbatim to
+`runApplyUpdateCli`.
+
+Secrets do not travel through ordinary flags: vault passphrases come from
+`SURE_TERM_VAULT_PASSPHRASE` or `--passphrase-stdin`, and key values/bodies
+come from stdin or a file. Agent envelopes may carry `value`/`passphrase`/
+`body`; they are kept out of argv reconstruction and never echoed. `key list`
+returns names and a mask only.
+
+`buffer` verbs are the offline view of a captured stream: the capture file
+(`--in`, default `$SURE_TERM_HOME/buffer.txt`) is loaded through the real
+`CoreBridge` scrollback, so the 2000-line/1 MiB bound is the core's, not a
+second implementation. M3 connects live pane capture to the same core buffer.
+
+## ADR-022 — SEA packaging and the node-pty boundary
+
+**Decision.** `sure-pack.json` is the only packaging manifest:
+
+| Field | Value |
+| --- | --- |
+| `app` | `sure-agent-term` |
+| `entry` | `packages/cli/src/index.ts` |
+| `uiDir` | `ui` |
+| `core` | `packages/core/dist/core.wasm` |
+| `out` | `dist/sure-agent-term` (`.exe` on win32) |
+| env | `SURE_TERM_CORE_WASM`, `SURE_TERM_BUILD`, `SURE_TERM_UI_DIR`, `SURE_TERM_LAUNCH_ARGS` |
+| `noArgsArgs` | `serve --ui --ui-dir {uiDir}` |
+| `external` | `["node-pty"]` |
+
+`scripts/package.mjs` fixes those inputs and preserves `--out`. The source
+entry has no shebang (the launcher prelude is prepended); `tsc` produces
+`dist/index.js` and `packages/cli/scripts/shebang.mjs` restores the shebang for
+npm's bin shim. `node-pty` stays external so the guarded dynamic import can
+fail cleanly and fall back to POSIX `script`; the SEA therefore works without
+a native addon and reports `E_PTY_UNAVAILABLE` where neither exists. Bundling
+a native `node-pty` into the single file remains a follow-up, not a claim.
+
+The shared packager rewrites only the zero-argument launch. The CLI itself maps
+a flag-only launch (`--no-open --port 0 --relay-port 0`) to `serve --ui`, which
+is the shape the bench and the packed launcher use.
+
+## ADR-023 — Update boundary: configured URL, no source self-replacement
+
+**Decision.** `serve` passes `SURE_TERM_UPDATE_URL` (or an injected manifest
+URL in tests) to `createSelfUpdater` from the shared helper. No product
+manifest URL is compiled in. The running version is `TERM_VERSION` (0.2.0) and
+the build is `SURE_TERM_BUILD`; a packaged binary also records its mtime as
+`SURE_TERM_BUILD_DATE` so a newer local build is not downgraded.
+
+- `GET /__update` requires the session cookie and returns check information;
+  without a configured URL it returns `E_UPDATE_CONFIG` inside a 200 response.
+- `POST /__update/download` and `POST /__update/apply` additionally require
+  `x-sure-term: 1` (a header a cross-origin form cannot set) and, when an
+  `Origin` is present, a loopback UI origin. A missing cookie is 401; a missing
+  header or foreign origin is 403.
+- `apply` refuses when `basename(process.execPath)` is `node`
+  (`E_UPDATE_SOURCE_CHECKOUT`) before any fetch. Only the packaged build may
+  return `{ok:true, restarting:true}`; the server then exits after the response
+  flushes so the helper can swap the image. Failures never exit the process.
+
+## ADR-024 — Version and build have one runtime source
+
+**Decision.** `packages/host-node/src/version.ts` exports `TERM_VERSION`,
+`TERM_APP_NAME`, `currentBuild()` and `versionLine()`. A packaged SEA has no
+`package.json`, so the constant is authoritative at runtime; the CLI suite
+asserts it equals the root manifest version. All package manifests and the
+lockfile are 0.2.0. `--version` prints `0.2.0` or `0.2.0 (build <stamp>)`.
+
+## M2 boundary
+
+Implemented: store, vault, auth, fencing, PTY, SSH, fake brain, `CoreBridge`,
+the loopback HTTP API, the binary WebSocket relay, the CLI verbs, the static
+status page, the `/__update` boundary, the SEA package and the real cold gate.
+
+Not implemented: the xterm CRT UI and pane tree (M3), real brain federation,
+Playwright E2E and a bundled native `node-pty` (M4/follow-up). Sessions, SSH
+host keys and pane ownership stay in memory; the server documents that a
+restart signs clients out and forgets host keys.
+
 ## Dependency floors (M0/M1)
+
 
 The workspace pins these minimums. A lower version is not supported, and a
 major bump requires a decision note and a full gate run.
@@ -145,8 +538,11 @@ major bump requires a decision note and a full gate run.
 | `@xterm/addon-fit` | `^0.11.0` |
 | `assemblyscript` | `^0.28.21` |
 
-`node-pty` `^1.1.0` and `ssh2` `^1.17.0` are host dependencies for M2; they are
-installed but not imported by the core or the A1 tests.
+`node-pty` `^1.1.0` and `ssh2` `^1.17.0` are host dependencies and are
+installed but never imported by the core or the A1 tests. `node-pty` is
+explicitly external in the SEA (ADR-022); `ssh2` is bundled. `ssh2` has no
+bundled type declarations, so the host imports it behind its own minimal client
+interfaces instead of adding a second type package.
 
 ## Corrections accepted during M0/M1 review
 
@@ -167,16 +563,17 @@ do not rediscover them incorrectly.
   `horizontal-icon-menu`.
 - **Self-update ownership.** The UI triggers `/__update`; the host owns
   `createSelfUpdater` and the `.old` swap. The core and UI never rename a
-  binary themselves.
+  binary themselves. Only the packaged build may apply; a source run refuses
+  with `E_UPDATE_SOURCE_CHECKOUT`.
 - **PTY and SSH.** PTY is optional `node-pty` plus a `script` fallback. SSH is
   full (`ssh2`). Windows ConPTY is deferred and must report a capability gap
   rather than silently emulating a terminal.
-- **Brain.** `BrainPort` plus a deterministic `FakeBrainPort` are the M1/M2
-  boundary. A real Positronic CLI/HTTP adapter is M4. Only types/docs exist in
-  M1; there is no host runtime.
-- **Version map.** M2 is v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. M0/M1 do not
-  claim any of them; `README.md`, this document and `session-state` say what is
-  actually implemented.
+- **Brain.** `BrainPort` plus a deterministic `FakeBrain` are the M1/M2a
+  boundary. A real Positronic CLI/HTTP adapter is M4. M2a ships the fake
+  runtime; there is still no network adapter.
+- **Version map.** M2 is v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. M2 is
+  complete; M3/M4 are not claimed. `README.md`, this document and
+  `session-state` say what is actually implemented.
 
 ## Security and supply chain
 

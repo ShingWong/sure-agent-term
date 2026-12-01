@@ -1,6 +1,6 @@
 {
   "name": "sure-agent-term",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Headless WASM terminal core, host, CLI and CRT console UI",
   "type": "module",
@@ -12,11 +12,12 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
-    "test": "node --test packages/core/test/core.test.mjs",
+    "build": "npm run build --workspace @shing.wong/sure-agent-term-core && npm run build --workspace @shing.wong/sure-agent-term-host-node && npm run build --workspace @shing.wong/sure-agent-term-cli",
+    "test": "node --test packages/core/test/*.test.mjs packages/host-node/test/*.test.mjs packages/cli/test/*.test.mjs",
     "verify": "npm run build && npm test && npm run verify:docs",
     "verify:docs": "node scripts/verify-docs.mjs",
-    "bench:cold": "node scripts/bench-cold.mjs"
+    "bench:cold": "node scripts/bench-cold.mjs",
+    "package": "node scripts/package.mjs"
   },
   "dependencies": {
     "@shing.wong/sure-document": "^0.1.0",

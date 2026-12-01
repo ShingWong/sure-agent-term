@@ -1,14 +1,9 @@
 # Session state
 
-Phase: M0 + M1 — foundation and the zero-I/O core are implemented and green.
-Branch: `main`; pushed to `ShingWong/sure-agent-term` at `b224cca`. CI and the
-security gate are green. Nothing is published; the master session owns release.
-
-Commits:
-
-- `5b0e1aa` — M0: repository foundation, gates, docs and package skeletons.
-- `309a8b8` — M1: zero-I/O AssemblyScript core with ABI v1 and A1 tests.
-- `b224cca` — lockfile/workspace sync, bench SPDX, current CI actions.
+Phase: M2 complete — v0.2.0 release candidate. Branch
+`feat/m2b-cli-package`, based on `origin/feat/m2b-server-cli` (`b6a9edd`).
+All M2 deliverables are implemented and green; nothing is merged or published.
+M3 (CRT UI) and M4 (federation/E2E) are next and remain plans.
 
 ## Milestones
 
@@ -18,68 +13,156 @@ Commits:
 - [x] M1 core: AssemblyScript zero-I/O module, `sure_*` ABI v1 handshake,
       binary frame codec, OSC 133, OSC 52, bounded line buffer, scriptlet FSM,
       import scan and A1 tests.
-- [x] Bench gate: tiny loopback fixture packaged with `sure-pack`, five runs,
-      350 ms median, body > 1 KiB.
-- [ ] M2 host and CLI (not started; interfaces only).
+- [x] M2a host foundation: SQLite store, encrypted vault, local auth, write
+      fencing, PTY (node-pty/script), SSH (ssh2/host keys) and deterministic
+      fake brain.
+- [x] M2b-1 server and relay: core bridge, loopback HTTP API, cookie/Origin
+      auth, WebSocket write/resize/group/close protocol, 409 fence and pane
+      cleanup.
+- [x] M2b-2 CLI, `/__update`, SEA packaging and the real cold gate (v0.2.0):
+      the full CLI surface, the update boundary, the M2 status page, the
+      single-file SEA and the standalone smoke.
 - [ ] M3 CRT console UI (plan only).
-- [ ] M4 federation, SSH and Playwright E2E (plan only).
+- [ ] M4 federation, real brain adapter and Playwright E2E (plan only).
+
+## M2b-2 deliverables
+
+- `packages/cli/src/index.ts` — `--version`/`--help`, `doctor`,
+  `serve --ui`, `host`, `group`, `key`, `scriptlet`, `buffer`,
+  `--agent '<json>'`, `apply-update` delegation. The source has no shebang
+  (the SEA prelude is prepended); `packages/cli/scripts/shebang.mjs` restores
+  it on `dist/index.js` for npm's bin shim. Flag-only launches map to
+  `serve --ui`.
+- `packages/host-node/src/version.ts` — `TERM_VERSION = 0.2.0`,
+  `TERM_APP_NAME`, `currentBuild()`, `versionLine()`. The CLI suite asserts it
+  equals the root manifest.
+- `packages/host-node/src/update.ts` — `checkTermUpdate`,
+  `downloadTermUpdate`, `applyTermUpdate`, `resolveUpdateManifestUrl`,
+  `updateIsPackaged` over the shared `createSelfUpdater`. Manifest URL from
+  `SURE_TERM_UPDATE_URL`; no baked-in product URL; source checkout refuses
+  `apply` with `E_UPDATE_SOURCE_CHECKOUT`.
+- `packages/host-node/src/server.ts` — static `/` is public; `/api/*` and
+  `/__*` go through the router. `GET /__update` requires the session cookie;
+  POSTs also require `x-sure-term: 1`, and a supplied Origin must be a
+  loopback UI origin. `apply` returns `restarting` only in a packaged build and
+  exits after the response flushes.
+- `ui/index.html` — 3.4 KiB M2 status page with SPDX, `/api/health`,
+  `/__update` link and `.crt-console`/`.crt-pane`/`.crt-status`/`.crt-meta`
+  placeholders. Explicitly not a terminal.
+- `sure-pack.json` — app `sure-agent-term`, entry `packages/cli/src/index.ts`,
+  uiDir `ui`, core `packages/core/dist/core.wasm`, out
+  `dist/sure-agent-term` (`.exe` on win32), the four `SURE_TERM_*` env names,
+  `noArgsArgs: "serve --ui --ui-dir {uiDir}"`, `external: ["node-pty"]`.
+- `scripts/package.mjs` + `npm run package` — `runSurePackCli` wrapper that
+  fixes the config and preserves `--out`.
+- `scripts/bench-cold.mjs` + `npm run bench:cold` — builds the real SEA via
+  `sure-pack`, runs `assertColdStart` with
+  `["--no-open","--port","0","--relay-port","0"]`, 5 runs, 350 ms median,
+  body > 1 KiB. The M0 bench fixture is deleted.
+- Version 0.2.0 in the root, core, host-node and CLI manifests and the
+  lockfile.
+
+## Commands and results (final v0.2.0 tree)
+
+```text
+npm ci                 exit 0 — 49 packages, 0 vulnerabilities
+npm run build          exit 0 — core (8958-byte wasm), host-node, cli + shebang
+npm test               exit 0 — 94 tests, 94 pass, 0 fail, 0 skipped
+  core suite            9
+  host-node suite      70  (50 M2a + 7 core bridge + 7 server + 6 update)
+  cli suite            15  (11 CLI surface + 4 package/standalone/cold)
+npm run verify:docs    exit 0 — no orphan docs
+npm run verify:docs -- --base origin/feat/m2b-server-cli
+                       exit 0 — currency mapping clean
+npm run package        exit 0 — 125,242,560 bytes (119.4 MiB), ui-87d0432d23f8c575
+npm run bench:cold     exit 0 — median 180.2 ms · budget 350 ms · PASS
+  runs                 2294.9 / 168.7 / 175.2 / 186.3 / 180.2 ms
+```
+
+CI runs `npm ci`, `npm run verify` and `npm run bench:cold`; the pinned
+security gate runs the structural and full-history private scans.
+
+## Standalone smoke (copied binary, no checkout/node_modules)
+
+```text
+./sure-agent-term --version
+  0.2.0 (build 87d0432d23f8c575)
+./sure-agent-term doctor
+  ok   node: v22.23.5
+  ok   core.wasm: ABI v1 · <cache>/sure-agent-term/ui-87d0432d23f8c575/core.wasm
+  ok   store: <temp>/store/sure.db
+  warn vault: not configured yet; the first unlock creates the salt and verifier
+  ok   pty: script fallback (/usr/bin/script)
+  warn update: SURE_TERM_UPDATE_URL is not set; /__update reports E_UPDATE_CONFIG
+  warn auth: no SURE_TERM_ADMIN_EMAIL; serve has no local account until one is configured
+  doctor: all hard checks passed
+./sure-agent-term --no-open --port 0 --relay-port 0
+  UI on http://127.0.0.1:<port>/ ; relay on ws://127.0.0.1:<port>/
+  GET /           -> 200, 3422 bytes
+  GET /api/health -> 200
+  GET /__update   -> 401 E_AUTH_DENIED (no session cookie)
+```
+
+`node-pty` is absent inside the SEA by design; startup does not crash and the
+POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
+
+## Coverage added in M2b-2
+
+- CLI: version equals the manifest, help, doctor ok/warn plus a hard-failure
+  exit, `--agent doctor`, `--agent` host CRUD (no password field), host/group/
+  scriptlet CRUD, vault key set/list/remove with an env passphrase and masked
+  listing (the value never appears in stdout/stderr), a 2005-line capture
+  bounded to 2000 by the core buffer, `serve --ui` status page + `/api/health`
+  + clean SIGTERM, malformed/unknown agent envelopes, `apply-update` usage.
+- Update: loopback mock manifest/payload, check without download, verified
+  SHA download, checksum failure leaves an empty downloads dir, source-run
+  refusal before any fetch, missing URL is `E_UPDATE_CONFIG`, and the endpoint
+  auth/CSRF/Origin rules.
+- Package/cold: real SEA built once, copied outside the checkout, standalone
+  `--version` and `doctor` (script fallback), flag-only HTTP smoke with a
+  > 1 KiB body and a protected `/__update`, plus an `assertColdStart` run.
+
+## Security scan
+
+- Structural scan with the private denylist (`/usr/local/devel/sure-master/
+  security/denylist.txt`, 7 active terms) over every tracked and untracked
+  non-ignored file: no hits.
+- Full-history scan (`git grep` over every commit) for the same terms: no hits.
+- No `/srv`, `/opt`, `/home/<user>`, Windows user-profile paths, internal hosts, real
+  email addresses or named password/secret literals added. Tests use computed
+  values and `example.com`; the pre-existing M2a vault passphrase fixtures are
+  unchanged.
+- The authoritative private scanner is the pinned external CI gate and was not
+  checked out here; it must run before merge.
+- `.positronic/` is gitignored local brain state (it contains a loopback port
+  from the denylist); it is not part of the tree and is not committed.
 
 ## Decisions
 
-- Core is AssemblyScript 0.28.x with raw bindings; one permitted import,
-  `env.abort`, audited by `scripts/check-imports.mjs`.
-- ABI v1 is a handshake: version/init/idle effects/accepting feed. Effects and
-  PTY routing are M2. The low-level `at_*` exports are the tested surface.
-- Frames are raw linear-memory bytes, not base64 JSON: `0x00 pane bytes`,
-  `0x01 pane cols:u16be rows:u16be` (exactly six bytes), `0x02 group bytes`.
-- Scrollback is bounded at 2000 lines / 1 MiB and rejects at capacity
-  (`E_BUFFER_LIMIT`); it never silently overwrites.
-- CLI is `--version`/`--help` only; host-node exports port types, including
-  `BrainPort`/`FakeBrainPort` as types, with no runtime.
-- There is no local `security:scan` script and no vendored AGPL scanner. The
-  pinned reusable gate is authoritative; local runs use the external checkout.
-- Accepted review corrections are recorded in `docs/design.md` under
-  "Corrections accepted during M0/M1 review".
+- ADR-021: CLI verbs, the one-shot `--agent` envelope, stdin/env secrets and
+  the core-backed bounded buffer.
+- ADR-022: SEA packaging with `sure-pack.json`; `node-pty` external, `script`
+  fallback; shebang restored on dist only; flag-only launch mapping.
+- ADR-023: configured update URL, authenticated + CSRF-checked `/__update`,
+  source-checkout refusal, packaged-only `restarting` and post-flush exit.
+- ADR-024: one runtime version constant, asserted against the manifest.
+- ADR-009…ADR-020 (M2a/M2b-1) are unchanged.
 
-## Commands and results (final M1 tree)
+## Open gaps and risks
 
-```text
-npm ci                 exit 0 — lockfile/workspaces in sync
-npm run build          exit 0 — cli, core (8958-byte wasm), host-node
-npm test               exit 0 — 9 tests, 9 pass, 0 fail, 0 skipped
-npm run verify:docs    exit 0 — no orphan docs, currency map clean
-npm run verify         exit 0 — build + 9 tests + docs
-npm run bench:cold     exit 0 — 5 runs, median 144.3 ms, budget 350 ms
-```
-
-Import scan: `core.wasm` imports only `env.abort`; all other imports are
-rejected by `E_IMPORT_FORBIDDEN`.
-
-Cold-start run times (master verification): 248.4, 144.3, 124.7, 115.5, 146.6 ms; median **144.3 ms**.
-
-Structural scan (external scanner, private denylist): passed.
-History scan (external scanner): passed — 38 blob/path pairs, 0 skipped; the
-only identity is the repository owner's GitHub noreply address.
-
-## A1 coverage
-
-- Frame 0x00/0x01/0x02 round-trip; big-endian resize; unknown, truncated and
-  over-long resize frames rejected.
-- OSC 133 A/B/C/D with BEL and ST, exit codes and payloads.
-- OSC 52 clipboard/primary base64 decode, independent buffers, invalid input
-  leaves the previous value.
-- 2000 lines accepted, 2001st rejected with `at_buf_error() == 1`; clear works.
-- FSM semi-auto approval, deny and auto transitions; unknown event is `-1`.
-- `sure_abi_version`/`sure_init`/idle effects/unknown feed.
-- Import scan and the `mountWasmCore` ABI handshake (idle effects).
-
-## Open risks
-
-- SEA is experimental in Node 22; the cold-start fixture pins the build Node.
-- Cold-start timing is machine-specific. The 350 ms budget is reported, never
-  silently raised.
-- AssemblyScript's runtime import (`env.abort`) means a helper mount needs a
-  custom `instantiate` hook; the A1 handshake test covers it.
-- M2–M4 are not implemented. Skeletons and plans must not be read as features.
-- The bench fixture is intentionally static and loopback-only; M2 replaces it
-  with the real CLI and the same measurement contract.
+- The CRT console, xterm panes and the pane tree are M3; the current UI is an
+  honest static status page.
+- A truly bundled native `node-pty` inside the SEA is a follow-up. The package
+  relies on the `script` fallback (Linux/macOS) and reports
+  `E_PTY_UNAVAILABLE` on Windows without `node-pty`.
+- Sessions, SSH host keys and pane ownership are in memory. A restart signs
+  clients out and forgets host keys; persistence is a later change.
+- `buffer` operates on a captured stream file in M2; live pane capture is M3.
+- `script` cannot resize the child terminal; resize is best effort there.
+- Scrypt is synchronous on the host thread (one call per unlock).
+- No ProxyJump, agent forwarding or known_hosts parsing.
+- `node:sqlite` is experimental in Node 22 and prints a warning in source
+  runs; the packaged SEA suppresses Node-internal warnings.
+- The cold median is 180.2 ms on this machine; CI hardware may differ, but the
+  350 ms budget is not adjustable.
+- Nothing is merged or published; the master session owns release.
