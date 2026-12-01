@@ -4,6 +4,11 @@ Phase: M0 + M1 — foundation and the zero-I/O core are implemented and green.
 Branch: `main` (local only). Nothing is pushed, merged or published; the master
 session owns GitHub and release.
 
+Commits:
+
+- `5b0e1aa` — M0: repository foundation, gates, docs and package skeletons.
+- M1 commit: the current `HEAD` (see `git log -1`).
+
 ## Milestones
 
 - [x] M0 foundation: MIT licence, workspace manifests, docs contract, pinned
@@ -25,28 +30,47 @@ session owns GitHub and release.
 - ABI v1 is a handshake: version/init/idle effects/accepting feed. Effects and
   PTY routing are M2. The low-level `at_*` exports are the tested surface.
 - Frames are raw linear-memory bytes, not base64 JSON: `0x00 pane bytes`,
-  `0x01 pane cols:u16be rows:u16be`, `0x02 group bytes`.
+  `0x01 pane cols:u16be rows:u16be` (exactly six bytes), `0x02 group bytes`.
 - Scrollback is bounded at 2000 lines / 1 MiB and rejects at capacity
   (`E_BUFFER_LIMIT`); it never silently overwrites.
-- CLI is `--version` only; host-node exports port types, including
-  `BrainPort`/`FakeBrainPort` as types and no runtime.
+- CLI is `--version`/`--help` only; host-node exports port types, including
+  `BrainPort`/`FakeBrainPort` as types, with no runtime.
 - There is no local `security:scan` script and no vendored AGPL scanner. The
   pinned reusable gate is authoritative; local runs use the external checkout.
 - Accepted review corrections are recorded in `docs/design.md` under
   "Corrections accepted during M0/M1 review".
 
-## Commands and results
+## Commands and results (final M1 tree)
 
 ```text
-npm install            pending
-npm run build          pending
-npm test               pending
-npm run verify:docs    pending
-npm run verify         pending
-npm run bench:cold     pending
+npm install            exit 0 — 47 packages, 0 vulnerabilities
+npm run build          exit 0 — cli, core (8958-byte wasm), host-node
+npm test               exit 0 — 9 tests, 9 pass, 0 fail, 0 skipped
+npm run verify:docs    exit 0 — no orphan docs, currency map clean
+npm run verify         exit 0 — build + 9 tests + docs
+npm run bench:cold     exit 0 — 5 runs, median 132.7 ms, budget 350 ms
 ```
 
-Structural scan and history scan: pending.
+Import scan: `core.wasm` imports only `env.abort`; all other imports are
+rejected by `E_IMPORT_FORBIDDEN`.
+
+Cold-start run times: 199.4, 121.2, 132.0, 132.7, 136.5 ms; median **132.7 ms**.
+
+Structural scan (external scanner, private denylist): passed.
+History scan (external scanner): passed — 38 blob/path pairs, 0 skipped; the
+only identity is the repository owner's GitHub noreply address.
+
+## A1 coverage
+
+- Frame 0x00/0x01/0x02 round-trip; big-endian resize; unknown, truncated and
+  over-long resize frames rejected.
+- OSC 133 A/B/C/D with BEL and ST, exit codes and payloads.
+- OSC 52 clipboard/primary base64 decode, independent buffers, invalid input
+  leaves the previous value.
+- 2000 lines accepted, 2001st rejected with `at_buf_error() == 1`; clear works.
+- FSM semi-auto approval, deny and auto transitions; unknown event is `-1`.
+- `sure_abi_version`/`sure_init`/idle effects/unknown feed.
+- Import scan and the `mountWasmCore` ABI handshake (idle effects).
 
 ## Open risks
 
@@ -56,3 +80,5 @@ Structural scan and history scan: pending.
 - AssemblyScript's runtime import (`env.abort`) means a helper mount needs a
   custom `instantiate` hook; the A1 handshake test covers it.
 - M2–M4 are not implemented. Skeletons and plans must not be read as features.
+- The bench fixture is intentionally static and loopback-only; M2 replaces it
+  with the real CLI and the same measurement contract.

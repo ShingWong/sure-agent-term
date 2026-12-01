@@ -1,5 +1,10 @@
 # WASM ABI v1 and frame format
 
+**Implementation status:** M1 / 0.1.0. Every export in this document exists in
+`packages/core/dist/core.wasm`; the A1 suite exercises the handshake, codec,
+OSC parsers, buffer and FSM. M2 may add exports but may not change these
+meanings without ABI v2.
+
 `packages/core/dist/core.wasm` is a raw-binding AssemblyScript module. It is a
 reactor: the host writes bytes into linear memory, calls an export, reads the
 result and owns every side effect. The module has no filesystem, network, clock

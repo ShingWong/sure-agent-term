@@ -1,5 +1,9 @@
 # Plan: M0–M4
 
+**Delivery status (0.1.0):** M0 and M1 are implemented and green; M2 is
+v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. Nothing in the M2–M4 sections is
+implemented in this tree.
+
 The original work order described a terminal with a full host, CRT UI and brain
 federation. This delivery is deliberately re-scoped: the zero-I/O core and its
 contract are built and tested first; side effects come later.

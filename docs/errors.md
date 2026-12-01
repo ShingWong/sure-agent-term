@@ -1,5 +1,11 @@
 # Error codes
 
+**M1 status:** `E_BUFFER_LIMIT` is the only core condition with a numeric slot
+(`at_buf_error() == 1`). The core reports malformed frames, OSC sequences and
+ranges as `-1`/`0`; the host maps those to `E_FRAME_INVALID`/`E_OSC_INVALID`
+when it has enough context. The codes marked **reserved** below are M2–M4
+contract, not M1 behaviour.
+
 Every public failure carries a stable code beginning `E_`. The core has no
 exception channel; it returns negative numbers or writes a numeric error slot.
 The host translates those into these codes. Codes marked **reserved** are part
