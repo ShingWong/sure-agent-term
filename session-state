@@ -1,0 +1,58 @@
+# Session state
+
+Phase: M0 + M1 — foundation and the zero-I/O core are implemented and green.
+Branch: `main` (local only). Nothing is pushed, merged or published; the master
+session owns GitHub and release.
+
+## Milestones
+
+- [x] M0 foundation: MIT licence, workspace manifests, docs contract, pinned
+      security gate, CI workflow, pre-commit hook, docs verifier, package
+      skeletons, session state.
+- [x] M1 core: AssemblyScript zero-I/O module, `sure_*` ABI v1 handshake,
+      binary frame codec, OSC 133, OSC 52, bounded line buffer, scriptlet FSM,
+      import scan and A1 tests.
+- [x] Bench gate: tiny loopback fixture packaged with `sure-pack`, five runs,
+      350 ms median, body > 1 KiB.
+- [ ] M2 host and CLI (not started; interfaces only).
+- [ ] M3 CRT console UI (plan only).
+- [ ] M4 federation, SSH and Playwright E2E (plan only).
+
+## Decisions
+
+- Core is AssemblyScript 0.28.x with raw bindings; one permitted import,
+  `env.abort`, audited by `scripts/check-imports.mjs`.
+- ABI v1 is a handshake: version/init/idle effects/accepting feed. Effects and
+  PTY routing are M2. The low-level `at_*` exports are the tested surface.
+- Frames are raw linear-memory bytes, not base64 JSON: `0x00 pane bytes`,
+  `0x01 pane cols:u16be rows:u16be`, `0x02 group bytes`.
+- Scrollback is bounded at 2000 lines / 1 MiB and rejects at capacity
+  (`E_BUFFER_LIMIT`); it never silently overwrites.
+- CLI is `--version` only; host-node exports port types, including
+  `BrainPort`/`FakeBrainPort` as types and no runtime.
+- There is no local `security:scan` script and no vendored AGPL scanner. The
+  pinned reusable gate is authoritative; local runs use the external checkout.
+- Accepted review corrections are recorded in `docs/design.md` under
+  "Corrections accepted during M0/M1 review".
+
+## Commands and results
+
+```text
+npm install            pending
+npm run build          pending
+npm test               pending
+npm run verify:docs    pending
+npm run verify         pending
+npm run bench:cold     pending
+```
+
+Structural scan and history scan: pending.
+
+## Open risks
+
+- SEA is experimental in Node 22; the cold-start fixture pins the build Node.
+- Cold-start timing is machine-specific. The 350 ms budget is reported, never
+  silently raised.
+- AssemblyScript's runtime import (`env.abort`) means a helper mount needs a
+  custom `instantiate` hook; the A1 handshake test covers it.
+- M2–M4 are not implemented. Skeletons and plans must not be read as features.

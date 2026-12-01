@@ -1,0 +1,13 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+*.log
+
+# Local bench output and package caches
+bench/.tmp/
+bench/dist/
+*.tgz
+
+# Local Positronic brain (per-checkout memory)
+.positronic/

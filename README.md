@@ -1,0 +1,62 @@
+# sure-agent-term
+
+A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
+of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
+the host owns every side effect.
+
+**Status: M0 + M1.** The repository foundation, gates, docs, package skeletons
+and the zero-I/O core with A1 tests are implemented. PTY/SSH/vault hosting,
+the xterm UI, brain federation and Playwright E2E are M2–M4 and are not
+implemented yet.
+
+## Packages
+
+| Package | Status | Purpose |
+| --- | --- | --- |
+| `@shing.wong/sure-agent-term-core` | M1 | AssemblyScript core: frame codec, OSC 133/52, bounded output buffer, scriptlet FSM, `sure_*` ABI v1 |
+| `@shing.wong/sure-agent-term-host-node` | skeleton | `PtyPort`, `SshPort`, `VaultPort`, `BrainPort` interfaces |
+| `@shing.wong/sure-agent-term-cli` | skeleton | `--version` only; no server or PTY |
+
+`ui/` contains the M3 plan only. `bench/` is a deliberately tiny loopback app
+that proves the cold-start gate infrastructure.
+
+## Quick start
+
+```bash
+npm install
+npm run build
+npm test
+npm run verify:docs
+npm run bench:cold
+```
+
+The cold-start gate packages `bench/` with `sure-pack`, runs the binary five
+times, requires a first response body over 1 KiB and a median at or below
+350 ms.
+
+## Gates
+
+- `npm run verify` — build every workspace, run the core A1 suite, check docs.
+- `npm run verify:docs` — orphan docs plus `--base <ref>` currency mapping.
+- `npm run bench:cold` — packaged cold start, replaced by the real CLI in M2.
+- `.github/workflows/ci-gate.yml` — pinned reusable structural and full-history
+  security gate. The private filter list is supplied by
+  `SURE_SECURITY_TOKEN`; without it, only public rules run.
+- `.github/workflows/ci.yml` — Node 22, `npm ci`, `npm run verify` and
+  `npm run bench:cold`.
+
+There is intentionally **no** `security:scan` npm script and no vendored copy
+of the AGPL scanner. Run the external gate locally exactly as documented in
+[`docs/design.md`](docs/design.md#security-and-supply-chain), or rely on the
+pinned CI workflow. A local script that pretended to scan would be worse than
+no script.
+
+## Documentation
+
+Start at [`docs/index.md`](docs/index.md). The contract documents are
+`docs/abi.md` (exports and frame format), `docs/errors.md` (every `E_*` code),
+`docs/keybindings.md` and `docs/plan-agent-term.md` (M0–M4 roadmap).
+
+## Licence
+
+MIT. See [`LICENSE`](LICENSE).

@@ -1,0 +1,27 @@
+{
+  "name": "@shing.wong/sure-agent-term-cli",
+  "version": "0.1.0",
+  "description": "CLI skeleton for sure-agent-term; M1 exposes --version only",
+  "type": "module",
+  "license": "MIT",
+  "private": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "sure-agent-term": "dist/index.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}

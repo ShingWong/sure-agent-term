@@ -1,0 +1,25 @@
+{
+  "name": "@shing.wong/sure-agent-term-core",
+  "version": "0.1.0",
+  "description": "Zero-I/O AssemblyScript terminal core for sure-agent-term (ABI v1)",
+  "type": "module",
+  "license": "MIT",
+  "private": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    "./wasm": "./dist/core.wasm"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "lint": "node scripts/check-imports.mjs dist/core.wasm"
+  },
+  "devDependencies": {
+    "assemblyscript": "^0.28.21"
+  }
+}
