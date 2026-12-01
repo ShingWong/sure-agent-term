@@ -61,20 +61,36 @@ Delivered in `packages/host-node`:
   vault-supplied credentials that are never logged.
 - `FakeBrain`: deterministic in-memory `ingestTurn`/`querySiblings`.
 
-### M2b — server, CLI and packaging (planned)
+### M2b-1 — host server and binary relay (done)
 
-- Wire the core: feed terminal bytes as 0x00 frames, decode resize/group,
-  drain effects (new ABI-compatible kinds), forward OSC 133/52.
-- CLI beyond `--version`: serve, attach, session commands and the loopback
-  WebSocket relay.
+Delivered in `packages/host-node` without a version bump:
+
+- `CoreBridge`: mounts `core.wasm` through `mountWasmCore` with `env.abort`,
+  owns the wasm scratch region, and exposes frame encode/decode, the bounded
+  `at_buf_*` scrollback and OSC 133/52 parsing.
+- `startHostServer`: loopback HTTP API (auth/session, hosts, groups,
+  scriptlets, vault/keys, panes, buffer) with JSON `E_*` errors.
+- Cookie sessions (`sure_term_session`, HttpOnly, SameSite=Lax) and strict
+  Origin allow-listing on WebSocket upgrades.
+- Binary relay protocol: `0x00` data, `0x01` resize, `0x02` group; JSON
+  `write`/`resize`/`close`/`group` with a 409 `stale` fence response.
+- `onWsClose` kills every pane owned by the socket; pane output is split on
+  LF/CRLF, appended to the core buffer and sent as a binary frame.
+- Suites: `core-bridge.test.mjs` and `server.test.mjs` with fake PTY/SSH and
+  temporary homes/UI fixtures. `ws` is only a host devDependency.
+
+### M2b-2 — CLI, update and packaging (planned)
+
+- CLI bytes beyond `--version`: serve, attach, session commands and the
+  packaged loopback host.
 - Persistent sessions, persistent SSH host-key storage, `/__update` and SEA
-  packaging.
+  packaging; bump the package/version to 0.2.0.
 - Replace the bench fixture with the real CLI; the 350 ms budget does not move.
 
 Exit criteria: a local shell runs in a pane through the host; a missing
 `node-pty` falls back or reports `E_PTY_UNAVAILABLE`; no secret is logged;
-cold-start gate still passes. M2a meets the port/vault/auth/fence half; M2b
-meets the server and packaging half.
+cold-start gate still passes. M2b-1 meets the server and relay half; M2b-2
+meets the CLI and packaging half.
 
 ## M3 — CRT console UI (v0.3.0)
 

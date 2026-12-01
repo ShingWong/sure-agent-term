@@ -26,5 +26,8 @@
     "@shing.wong/sure-wasm-helper": "^0.1.3",
     "node-pty": "^1.1.0",
     "ssh2": "^1.17.0"
+  },
+  "devDependencies": {
+    "ws": "^8.23.1"
   }
 }

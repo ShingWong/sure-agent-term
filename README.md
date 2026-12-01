@@ -4,19 +4,21 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2a.** The repository foundation, gates, docs, the zero-I/O
-core with A1 tests, and the host-side security/port foundation (SQLite store,
-encrypted vault, local auth, write fencing, PTY, SSH and a deterministic fake
-brain) are implemented and tested. The CLI server, WebSocket relay,
-`/__update`, SEA packaging and the cold-gate replacement (M2b), the xterm UI
-(M3), real federation (M4) and Playwright E2E are not implemented yet.
+**Status: M0 + M1 + M2a + M2b-1.** The repository foundation, gates, docs, the
+zero-I/O core with A1 tests, the host-side security/port foundation (SQLite
+store, encrypted vault, local auth, write fencing, PTY, SSH and a deterministic
+fake brain), and the M2b-1 loopback host server (HTTP API, cookie/Origin auth,
+core bridge and binary WebSocket relay) are implemented and tested. The CLI
+serve/attach verbs, `/__update`, SEA packaging and the cold-gate replacement
+(M2b-2), the xterm UI (M3), real federation (M4) and Playwright E2E are not
+implemented yet.
 
 ## Packages
 
 | Package | Status | Purpose |
 | --- | --- | --- |
 | `@shing.wong/sure-agent-term-core` | M1 | AssemblyScript core: frame codec, OSC 133/52, bounded output buffer, scriptlet FSM, `sure_*` ABI v1 |
-| `@shing.wong/sure-agent-term-host-node` | M2a | `TermStore`, `Vault`, `TermAuth`, `WriteFence`, `createPtyPort`, `createSshPort`, `FakeBrain` behind the port interfaces |
+| `@shing.wong/sure-agent-term-host-node` | M2a + M2b-1 | `TermStore`, `Vault`, `TermAuth`, `WriteFence`, `createPtyPort`, `createSshPort`, `FakeBrain`, `CoreBridge` and `startHostServer` (HTTP + WebSocket relay) |
 | `@shing.wong/sure-agent-term-cli` | skeleton | `--version` only; no server or PTY |
 
 `ui/` contains the M3 plan only. `bench/` is a deliberately tiny loopback app
@@ -39,8 +41,8 @@ times, requires a first response body over 1 KiB and a median at or below
 
 ## Gates
 
-- `npm run verify` — build every workspace, run the core A1 and host M2a
-  suites, check docs.
+- `npm run verify` — build every workspace, run the core A1 and host
+  M2a/M2b-1 suites, check docs.
 - `npm test` — `node --test` over `packages/core/test` and
   `packages/host-node/test` (run `npm run build` first: host tests import
   `dist`).
@@ -62,7 +64,9 @@ no script.
 
 Start at [`docs/index.md`](docs/index.md). The contract documents are
 `docs/abi.md` (exports and frame format), `docs/errors.md` (every `E_*` code),
-`docs/keybindings.md` and `docs/plan-agent-term.md` (M0–M4 roadmap).
+`docs/keybindings.md` and `docs/plan-agent-term.md` (M0–M4 roadmap). The
+M2b-1 server routes and WebSocket protocol are recorded as ADR-016…ADR-020 in
+`docs/design.md`.
 
 ## Licence
 

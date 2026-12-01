@@ -1,10 +1,10 @@
 # Design and decisions
 
-This document records the decisions that shape M0, M1 and M2a and constrain
-M2b–M4. It is part of the contract: changing an interface requires changing this
+This document records the decisions that shape M0, M1, M2a and M2b-1 and
+constrain M2b-2–M4. It is part of the contract: changing an interface requires changing this
 file in the same commit.
 
-## ADR-001 — Scope is M0, M1 and the M2a host foundation
+## ADR-001 — Scope is M0, M1, the M2a host foundation and the M2b-1 server
 
 **Decision.** This repository ships the foundation (M0), the zero-I/O core with
 A1 tests (M1) and the host-side security and port foundation (M2a). The CLI
@@ -16,8 +16,11 @@ are M2b; the UI and federation are M3–M4.
 - `packages/host-node` now implements `TermStore`, `Vault`, `TermAuth`,
   `WriteFence`, `createPtyPort`, `createSshPort` and `FakeBrain` behind the
   existing port interfaces.
-- `packages/cli` still answers `--version` only. It does not serve, spawn or
-  connect; there is no HTTP or WebSocket surface in M2a.
+- `packages/host-node` also exposes `CoreBridge` and `startHostServer` for the
+  M2b-1 loopback HTTP API and WebSocket relay.
+- `packages/cli` still answers `--version` only. The serve/attach verbs, the
+  real CLI package, `/__update`, SEA packaging and the cold-gate replacement
+  are M2b-2.
 - `ui/README.md` describes the M3 plan. There is no HTML implementation.
 - No document, badge or package description claims that M2b–M4 work.
 
@@ -288,12 +291,140 @@ and repeated queries return identical ordering. `E_BRAIN_INVALID` rejects a
 malformed turn or query. `E_BRAIN_UNAVAILABLE` remains reserved for the real
 adapter in M4.
 
-## M2a boundary
+
+## ADR-016 — Server API is a loopback JSON surface
+
+**Decision.** `startHostServer` composes `createLoopbackHost` with an
+`onHttp` router. The UI is served from `uiDir` at the UI port; the binary relay
+runs on `relayPort` (8797 by default) and the UI listens on `port` (8798 by
+default). Both bind `127.0.0.1` unless `host` is overridden, and a non-loopback
+bind is an explicit caller decision that already requires its own network
+policy.
+
+Routes (all under the UI port):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/auth/login` | `{email,password}`; sets an HttpOnly cookie and returns `{identity}`. |
+| `POST` | `/api/auth/logout` | Revokes the session and clears the cookie. |
+| `GET` | `/api/auth/session` | Returns `{identity, expiresAt}` for the live cookie. |
+| `GET` | `/api/health` | Public `{status:"ok",name}`; no secrets or build internals. |
+| `GET/POST` | `/api/hosts` | List or add a host. |
+| `DELETE` | `/api/hosts/:id` | Remove a host. |
+| `GET/POST` | `/api/groups` | List or add a group. |
+| `GET/POST` | `/api/groups/:id/hosts` | List or add group membership. |
+| `DELETE` | `/api/groups/:id/hosts/:hostId` | Remove group membership. |
+| `GET/POST` | `/api/scriptlets` | List or add a scriptlet. |
+| `DELETE` | `/api/scriptlets/:id` | Remove a scriptlet. |
+| `POST` | `/api/vault/unlock`, `/api/vault/lock` | Unlock or lock the vault. |
+| `GET` | `/api/keys` | Key names plus masked metadata; never plaintext. |
+| `PUT/DELETE` | `/api/keys/:name` | Store or delete one key value. |
+| `GET/POST` | `/api/panes` | List panes or spawn a local/SSH pane. |
+| `DELETE` | `/api/panes/:id` | Close a pane. |
+| `POST` | `/api/panes/:id/resize` | Resize a pane. |
+| `GET` | `/api/buffer?pane=` | Read the pane's bounded scrollback. |
+| `POST` | `/api/buffer/clear` | Clear one pane or every pane. |
+
+Every failure is JSON `{error, code, status, message}` with an optional
+`expected`/`got`/`details`. `error` and `code` carry the same stable `E_*`
+value. Unknown routes are `E_HTTP_NOT_FOUND`/404. The router never builds SQL
+text from request data: `TermStore` uses prepared statements for every write
+and read.
+
+## ADR-017 — Cookie sessions and strict Origin checks
+
+**Decision.** Login returns the session only as the `sure_term_session` cookie:
+`HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` from the session expiry, and no
+`Secure` flag on the loopback HTTP origin. The token is never placed in a JSON
+body, URL, WebSocket message or log. Missing/expired sessions are
+`E_AUTH_DENIED`/401 with no `WWW-Authenticate` header.
+
+WebSocket upgrades require both a valid cookie and a matching `Origin`. The
+allow list is exactly:
+
+- `http://127.0.0.1:<uiPort>`
+- `http://localhost:<uiPort>`
+- `http://[::1]:<uiPort>`
+- every comma-separated value in `SURE_TERM_ALLOWED_ORIGINS`
+
+A missing or foreign Origin is rejected with 403; a missing/invalid session is
+rejected with 401. `Origin` is not accepted from a request body or query
+parameter, and there is no "null" origin exception.
+
+## ADR-018 — WebSocket relay protocol and the 409 fence
+
+**Decision.** The relay is the helper's WebSocket server; the host supplies
+`onWsUpgrade`, `onWsMessage` and `onWsClose`. Client-to-server frames are JSON
+text only:
+
+```text
+{type:"write",  pane, seq, b64}
+{type:"resize", pane, cols, rows}
+{type:"close",  pane}
+{type:"group",  group, b64}
+```
+
+`write` decodes base64 and calls `WriteFence.accept(pane,seq)` before touching
+the PTY/SSH session. A stale, duplicate, gapped or invalid sequence writes
+nothing and returns:
+
+```json
+{"type":"error","code":"stale","status":409,"expected":2,"got":1}
+```
+
+Server-to-client frames are binary core frames (`0x00` data, `0x01` resize,
+`0x02` group) and JSON text for status/errors. `b64` payloads are copied out of
+wasm memory before the next call; a frame never carries a credential. A binary
+client frame is rejected with a JSON error because the protocol has no binary
+input direction.
+
+The first client message returns `{type:"status",socket}`. The socket id is not
+a credential; it lets a client pass `socketId` when creating a pane over HTTP
+so the pane is owned by that relay connection.
+
+## ADR-019 — CoreBridge owns wasm memory and keeps the core zero-I/O
+
+**Decision.** `CoreBridge` mounts `packages/core/dist/core.wasm` through
+`mountWasmCore` with an `instantiate` hook that supplies `env.abort` plus the
+helper's `sure` imports. It exposes `encodeData`, `encodeResize`, `encodeGroup`,
+`decodeFrame`, `appendLine`, `bufferLines`, `clearBuffer` and `parseOsc`.
+
+- Input bytes are copied to a host-owned scratch region at the end of linear
+  memory. The bridge grows memory at the end when the region is too small,
+  writes, calls the core, and copies every output out before the next call.
+- The core never receives a file descriptor, socket, path, clock or pointer
+  that outlives the call. All I/O stays in the host.
+- A pane owns one bridge so its 2000-line scrollback is independent. A separate
+  bridge validates client resize/group frames on the shared codec path.
+- `appendLine` surfaces `E_BUFFER_LIMIT`/507 when the core rejects the 2001st
+  line; `clearBuffer` resets the core error slot.
+- `parseOsc` normalises OSC 133 A/B/C/D (including the exit code) and OSC 52
+  clipboard/primary; OSC 52 `payload` is the decoded buffer, not the base64
+  text.
+
+## ADR-020 — Pane lifecycle is per socket, never leaked
+
+**Decision.** A pane is either local (`PtyHandle`) or SSH (`SshSession`). It
+owns its wasm bridge, subscribers and line-splitting state. Output is split on
+LF/CRLF, appended to the core buffer and sent as a `0x00` frame; OSC sequences
+at the start of a chunk are forwarded as JSON.
+
+`onWsClose` deletes the socket and closes every pane in its set (PTY
+`SIGTERM`, SSH `close()`), resets the pane's fence and closes its bridge. A
+pane created over HTTP while relay sockets exist is bound to them; a pane
+created before a socket connects binds on the first write/resize/close. The
+server's `close()` drains every pane, the codec bridge, the listeners and the
+store it created. There is no cross-socket pane map left behind.
+
+## M2a/M2b-1 boundary
 
 Implemented in M2a: store, vault, auth, fencing, PTY, SSH and fake brain, plus
-their suites. Not implemented: HTTP/WebSocket server, `/__update`, SEA
-packaging, cold-gate replacement, persistent sessions, persistent host-key
-store, ProxyJump and the real brain adapter. Those are M2b and M4.
+their suites. Implemented in M2b-1: `CoreBridge`, the loopback HTTP API and the
+binary WebSocket relay, with cookie/Origin auth and pane cleanup.
+
+Not implemented: CLI serve/attach/package verbs, `/__update`, SEA packaging,
+the real cold-gate replacement, persistent sessions, persistent host-key
+storage, ProxyJump and the real brain adapter. Those are M2b-2 and M4.
 
 ## Dependency floors (M0/M1)
 

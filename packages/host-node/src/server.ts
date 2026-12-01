@@ -1,0 +1,1015 @@
+// SPDX-License-Identifier: MIT
+// Host server: the loopback HTTP API and binary WebSocket relay for
+// sure-agent-term. M2b-1 implements the server and relay only; the CLI verbs,
+// /__update, SEA packaging and the real cold gate are M2b-2.
+//
+// Every HTTP route except login and health needs a live session cookie. The
+// token is never returned in JSON or written to a log. WebSocket upgrades also
+// require a session cookie and an allow-listed Origin.
+
+import { randomUUID } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+import { createLoopbackHost } from "@shing.wong/sure-wasm-helper/loopback-host";
+import type { LoopbackHostHandle } from "@shing.wong/sure-wasm-helper/loopback-host";
+
+import { TermAuth, type AuthSession } from "./auth.js";
+import { CoreBridge, type CoreWasmSource } from "./core-bridge.js";
+import { TermError } from "./errors.js";
+import { WriteFence } from "./fencing.js";
+import type { BrainPort, PtyHandle, PtyPort, SshPort, SshSession, VaultPort } from "./ports.js";
+import { createPtyPort } from "./pty.js";
+import { createSshPort } from "./ssh.js";
+import { TermStore } from "./store.js";
+import { Vault } from "./vault.js";
+
+const COOKIE_NAME = "sure_term_session";
+const DEFAULT_UI_PORT = 8798;
+const DEFAULT_RELAY_PORT = 8797;
+const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_PENDING_LINE_BYTES = 1024 * 1024;
+const MAX_PANES = 255;
+
+type Send = (payload: unknown) => void;
+
+export interface HostServerOptions {
+  /** SURE_TERM_HOME override; used when `store` is not supplied. */
+  home?: string;
+  /** Static UI directory. Required; tests use a temporary fixture. */
+  uiDir: string;
+  port?: number;
+  relayPort?: number;
+  host?: string;
+  noOpen?: boolean;
+  auth?: TermAuth;
+  store?: TermStore;
+  vault?: VaultPort;
+  pty?: PtyPort;
+  ssh?: SshPort;
+  brain?: BrainPort;
+  coreWasm?: CoreWasmSource;
+  maxFrameBytes?: number;
+  log?: (message: string) => void;
+}
+
+export interface HostServerHandle {
+  readonly uiPort: number;
+  readonly relayPort: number;
+  readonly uiUrl: string;
+  readonly relayUrl: string;
+  close(): Promise<void>;
+}
+
+interface PaneRecord {
+  readonly id: number;
+  readonly kind: "local" | "ssh";
+  cols: number;
+  rows: number;
+  readonly bridge: CoreBridge;
+  readonly pty?: PtyHandle;
+  readonly ssh?: SshSession;
+  readonly detach: Array<() => void>;
+  readonly sends: Set<Send>;
+  createdBy?: string;
+  pending: Buffer;
+  bufferFull: boolean;
+  closed: boolean;
+}
+
+interface SocketState {
+  readonly id: string;
+  readonly sends: Set<Send>;
+  readonly panes: Set<number>;
+  greeted: boolean;
+}
+
+const STATUS_BY_CODE = new Map<string, number>([
+  ["E_AUTH_DENIED", 401],
+  ["E_AUTH_CONFIG", 500],
+  ["E_STORE_INVALID", 400],
+  ["E_STORE_CONFLICT", 409],
+  ["E_STORE_OPEN", 500],
+  ["E_STORE_CLOSED", 500],
+  ["E_VAULT_LOCKED", 423],
+  ["E_VAULT_DECRYPT", 401],
+  ["E_STALE_WRITE", 409],
+  ["E_PTY_INVALID", 400],
+  ["E_PTY_UNAVAILABLE", 501],
+  ["E_PTY_CLOSED", 409],
+  ["E_SSH_AUTH", 401],
+  ["E_SSH_HOST_KEY", 403],
+  ["E_SSH_CONNECT", 502],
+  ["E_SSH_UNAVAILABLE", 501],
+  ["E_SSH_CLOSED", 409],
+  ["E_BRAIN_INVALID", 400],
+  ["E_BUFFER_LIMIT", 507],
+  ["E_FRAME_INVALID", 400],
+  ["E_OSC_INVALID", 400],
+  ["E_CORE_CLOSED", 500],
+  ["E_CORE_MEMORY", 500],
+  ["E_PANE_NOT_FOUND", 404],
+  ["E_PANE_KIND", 400],
+  ["E_PANE_LIMIT", 409],
+  ["E_HOST_NOT_FOUND", 404],
+  ["E_HTTP_BODY", 400],
+  ["E_HTTP_NOT_FOUND", 404],
+  ["E_HOST_INTERNAL", 500],
+]);
+
+function statusOf(error: TermError): number {
+  return error.status ?? STATUS_BY_CODE.get(error.code) ?? 500;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(text),
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(text);
+}
+
+function errorBody(error: TermError): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    error: error.code,
+    code: error.code,
+    status: statusOf(error),
+    message: error.message,
+  };
+  if (error.expected !== undefined) body.expected = error.expected;
+  if (error.got !== undefined) body.got = error.got;
+  if (error.details !== undefined) body.details = error.details;
+  return body;
+}
+
+function fail(res: ServerResponse, error: unknown): void {
+  if (error instanceof TermError) {
+    json(res, statusOf(error), errorBody(error));
+    return;
+  }
+  json(res, 500, {
+    error: "E_HOST_INTERNAL",
+    code: "E_HOST_INTERNAL",
+    status: 500,
+    message: "internal server error",
+  });
+}
+
+function parseCookies(header: string | undefined): Map<string, string> {
+  const cookies = new Map<string, string>();
+  if (typeof header !== "string" || header.length === 0) return cookies;
+  for (const part of header.split(";")) {
+    const at = part.indexOf("=");
+    if (at <= 0) continue;
+    const name = part.slice(0, at).trim();
+    const raw = part.slice(at + 1).trim();
+    if (name.length === 0) continue;
+    try {
+      cookies.set(name, decodeURIComponent(raw));
+    } catch {
+      cookies.set(name, raw);
+    }
+  }
+  return cookies;
+}
+
+function sessionCookie(token: string, maxAgeSeconds: number): string {
+  return `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`;
+}
+
+function clearCookie(): string {
+  return `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const declared = Number(req.headers["content-length"] ?? 0);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    throw new TermError("E_HTTP_BODY", "request body is too large", { status: 413 });
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += bytes.length;
+    if (total > MAX_BODY_BYTES) {
+      throw new TermError("E_HTTP_BODY", "request body is too large", { status: 413 });
+    }
+    chunks.push(bytes);
+  }
+  if (total === 0) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new TermError("E_HTTP_BODY", "request body is not valid JSON", { status: 400 });
+  }
+  if (!isRecord(parsed)) {
+    throw new TermError("E_HTTP_BODY", "request body must be a JSON object", { status: 400 });
+  }
+  return parsed;
+}
+
+function integer(value: unknown, field: string, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    throw new TermError("E_HTTP_BODY", `${field} must be an integer in ${min}..${max}`, {
+      status: 400,
+    });
+  }
+  return value;
+}
+
+function nonEmpty(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new TermError("E_HTTP_BODY", `${field} must be a non-empty string`, { status: 400 });
+  }
+  return value;
+}
+
+function decodeBase64(value: unknown, field: string): Buffer {
+  if (typeof value !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(value) || value.length % 4 !== 0) {
+    throw new TermError("E_HTTP_BODY", `${field} must be base64`, { status: 400 });
+  }
+  return Buffer.from(value, "base64");
+}
+
+function splitLines(pending: Buffer, chunk: Buffer): { lines: Buffer[]; rest: Buffer } {
+  const data = Buffer.concat([pending, chunk]);
+  const lines: Buffer[] = [];
+  let start = 0;
+  for (let index = 0; index < data.length; index += 1) {
+    if (data[index] !== 0x0a) continue;
+    let end = index;
+    if (end > start && data[end - 1] === 0x0d) end -= 1;
+    lines.push(data.subarray(start, end));
+    start = index + 1;
+  }
+  let rest = data.subarray(start);
+  if (rest.length > MAX_PENDING_LINE_BYTES) {
+    lines.push(rest);
+    rest = Buffer.alloc(0);
+  }
+  return { lines, rest };
+}
+
+function randomSocketId(): string {
+  return `ws_${randomUUID()}`;
+}
+
+/**
+ * Start the loopback host server. Resolves only with both listeners open.
+ * The handle closes every pane, the core bridges and (when this call created
+ * it) the store.
+ */
+export async function startHostServer(options: HostServerOptions): Promise<HostServerHandle> {
+  if (typeof options.uiDir !== "string" || options.uiDir.length === 0) {
+    throw new TermError("E_HOST_BIND", "uiDir is required", { status: 500 });
+  }
+  const log = options.log ?? (() => {});
+  const ownsStore = options.store === undefined;
+  const store = options.store ?? new TermStore({ home: options.home });
+  const vault = options.vault ?? new Vault(store);
+  const pty = options.pty ?? createPtyPort();
+  const ssh = options.ssh ?? createSshPort();
+  const auth = options.auth ?? (await TermAuth.create());
+  const fence = new WriteFence();
+  const panes = new Map<number, PaneRecord>();
+  const sockets = new Map<string, SocketState>();
+  const allowedOrigins = new Set<string>();
+  const extraOrigins = (process.env.SURE_TERM_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+  for (const origin of extraOrigins) allowedOrigins.add(origin);
+
+  let nextPaneId = 1;
+  let uiPort = options.port ?? DEFAULT_UI_PORT;
+  let codec: CoreBridge | null = null;
+
+  const coreOptions = { wasm: options.coreWasm };
+  const codecBridge = async (): Promise<CoreBridge> => {
+    if (codec === null) codec = await CoreBridge.open(coreOptions);
+    return codec;
+  };
+
+  const sessionOf = async (req: IncomingMessage): Promise<AuthSession | null> => {
+    const token = parseCookies(req.headers.cookie).get(COOKIE_NAME);
+    if (token === undefined) return null;
+    return auth.session(token);
+  };
+
+  const requireSession = async (req: IncomingMessage, res: ServerResponse): Promise<AuthSession | null> => {
+    const session = await sessionOf(req);
+    if (session === null) {
+      json(res, 401, {
+        error: "E_AUTH_DENIED",
+        code: "E_AUTH_DENIED",
+        status: 401,
+        message: "authentication required",
+      });
+      return null;
+    }
+    return session;
+  };
+
+  const broadcast = (buffer: Buffer | string): void => {
+    for (const socket of sockets.values()) {
+      for (const send of socket.sends) send(buffer);
+    }
+  };
+
+  const sendToPane = (pane: PaneRecord, buffer: Buffer | string): void => {
+    if (pane.sends.size > 0) {
+      for (const send of pane.sends) send(buffer);
+      return;
+    }
+    broadcast(buffer);
+  };
+
+  const forwardOsc = (pane: PaneRecord, chunk: Buffer): void => {
+    if (chunk.length === 0 || chunk[0] !== 0x1b) return;
+    let event;
+    try {
+      event = pane.bridge.parseOsc(chunk);
+    } catch {
+      return;
+    }
+    if (event === null) return;
+    const text: Record<string, unknown> = {
+      type: "osc",
+      pane: pane.id,
+      kind: event.kind,
+    };
+    if (event.exitCode !== undefined) text.exitCode = event.exitCode;
+    if (event.payload !== undefined) text.b64 = event.payload.toString("base64");
+    sendToPane(pane, JSON.stringify(text));
+  };
+
+  const bindPane = (pane: PaneRecord, socket: SocketState): void => {
+    socket.panes.add(pane.id);
+    for (const send of socket.sends) pane.sends.add(send);
+    if (pane.createdBy === undefined) pane.createdBy = socket.id;
+  };
+
+  const closePane = async (pane: PaneRecord): Promise<void> => {
+    if (pane.closed) return;
+    pane.closed = true;
+    for (const detach of pane.detach) {
+      try {
+        detach();
+      } catch {
+        // Cleaning up a dead pane must not fail the request.
+      }
+    }
+    pane.detach.length = 0;
+    pane.sends.clear();
+    fence.reset(pane.id);
+    panes.delete(pane.id);
+    try {
+      if (pane.pty) pane.pty.kill("SIGTERM");
+      else if (pane.ssh) await pane.ssh.close();
+    } catch {
+      // The child may already be gone.
+    }
+    pane.bridge.close();
+  };
+
+  const paneById = (value: unknown): PaneRecord => {
+    const numeric =
+      typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+    const id = integer(numeric, "pane", 0, 255);
+    const pane = panes.get(id);
+    if (pane === undefined) {
+      throw new TermError("E_PANE_NOT_FOUND", `pane ${id} does not exist`, { status: 404 });
+    }
+    return pane;
+  };
+
+  const addPane = async (
+    kind: unknown,
+    hostId: unknown,
+    cols: unknown,
+    rows: unknown,
+    socketId: unknown,
+  ): Promise<PaneRecord> => {
+    if (panes.size >= MAX_PANES) {
+      throw new TermError("E_PANE_LIMIT", "the pane table is full", { status: 409 });
+    }
+    if (kind !== "local" && kind !== "ssh") {
+      throw new TermError("E_PANE_KIND", "kind must be 'local' or 'ssh'", { status: 400 });
+    }
+    const sizeCols = integer(cols, "cols", 1, 65535);
+    const sizeRows = integer(rows, "rows", 1, 65535);
+    const id = nextPaneId;
+    nextPaneId += 1;
+    const bridge = await CoreBridge.open(coreOptions);
+    const pane: PaneRecord = {
+      id,
+      kind,
+      cols: sizeCols,
+      rows: sizeRows,
+      bridge,
+      detach: [],
+      sends: new Set(),
+      pending: Buffer.alloc(0),
+      bufferFull: false,
+      closed: false,
+    };
+    try {
+      if (kind === "local") {
+        const handle = await pty.spawn({
+          command: process.env.SURE_TERM_SHELL ?? process.env.SHELL ?? "/bin/sh",
+          args: [],
+          cwd: options.home,
+          cols: sizeCols,
+          rows: sizeRows,
+        });
+        (pane as { pty?: PtyHandle }).pty = handle;
+        pane.detach.push(
+          handle.onData((data) => {
+            if (pane.closed) return;
+            const chunk = Buffer.from(data);
+            sendToPane(pane, pane.bridge.encodeData(pane.id, chunk));
+            forwardOsc(pane, chunk);
+            const { lines, rest } = splitLines(pane.pending, chunk);
+            pane.pending = Buffer.from(rest);
+            if (pane.bufferFull) return;
+            for (const line of lines) {
+              try {
+                pane.bridge.appendLine(line);
+              } catch (error) {
+                if (error instanceof TermError && error.code === "E_BUFFER_LIMIT") {
+                  pane.bufferFull = true;
+                  sendToPane(
+                    pane,
+                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507 }),
+                  );
+                  break;
+                }
+                throw error;
+              }
+            }
+          }),
+        );
+        pane.detach.push(handle.onExit((exitCode) => {
+          if (pane.closed) return;
+          sendToPane(
+            pane,
+            JSON.stringify({ type: "status", pane: pane.id, state: "exited", exitCode }),
+          );
+        }));
+      } else {
+        if (hostId === undefined) {
+          throw new TermError("E_HTTP_BODY", "hostId is required for an ssh pane", { status: 400 });
+        }
+        const record = store.hosts.get(integer(hostId, "hostId", 1));
+        if (record === null) {
+          throw new TermError("E_HOST_NOT_FOUND", "the SSH host is not in the store", { status: 404 });
+        }
+        const credentials = await sshCredentials(vault, record.id);
+        const session = await ssh.connect({
+          host: record.address,
+          port: record.port,
+          username: record.username,
+          hostKey: "accept-new",
+          cols: sizeCols,
+          rows: sizeRows,
+          ...credentials,
+        });
+        (pane as { ssh?: SshSession }).ssh = session;
+        pane.detach.push(
+          session.onData((data) => {
+            if (pane.closed) return;
+            const chunk = Buffer.from(data);
+            sendToPane(pane, pane.bridge.encodeData(pane.id, chunk));
+            forwardOsc(pane, chunk);
+            const { lines, rest } = splitLines(pane.pending, chunk);
+            pane.pending = Buffer.from(rest);
+            if (pane.bufferFull) return;
+            for (const line of lines) {
+              try {
+                pane.bridge.appendLine(line);
+              } catch (error) {
+                if (error instanceof TermError && error.code === "E_BUFFER_LIMIT") {
+                  pane.bufferFull = true;
+                  sendToPane(
+                    pane,
+                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507 }),
+                  );
+                  break;
+                }
+                throw error;
+              }
+            }
+          }),
+        );
+        pane.detach.push(session.onExit((reason) => {
+          if (pane.closed) return;
+          sendToPane(
+            pane,
+            JSON.stringify({ type: "status", pane: pane.id, state: "exited", reason }),
+          );
+        }));
+      }
+      panes.set(id, pane);
+      if (typeof socketId === "string") {
+        const socket = sockets.get(socketId);
+        if (socket !== undefined) bindPane(pane, socket);
+      }
+      if (pane.sends.size === 0) {
+        // A pane created before its socket connects is picked up by the first
+        // socket that touches it; a pane created while sockets exist is bound
+        // to them so onWsClose cleans it up.
+        for (const socket of sockets.values()) bindPane(pane, socket);
+      }
+      return pane;
+    } catch (error) {
+      pane.bridge.close();
+      throw error;
+    }
+  };
+
+  const route = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const pathname = url.pathname;
+    const method = req.method ?? "GET";
+
+    if (method === "POST" && pathname === "/api/auth/login") {
+      const body = await readJson(req);
+      const email = nonEmpty(body.email, "email");
+      const password = requireString(body.password, "password");
+      const session = await auth.login(email, password);
+      const maxAge = Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000));
+      res.setHeader("set-cookie", sessionCookie(session.token, maxAge));
+      json(res, 200, { identity: session.identity });
+      return true;
+    }
+
+    if (method === "GET" && pathname === "/api/health") {
+      json(res, 200, { status: "ok", name: "sure-agent-term" });
+      return true;
+    }
+
+    const session = await requireSession(req, res);
+    if (session === null) return true;
+
+    if (method === "POST" && pathname === "/api/auth/logout") {
+      const token = parseCookies(req.headers.cookie).get(COOKIE_NAME);
+      if (token !== undefined) await auth.logout(token);
+      res.setHeader("set-cookie", clearCookie());
+      json(res, 200, { ok: true });
+      return true;
+    }
+
+    if (method === "GET" && pathname === "/api/auth/session") {
+      json(res, 200, { identity: session.identity, expiresAt: session.expiresAt });
+      return true;
+    }
+
+    if (method === "GET" && pathname === "/api/hosts") {
+      json(res, 200, { hosts: store.hosts.list() });
+      return true;
+    }
+    if (method === "POST" && pathname === "/api/hosts") {
+      const body = await readJson(req);
+      const host = store.hosts.add({
+        name: nonEmpty(body.name, "name"),
+        kind: nonEmpty(body.kind, "kind"),
+        address: nonEmpty(body.address, "address"),
+        port: integer(body.port, "port", 1, 65535),
+        username: nonEmpty(body.username, "username"),
+      });
+      json(res, 201, { host });
+      return true;
+    }
+    const hostDelete = /^\/api\/hosts\/(\d+)$/.exec(pathname);
+    if (method === "DELETE" && hostDelete) {
+      const id = Number(hostDelete[1]);
+      if (!store.hosts.remove(id)) {
+        throw new TermError("E_HOST_NOT_FOUND", `host ${id} does not exist`, { status: 404 });
+      }
+      json(res, 200, { ok: true });
+      return true;
+    }
+
+    if (method === "GET" && pathname === "/api/groups") {
+      json(res, 200, { groups: store.groups.list() });
+      return true;
+    }
+    if (method === "POST" && pathname === "/api/groups") {
+      const body = await readJson(req);
+      json(res, 201, { group: store.groups.add(nonEmpty(body.name, "name")) });
+      return true;
+    }
+    const groupHosts = /^\/api\/groups\/(\d+)\/hosts$/.exec(pathname);
+    if (groupHosts) {
+      const groupId = Number(groupHosts[1]);
+      if (method === "GET") {
+        json(res, 200, { hosts: store.groups.listHosts(groupId) });
+        return true;
+      }
+      if (method === "POST") {
+        const body = await readJson(req);
+        store.groups.addHost(groupId, integer(body.hostId, "hostId", 1));
+        json(res, 200, { ok: true });
+        return true;
+      }
+    }
+    const groupHost = /^\/api\/groups\/(\d+)\/hosts\/(\d+)$/.exec(pathname);
+    if (method === "DELETE" && groupHost) {
+      const removed = store.groups.removeHost(Number(groupHost[1]), Number(groupHost[2]));
+      if (!removed) {
+        throw new TermError("E_STORE_INVALID", "group membership does not exist", { status: 404 });
+      }
+      json(res, 200, { ok: true });
+      return true;
+    }
+
+    if (method === "GET" && pathname === "/api/scriptlets") {
+      json(res, 200, { scriptlets: store.scriptlets.list() });
+      return true;
+    }
+    if (method === "POST" && pathname === "/api/scriptlets") {
+      const body = await readJson(req);
+      json(res, 201, {
+        scriptlet: store.scriptlets.add({
+          name: nonEmpty(body.name, "name"),
+          mode: nonEmpty(body.mode, "mode"),
+          body: requireString(body.body, "body"),
+        }),
+      });
+      return true;
+    }
+    const scriptletDelete = /^\/api\/scriptlets\/(\d+)$/.exec(pathname);
+    if (method === "DELETE" && scriptletDelete) {
+      const id = Number(scriptletDelete[1]);
+      if (!store.scriptlets.remove(id)) {
+        throw new TermError("E_STORE_INVALID", `scriptlet ${id} does not exist`, { status: 404 });
+      }
+      json(res, 200, { ok: true });
+      return true;
+    }
+
+    if (method === "POST" && pathname === "/api/vault/unlock") {
+      const body = await readJson(req);
+      await vault.unlock(requireString(body.passphrase, "passphrase"));
+      json(res, 200, { unlocked: true });
+      return true;
+    }
+    if (method === "POST" && pathname === "/api/vault/lock") {
+      await vault.lock();
+      json(res, 200, { locked: true });
+      return true;
+    }
+    if (method === "GET" && pathname === "/api/keys") {
+      const names = await vault.list();
+      json(res, 200, {
+        keys: names.map((name) => ({ name, masked: "••••••", value: null })),
+      });
+      return true;
+    }
+    const keyPath = /^\/api\/keys\/(.+)$/.exec(pathname);
+    if (keyPath) {
+      const name = decodeURIComponent(keyPath[1]);
+      if (method === "PUT") {
+        const body = await readJson(req);
+        await vault.set(name, Buffer.from(requireString(body.value, "value"), "utf8"));
+        json(res, 200, { stored: true, name, masked: "••••••" });
+        return true;
+      }
+      if (method === "DELETE") {
+        const removed = await vault.delete(name);
+        if (!removed) {
+          throw new TermError("E_VAULT_DECRYPT", "key does not exist", { status: 404 });
+        }
+        json(res, 200, { ok: true });
+        return true;
+      }
+    }
+
+    if (method === "GET" && pathname === "/api/panes") {
+      json(res, 200, {
+        panes: [...panes.values()].map((pane) => ({
+          id: pane.id,
+          kind: pane.kind,
+          cols: pane.cols,
+          rows: pane.rows,
+          alive: !pane.closed,
+        })),
+      });
+      return true;
+    }
+    if (method === "POST" && pathname === "/api/panes") {
+      const body = await readJson(req);
+      const pane = await addPane(
+        body.kind,
+        body.hostId,
+        body.cols,
+        body.rows,
+        body.socketId,
+      );
+      json(res, 201, {
+        pane: { id: pane.id, kind: pane.kind, cols: pane.cols, rows: pane.rows, alive: true },
+      });
+      return true;
+    }
+    const paneDelete = /^\/api\/panes\/(\d+)$/.exec(pathname);
+    if (method === "DELETE" && paneDelete) {
+      const pane = paneById(Number(paneDelete[1]));
+      await closePane(pane);
+      json(res, 200, { ok: true });
+      return true;
+    }
+    const paneResize = /^\/api\/panes\/(\d+)\/resize$/.exec(pathname);
+    if (method === "POST" && paneResize) {
+      const pane = paneById(Number(paneResize[1]));
+      const body = await readJson(req);
+      const cols = integer(body.cols, "cols", 1, 65535);
+      const rows = integer(body.rows, "rows", 1, 65535);
+      // Validate through the same core codec the relay uses.
+      const decoded = (await codecBridge()).decodeFrame(
+        (await codecBridge()).encodeResize(pane.id, cols, rows),
+      );
+      if (decoded.kind !== "resize" || decoded.cols !== cols || decoded.rows !== rows) {
+        throw new TermError("E_FRAME_INVALID", "resize did not round-trip", { status: 400 });
+      }
+      if (pane.pty) pane.pty.resize(cols, rows);
+      else if (pane.ssh) pane.ssh.resize(cols, rows);
+      pane.cols = cols;
+      pane.rows = rows;
+      json(res, 200, { ok: true, cols, rows });
+      return true;
+    }
+
+    if (method === "GET" && pathname === "/api/buffer") {
+      const pane = paneById(url.searchParams.get("pane"));
+      const lines = pane.bridge.bufferLines().map((line) => line.toString("utf8"));
+      json(res, 200, { pane: pane.id, lines });
+      return true;
+    }
+    if (method === "POST" && pathname === "/api/buffer/clear") {
+      const body = await readJson(req);
+      let cleared = 0;
+      if (body.pane !== undefined) {
+        const pane = paneById(body.pane);
+        pane.bridge.clearBuffer();
+        pane.bufferFull = false;
+        cleared = 1;
+      } else {
+        for (const pane of panes.values()) {
+          pane.bridge.clearBuffer();
+          pane.bufferFull = false;
+          cleared += 1;
+        }
+      }
+      json(res, 200, { ok: true, cleared });
+      return true;
+    }
+
+    throw new TermError("E_HTTP_NOT_FOUND", "route not found", { status: 404 });
+  };
+
+  let host: LoopbackHostHandle;
+  try {
+    host = await createLoopbackHost({
+      appName: "sure-agent-term",
+      uiDir: options.uiDir,
+      host: options.host ?? "127.0.0.1",
+      port: options.port ?? DEFAULT_UI_PORT,
+      relayPort: options.relayPort ?? DEFAULT_RELAY_PORT,
+      noOpen: options.noOpen ?? true,
+      maxFrameBytes: options.maxFrameBytes,
+      log,
+      onHttp: async (req, res) => {
+        try {
+          return await route(req, res);
+        } catch (error) {
+          fail(res, error);
+          return true;
+        }
+      },
+      onWsUpgrade: async (req) => {
+        const origin = req.headers.origin;
+        const allowed = [
+          `http://127.0.0.1:${uiPort}`,
+          `http://localhost:${uiPort}`,
+          `http://[::1]:${uiPort}`,
+          ...allowedOrigins,
+        ];
+        if (typeof origin !== "string" || !allowed.includes(origin)) {
+          return { reject: true, status: 403, reason: "origin not allowed" };
+        }
+        const session = await sessionOf(req);
+        if (session === null) {
+          return { reject: true, status: 401, reason: "authentication required" };
+        }
+        const socket: SocketState = {
+          id: randomSocketId(),
+          sends: new Set(),
+          panes: new Set(),
+          greeted: false,
+        };
+        sockets.set(socket.id, socket);
+        return { context: socket };
+      },
+      onWsMessage: async ({ data, isBinary, context, send }) => {
+        const socket = context as SocketState;
+        if (socket === undefined || !sockets.has(socket.id)) return;
+        socket.sends.add(send);
+        if (isBinary) {
+          send({ type: "error", code: "invalid", status: 400, message: "binary client frames are not supported" });
+          return;
+        }
+        let message: unknown = data;
+        if (typeof data === "string") {
+          try {
+            message = JSON.parse(data);
+          } catch {
+            send({ type: "error", code: "invalid", status: 400, message: "expected JSON" });
+            return;
+          }
+        }
+        if (!isRecord(message) || typeof message.type !== "string") {
+          send({ type: "error", code: "invalid", status: 400, message: "expected a typed message" });
+          return;
+        }
+        // The socket id is safe to expose (it is not a credential) and lets a
+        // client bind a pane created over HTTP to this relay connection.
+        if (!socket.greeted) {
+          socket.greeted = true;
+          send({ type: "status", socket: socket.id });
+        }
+
+        if (message.type === "write") {
+          let pane: PaneRecord;
+          try {
+            pane = paneById(message.pane);
+          } catch (error) {
+            send({ type: "error", code: "invalid", status: 404, message: "unknown pane" });
+            return;
+          }
+          try {
+            fence.accept(pane.id, message.seq as number);
+          } catch (error) {
+            if (error instanceof TermError && error.code === "E_STALE_WRITE") {
+              send({
+                type: "error",
+                code: "stale",
+                status: 409,
+                expected: error.expected,
+                got: error.got,
+              });
+              return;
+            }
+            throw error;
+          }
+          let bytes: Buffer;
+          try {
+            bytes = decodeBase64(message.b64, "b64");
+          } catch {
+            send({ type: "error", code: "invalid", status: 400, message: "b64 must be base64" });
+            return;
+          }
+          bindPane(pane, socket);
+          try {
+            if (pane.pty) pane.pty.write(bytes);
+            else if (pane.ssh) pane.ssh.write(bytes);
+          } catch (error) {
+            const code = error instanceof TermError ? error.code : "E_PTY_CLOSED";
+            send({ type: "error", code, status: 409, message: "the pane is closed" });
+          }
+          return;
+        }
+
+        if (message.type === "resize") {
+          let pane: PaneRecord;
+          try {
+            pane = paneById(message.pane);
+            const cols = integer(message.cols, "cols", 1, 65535);
+            const rows = integer(message.rows, "rows", 1, 65535);
+            const bridge = await codecBridge();
+            const decoded = bridge.decodeFrame(bridge.encodeResize(pane.id, cols, rows));
+            if (decoded.kind !== "resize" || decoded.cols !== cols || decoded.rows !== rows) {
+              throw new TermError("E_FRAME_INVALID", "resize did not round-trip", { status: 400 });
+            }
+            bindPane(pane, socket);
+            if (pane.pty) pane.pty.resize(cols, rows);
+            else if (pane.ssh) pane.ssh.resize(cols, rows);
+            pane.cols = cols;
+            pane.rows = rows;
+            send({ type: "status", pane: pane.id, state: "resized", cols, rows });
+          } catch (error) {
+            const code = error instanceof TermError ? error.code : "E_PANE_NOT_FOUND";
+            send({ type: "error", code, status: error instanceof TermError ? statusOf(error) : 404, message: "resize failed" });
+          }
+          return;
+        }
+
+        if (message.type === "close") {
+          try {
+            const pane = paneById(message.pane);
+            bindPane(pane, socket);
+            await closePane(pane);
+            send({ type: "status", pane: pane.id, state: "closed" });
+          } catch {
+            send({ type: "error", code: "invalid", status: 404, message: "unknown pane" });
+          }
+          return;
+        }
+
+        if (message.type === "group") {
+          try {
+            const group = integer(message.group, "group", 0, 255);
+            const payload = decodeBase64(message.b64, "b64");
+            const bridge = await codecBridge();
+            const frame = bridge.encodeGroup(group, payload);
+            const decoded = bridge.decodeFrame(frame);
+            if (decoded.kind !== "group" || decoded.pane !== group) {
+              throw new TermError("E_FRAME_INVALID", "group did not round-trip", { status: 400 });
+            }
+            for (const target of sockets.values()) {
+              for (const targetSend of target.sends) targetSend(frame);
+            }
+          } catch {
+            send({ type: "error", code: "invalid", status: 400, message: "group failed" });
+          }
+          return;
+        }
+
+        send({ type: "error", code: "invalid", status: 400, message: "unknown message type" });
+      },
+      onWsClose: async (info) => {
+        const socket = info.context as SocketState | undefined;
+        if (socket === undefined) return;
+        sockets.delete(socket.id);
+        const owned = [...socket.panes]
+          .map((id) => panes.get(id))
+          .filter((pane): pane is PaneRecord => pane !== undefined);
+        for (const pane of owned) {
+          await closePane(pane);
+        }
+      },
+    });
+  } catch (error) {
+    if (ownsStore) store.close();
+    if (error instanceof TermError) throw error;
+    throw new TermError("E_HOST_BIND", "the loopback host could not start", {
+      status: 500,
+      cause: error,
+    });
+  }
+
+  uiPort = host.uiPort;
+
+  let closed = false;
+  return {
+    uiPort: host.uiPort,
+    relayPort: host.relayPort,
+    uiUrl: host.uiUrl,
+    relayUrl: host.relayUrl,
+    async close() {
+      if (closed) return;
+      closed = true;
+      for (const pane of [...panes.values()]) await closePane(pane);
+      if (codec !== null) {
+        codec.close();
+        codec = null;
+      }
+      await host.close();
+      if (ownsStore) store.close();
+    },
+  };
+}
+
+function requireString(value: unknown, field: string): string {
+  if (typeof value !== "string") {
+    throw new TermError("E_HTTP_BODY", `${field} must be a string`, { status: 400 });
+  }
+  return value;
+}
+
+async function sshCredentials(
+  vault: VaultPort,
+  hostId: number,
+): Promise<{ password?: string; privateKey?: string }> {
+  const credentials: { password?: string; privateKey?: string } = {};
+  const read = async (name: string): Promise<string | null> => {
+    try {
+      const value = await vault.get(name);
+      return value === null ? null : Buffer.from(value).toString("utf8");
+    } catch (error) {
+      if (error instanceof TermError && error.code === "E_VAULT_LOCKED") return null;
+      throw error;
+    }
+  };
+  const password = await read(`host:${hostId}:password`);
+  if (password !== null) credentials.password = password;
+  const privateKey = await read(`host:${hostId}:privateKey`);
+  if (privateKey !== null) credentials.privateKey = privateKey;
+  return credentials;
+}

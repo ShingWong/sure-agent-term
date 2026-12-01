@@ -1,10 +1,24 @@
 // SPDX-License-Identifier: MIT
 // Public host-node surface. M2a implements the security and port foundation:
 // SQLite store, encrypted vault, local auth, write fencing, PTY, SSH and a
-// deterministic brain. The CLI server, WebSocket relay and SEA packaging are
-// M2b and are not exported here.
+// deterministic brain. M2b-1 adds the core bridge, loopback HTTP server and
+// binary WebSocket relay. The CLI verbs, /__update and SEA packaging are
+// M2b-2 and are not exported here.
 
 export * from "./ports.js";
+export {
+  CoreBridge,
+  defaultCoreWasmPath,
+  type CoreBridgeOptions,
+  type CoreWasmSource,
+  type DecodedFrame,
+  type OscEvent,
+} from "./core-bridge.js";
+export {
+  startHostServer,
+  type HostServerHandle,
+  type HostServerOptions,
+} from "./server.js";
 export { TermError, isTermError } from "./errors.js";
 export {
   TermStore,
