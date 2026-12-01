@@ -1,14 +1,8 @@
 # Session state
 
-Phase: M0 + M1 — foundation and the zero-I/O core are implemented and green.
-Branch: `main`; pushed to `ShingWong/sure-agent-term` at `b224cca`. CI and the
-security gate are green. Nothing is published; the master session owns release.
-
-Commits:
-
-- `5b0e1aa` — M0: repository foundation, gates, docs and package skeletons.
-- `309a8b8` — M1: zero-I/O AssemblyScript core with ABI v1 and A1 tests.
-- `b224cca` — lockfile/workspace sync, bench SPDX, current CI actions.
+Phase: M2a — the host-side security and port foundation is implemented and
+green. Branch `feat/m2a-host-foundation`, based on `main` at `b5dbb55`, pushed
+to `origin`. Nothing is merged or published; the master session owns release.
 
 ## Milestones
 
@@ -20,66 +14,111 @@ Commits:
       import scan and A1 tests.
 - [x] Bench gate: tiny loopback fixture packaged with `sure-pack`, five runs,
       350 ms median, body > 1 KiB.
-- [ ] M2 host and CLI (not started; interfaces only).
+- [x] M2a host foundation: SQLite store, encrypted vault, local auth, write
+      fencing, PTY (node-pty/script), SSH (ssh2/host keys) and deterministic
+      fake brain, with host suites and docs.
+- [ ] M2b server and CLI (HTTP/WebSocket, `/__update`, SEA, real cold gate).
 - [ ] M3 CRT console UI (plan only).
-- [ ] M4 federation, SSH and Playwright E2E (plan only).
+- [ ] M4 federation, real brain adapter and Playwright E2E (plan only).
+
+## M2a deliverables
+
+- `packages/host-node/src/store.ts` — `TermStore` on `node:sqlite`
+  `DatabaseSync`; `SURE_TERM_HOME`/`sure.db`, `0700` home, `0600` database
+  where possible, WAL, foreign keys, forward-only schema (`user_version = 1`)
+  for hosts, groups, group membership, sealed secrets, scriptlets and settings.
+- `packages/host-node/src/vault.ts` — AES-256-GCM records, scrypt
+  `N=16384 r=8 p=1`, random salt, encrypted verifier, in-memory key, lock
+  zero-fill, `E_VAULT_LOCKED`/`E_VAULT_DECRYPT`.
+- `packages/host-node/src/auth.ts` — `TermAuth` over `createSimpleAuth`
+  0.1.10, local-admin bootstrap, `login`/`logout`/`session`/`identity`,
+  `E_AUTH_DENIED` and `authDeniedEvent`. Sessions are in memory.
+- `packages/host-node/src/fencing.ts` — `WriteFence` per pane, `E_STALE_WRITE`
+  with status 409 and `expected`/`got`.
+- `packages/host-node/src/pty.ts` — `createPtyPort`, guarded `node-pty`,
+  quoted POSIX `script` fallback, Windows `E_PTY_UNAVAILABLE`, bounded
+  pre-listener output, listener cleanup.
+- `packages/host-node/src/ssh.ts` — `createSshPort` on `ssh2`, strict and
+  accept-new host keys (changed keys rejected), PTY shell, data/resize/close/
+  exit, vault-supplied credentials never logged.
+- `packages/host-node/src/brain.ts` — `FakeBrain`, deterministic in-memory
+  ingest/query, default 8 results (cap 100), no network or clock.
+- `packages/host-node/src/index.ts` — public exports; `ports.ts` kept in sync
+  with the implemented vault and SSH credential signatures.
+
+## Commands and results (final M2a tree)
+
+```text
+npm ci                 exit 0 — 49 packages, 0 vulnerabilities
+npm run build          exit 0 — cli, core (8958-byte wasm), host-node
+npm test               exit 0 — 59 tests, 59 pass, 0 fail, 0 skipped
+  core suite           9 tests
+  host suite          50 tests
+npm run verify:docs    exit 0 — no orphan docs; `--base b5dbb55` clean
+npm run verify         exit 0 — build + 59 tests + docs
+npm run bench:cold     exit 0 — unchanged bench fixture; 5 runs, median 123.7 ms, budget 350 ms
+```
+
+Host coverage:
+
+- Store: schema/table presence, idempotent reopen, file modes, host CRUD,
+  group membership and foreign-key cleanup, secret upsert/list/delete,
+  scriptlets, settings and invalid/conflicting input.
+- Vault: locked rejection, byte round-trip (including empty), independent
+  nonces, name-bound AAD, wrong passphrase, ciphertext/tag tamper, lock/unlock,
+  no plaintext/passphrase in database files, database mode.
+- Auth: admin bootstrap, login/deny, logout, expiry, missing bootstrap config,
+  `auth:denied` payload, no password/token on the console.
+- Fence: sequential, duplicate, gap, invalid numbers, independent panes,
+  interleaving, reset.
+- PTY: fake node-pty wiring, listener removal, validation, POSIX quoting,
+  real `script` fallback, shell-looking argument stays literal, Windows and
+  no-backend capability gaps.
+- SSH: accept-new storage, shell/data/write/resize/close, strict unknown-key
+  rejection, strict known-key acceptance, changed-key rejection, auth mapping,
+  listener cleanup and no credential logging.
+- Fake brain: ingest/query, stable ordering, default/limit bounds, empty query,
+  replacement by id, instance isolation, malformed input.
 
 ## Decisions
 
-- Core is AssemblyScript 0.28.x with raw bindings; one permitted import,
-  `env.abort`, audited by `scripts/check-imports.mjs`.
-- ABI v1 is a handshake: version/init/idle effects/accepting feed. Effects and
-  PTY routing are M2. The low-level `at_*` exports are the tested surface.
-- Frames are raw linear-memory bytes, not base64 JSON: `0x00 pane bytes`,
-  `0x01 pane cols:u16be rows:u16be` (exactly six bytes), `0x02 group bytes`.
-- Scrollback is bounded at 2000 lines / 1 MiB and rejects at capacity
-  (`E_BUFFER_LIMIT`); it never silently overwrites.
-- CLI is `--version`/`--help` only; host-node exports port types, including
-  `BrainPort`/`FakeBrainPort` as types, with no runtime.
-- There is no local `security:scan` script and no vendored AGPL scanner. The
-  pinned reusable gate is authoritative; local runs use the external checkout.
-- Accepted review corrections are recorded in `docs/design.md` under
-  "Corrections accepted during M0/M1 review".
+- One storage engine: `node:sqlite` with the sure-store SQLite dialect; no ORM
+  and no second engine. Schema and caveats are documented as ADR-009.
+- Vault owns all encryption; TermStore only stores base64 ciphertext. The key
+  never leaves process memory and `lock()` zero-fills it (ADR-010).
+- Auth is sure-state's `createSimpleAuth` plus a local-admin bootstrap.
+  Sessions and the default SSH host-key store are in memory; restart behaviour
+  is explicit (ADR-011, ADR-014).
+- Write fencing is per live pane and in memory; a restarted pane starts at 1
+  (ADR-012).
+- PTY is optional `node-pty` plus a quoted `script` fallback; resize is best
+  effort on `script`; Windows reports the gap (ADR-013).
+- SSH is trust-on-first-use for `accept-new` and strict for `strict`; a changed
+  key is rejected in both modes. No ProxyJump in M2a (ADR-014).
+- FakeBrain is deterministic and offline; real Positronic stays M4 (ADR-015).
 
-## Commands and results (final M1 tree)
+## Security scan
 
-```text
-npm ci                 exit 0 — lockfile/workspaces in sync
-npm run build          exit 0 — cli, core (8958-byte wasm), host-node
-npm test               exit 0 — 9 tests, 9 pass, 0 fail, 0 skipped
-npm run verify:docs    exit 0 — no orphan docs, currency map clean
-npm run verify         exit 0 — build + 9 tests + docs
-npm run bench:cold     exit 0 — 5 runs, median 144.3 ms, budget 350 ms
-```
+Local structural scan (tracked and untracked files): no private denylist
+filesystem prefixes and no Windows user-profile paths. The only email-shaped
+strings are reserved `example.invalid` addresses in the auth test. History scan
+of the existing commits is clean for the same patterns. The authoritative
+private denylist scanner is the pinned external CI gate and is not checked out
+in this environment; it must run before merge.
 
-Import scan: `core.wasm` imports only `env.abort`; all other imports are
-rejected by `E_IMPORT_FORBIDDEN`.
+## Open gaps and risks
 
-Cold-start run times (master verification): 248.4, 144.3, 124.7, 115.5, 146.6 ms; median **144.3 ms**.
-
-Structural scan (external scanner, private denylist): passed.
-History scan (external scanner): passed — 38 blob/path pairs, 0 skipped; the
-only identity is the repository owner's GitHub noreply address.
-
-## A1 coverage
-
-- Frame 0x00/0x01/0x02 round-trip; big-endian resize; unknown, truncated and
-  over-long resize frames rejected.
-- OSC 133 A/B/C/D with BEL and ST, exit codes and payloads.
-- OSC 52 clipboard/primary base64 decode, independent buffers, invalid input
-  leaves the previous value.
-- 2000 lines accepted, 2001st rejected with `at_buf_error() == 1`; clear works.
-- FSM semi-auto approval, deny and auto transitions; unknown event is `-1`.
-- `sure_abi_version`/`sure_init`/idle effects/unknown feed.
-- Import scan and the `mountWasmCore` ABI handshake (idle effects).
-
-## Open risks
-
-- SEA is experimental in Node 22; the cold-start fixture pins the build Node.
-- Cold-start timing is machine-specific. The 350 ms budget is reported, never
-  silently raised.
-- AssemblyScript's runtime import (`env.abort`) means a helper mount needs a
-  custom `instantiate` hook; the A1 handshake test covers it.
-- M2–M4 are not implemented. Skeletons and plans must not be read as features.
-- The bench fixture is intentionally static and loopback-only; M2 replaces it
-  with the real CLI and the same measurement contract.
+- M2b is not implemented: no HTTP/WebSocket server, CLI serve/attach, update
+  endpoint or SEA binary. `packages/cli` remains `--version` only.
+- Auth sessions and the default SSH host-key store are in memory. Persistent
+  storage and the server handshake are M2b.
+- Scrypt runs synchronously on the host thread. It is one call per unlock, but
+  a worker is a possible M2b change for slow machines.
+- `script` cannot resize the child terminal; resize is a no-op on the fallback.
+- No ProxyJump, agent forwarding or known_hosts file parsing.
+- `ssh2` has no bundled types; the host keeps a minimal injected interface
+  instead of adding a second type package.
+- `node:sqlite` is experimental in Node 22 and prints an experimental warning.
+  The host requires Node `>=22`; the warning is not an error.
+- Cold-start timing remains machine-specific and the bench fixture is still the
+  M0 loopback app; M2b replaces it with the real CLI.

@@ -33,16 +33,17 @@ components stay generic.
 
 ## Scope discipline
 
-M0 and M1 are delivered here: foundation, docs, gates and the AssemblyScript
-core with its A1 tests. M2–M4 (PTY/SSH/vault host, xterm UI, brain federation,
-Playwright E2E) are interfaces and plans only. Do not claim a later milestone
-is implemented when only its skeleton exists.
+M0, M1 and M2a are delivered here: foundation, gates, docs, the AssemblyScript
+core with its A1 tests, and the host-side store/vault/auth/fencing/PTY/SSH/fake
+brain foundation. M2b (server, CLI, WebSocket relay, SEA packaging) and M3–M4
+(UI, real federation, Playwright E2E) are plans and skeletons. Do not claim a
+later milestone is implemented when only its skeleton exists.
 
 ## Layout
 
 ```
 packages/core/        AssemblyScript zero-I/O core (ABI v1, frame/OSC/buffer/FSM)
-packages/host-node/   host port interfaces (PTY, SSH, vault, brain) — skeleton
+packages/host-node/   host foundation: SQLite store, vault, auth, fence, PTY, SSH, fake brain
 packages/cli/         CLI — skeleton, `--version` only
 packages/*/test/      node --test suites against built artifacts
 bench/                tiny loopback application used by the cold-start gate

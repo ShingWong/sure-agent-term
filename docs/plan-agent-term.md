@@ -1,7 +1,7 @@
 # Plan: M0–M4
 
-**Delivery status (0.1.0):** M0 and M1 are implemented and green; M2 is
-v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. Nothing in the M2–M4 sections is
+**Delivery status (0.1.0):** M0, M1 and M2a are implemented and green. M2b is
+v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. Nothing in the M2b–M4 sections is
 implemented in this tree.
 
 The original work order described a terminal with a full host, CRT UI and brain
@@ -43,22 +43,38 @@ Explicit non-goals: no PTY, no SSH, no vault, no brain, no UI, no effects.
 
 ## M2 — Node host and CLI (v0.2.0)
 
-Planned:
+### M2a — host security and port foundation (done)
 
-- `PtyPort` implementation: `node-pty` first, `script` fallback, resize,
-  exit status, backpressure using the bounded buffer rejection.
-- `SshPort`: `ssh2` sessions, host-key policy, no credential logging.
-- `VaultPort`: encrypted local store; lock/unlock; no plaintext fallback.
-- `BrainPort`: CLI adapter and deterministic fake; `ingestTurn`,
-  `querySiblings`.
+Delivered in `packages/host-node`:
+
+- `TermStore`: `node:sqlite` WAL database at `SURE_TERM_HOME/sure.db` with
+  hosts, groups, group membership, sealed secrets, scriptlets and settings;
+  forward-only schema; `0700` home and `0600` database where possible.
+- `Vault`: scrypt-derived AES-256-GCM records, lock/unlock, tamper detection,
+  no plaintext and no key in the database.
+- `TermAuth`: `createSimpleAuth` wrapper, local-admin bootstrap, login/logout,
+  in-memory sessions, `E_AUTH_DENIED` and the `auth:denied` event helper.
+- `WriteFence`: per-pane monotonic sequences with `E_STALE_WRITE`/409.
+- `createPtyPort`: guarded `node-pty`, quoted POSIX `script` fallback and the
+  Windows `E_PTY_UNAVAILABLE` capability gap.
+- `createSshPort`: `ssh2` shell sessions with strict/accept-new host keys and
+  vault-supplied credentials that are never logged.
+- `FakeBrain`: deterministic in-memory `ingestTurn`/`querySiblings`.
+
+### M2b — server, CLI and packaging (planned)
+
 - Wire the core: feed terminal bytes as 0x00 frames, decode resize/group,
   drain effects (new ABI-compatible kinds), forward OSC 133/52.
-- CLI beyond `--version`: serve, attach, session commands.
-- Bench fixture replaced by the real CLI; the 350 ms budget does not move.
+- CLI beyond `--version`: serve, attach, session commands and the loopback
+  WebSocket relay.
+- Persistent sessions, persistent SSH host-key storage, `/__update` and SEA
+  packaging.
+- Replace the bench fixture with the real CLI; the 350 ms budget does not move.
 
 Exit criteria: a local shell runs in a pane through the host; a missing
 `node-pty` falls back or reports `E_PTY_UNAVAILABLE`; no secret is logged;
-cold-start gate still passes.
+cold-start gate still passes. M2a meets the port/vault/auth/fence half; M2b
+meets the server and packaging half.
 
 ## M3 — CRT console UI (v0.3.0)
 
