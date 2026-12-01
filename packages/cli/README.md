@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MIT
+
+# @shing.wong/sure-agent-term-cli
+
+The M2 command line for `sure-agent-term`. It opens the local SQLite store,
+drives the loopback host server and is the entry point bundled into the
+single-file SEA build.
+
+```bash
+sure-agent-term --version
+sure-agent-term --help
+sure-agent-term doctor
+sure-agent-term serve --ui [--port 8798] [--relay-port 8797] [--host 127.0.0.1]
+sure-agent-term host add <name> [--kind local|ssh] [--address <addr>]
+sure-agent-term host list
+sure-agent-term host remove <id|name>
+sure-agent-term group add|list|add-host|remove-host ...
+sure-agent-term key set|list|remove ...
+sure-agent-term scriptlet add|list|remove ...
+sure-agent-term buffer list|export|clear ...
+sure-agent-term apply-update <pid> <target> [--relaunch ...]
+sure-agent-term --agent '{"command":"doctor"}'
+```
+
+## Secrets
+
+The vault passphrase comes from `SURE_TERM_VAULT_PASSPHRASE` or
+`--passphrase-stdin`. Key values and scriptlet bodies come from stdin or a
+file. No passphrase, key value or token is accepted as a normal argv flag,
+printed or logged; `key list` returns names and a mask only.
+
+## M2 boundary
+
+`serve --ui` serves the static M2 status page in `ui/` and the binary relay.
+The CRT console (xterm) is M3; the page says so instead of pretending to be a
+terminal. `node-pty` is optional: the packaged SEA falls back to the POSIX
+`script` PTY and reports `E_PTY_UNAVAILABLE` when neither exists.
+
+The packed binary is produced by `npm run package` (`sure-pack.json`), and
+`npm run bench:cold` measures it. The shared updater helper owns the swap;
+`sure-agent-term` only supplies `SURE_TERM_UPDATE_URL` and the source-checkout
+refusal.

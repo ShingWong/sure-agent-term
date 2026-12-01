@@ -19,6 +19,24 @@ export {
   type HostServerHandle,
   type HostServerOptions,
 } from "./server.js";
+export {
+  applyTermUpdate,
+  checkTermUpdate,
+  downloadTermUpdate,
+  resolveUpdateManifestUrl,
+  updateIsPackaged,
+  UPDATE_URL_ENV,
+  type TermUpdateApply,
+  type TermUpdateCheck,
+  type TermUpdateDownload,
+  type TermUpdateOptions,
+} from "./update.js";
+export {
+  TERM_APP_NAME,
+  TERM_VERSION,
+  currentBuild,
+  versionLine,
+} from "./version.js";
 export { TermError, isTermError } from "./errors.js";
 export {
   TermStore,

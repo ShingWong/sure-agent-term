@@ -1,8 +1,9 @@
 # Plan: M0–M4
 
-**Delivery status (0.1.0):** M0, M1 and M2a are implemented and green. M2b is
-v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. Nothing in the M2b–M4 sections is
-implemented in this tree.
+**Delivery status (0.2.0):** M0, M1 and M2 are implemented and green. M2 is
+complete: security/port foundation, loopback server and relay, the CLI, the
+update boundary and the SEA package all ship in v0.2.0. M3 is v0.3.0 and M4 is
+v0.4.0; nothing in those sections is implemented in this tree.
 
 The original work order described a terminal with a full host, CRT UI and brain
 federation. This delivery is deliberately re-scoped: the zero-I/O core and its
@@ -79,18 +80,34 @@ Delivered in `packages/host-node` without a version bump:
 - Suites: `core-bridge.test.mjs` and `server.test.mjs` with fake PTY/SSH and
   temporary homes/UI fixtures. `ws` is only a host devDependency.
 
-### M2b-2 — CLI, update and packaging (planned)
+### M2b-2 — CLI, update and packaging (done)
 
-- CLI bytes beyond `--version`: serve, attach, session commands and the
-  packaged loopback host.
-- Persistent sessions, persistent SSH host-key storage, `/__update` and SEA
-  packaging; bump the package/version to 0.2.0.
-- Replace the bench fixture with the real CLI; the 350 ms budget does not move.
+Delivered in v0.2.0:
+
+- `packages/cli/src/index.ts`: `--version`/`--help`, `doctor`, `serve --ui`,
+  `host`, `group`, `key`, `scriptlet`, `buffer`, `--agent '<json>'` and the
+  internal `apply-update` delegation. Secrets come from stdin/env, never argv;
+  `key list` masks values.
+- `packages/host-node/src/update.ts`: `checkTermUpdate`, `downloadTermUpdate`
+  and `applyTermUpdate` over the shared `createSelfUpdater`. The manifest URL
+  comes from `SURE_TERM_UPDATE_URL`; a source run refuses to replace node.
+- `GET /__update`, `POST /__update/download` and `POST /__update/apply` behind
+  the session cookie plus the `x-sure-term: 1`/Origin rule. Only the packaged
+  build returns `restarting` and exits after the response flushes.
+- `ui/index.html`: the M2 status page (over 1 KiB) used by the cold gate. It
+  explains the host and carries the CRT class names; it is not a terminal.
+- `sure-pack.json`, `scripts/package.mjs`, `npm run package` and the real
+  `scripts/bench-cold.mjs` (5 runs, 350 ms median, body > 1 KiB).
+- Standalone smoke from a copied binary with no checkout/node_modules:
+  `--version`, `doctor`, `GET /`, `GET /__update` (401 without a session).
+- `node-pty` is external to the SEA; the POSIX `script` fallback keeps the
+  package working without a native addon. Bundling native `node-pty` is a
+  follow-up, not a claim.
 
 Exit criteria: a local shell runs in a pane through the host; a missing
 `node-pty` falls back or reports `E_PTY_UNAVAILABLE`; no secret is logged;
-cold-start gate still passes. M2b-1 meets the server and relay half; M2b-2
-meets the CLI and packaging half.
+cold-start gate still passes. M2b-1 met the server and relay half; M2b-2 meets
+the CLI and packaging half.
 
 ## M3 — CRT console UI (v0.3.0)
 
@@ -115,8 +132,9 @@ Planned:
 - SSH panes and host-key trust UX.
 - Playwright E2E for launch, split, type, resize, copy/paste, approve/deny,
   reconnect and shutdown.
-- Packaging: SEA binary including core and UI; update/rollback follows the
-  Sure helper pattern.
+- Packaging: the M2 SEA binary already embeds the core and UI; M4 extends it
+  only if federation adds assets. Update/rollback follows the Sure helper
+  pattern (M2).
 
 Exit criteria: E2E green in CI, packaged binary runs without a checkout, full
 history scan passes, and the cold-start median is still at or below 350 ms.

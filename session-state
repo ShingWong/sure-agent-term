@@ -1,9 +1,9 @@
 # Session state
 
-Phase: M2b-1 — the host server and binary relay are implemented and green.
-Branch `feat/m2b-server-cli`, based on `origin/feat/m2a-host-foundation`
-(`03f6ac4`). The version stays 0.1.0; M2b-2 adds the CLI/package and bumps to
-0.2.0. Nothing is merged or published; the master session owns release.
+Phase: M2 complete — v0.2.0 release candidate. Branch
+`feat/m2b-cli-package`, based on `origin/feat/m2b-server-cli` (`b6a9edd`).
+All M2 deliverables are implemented and green; nothing is merged or published.
+M3 (CRT UI) and M4 (federation/E2E) are next and remain plans.
 
 ## Milestones
 
@@ -13,136 +13,156 @@ Branch `feat/m2b-server-cli`, based on `origin/feat/m2a-host-foundation`
 - [x] M1 core: AssemblyScript zero-I/O module, `sure_*` ABI v1 handshake,
       binary frame codec, OSC 133, OSC 52, bounded line buffer, scriptlet FSM,
       import scan and A1 tests.
-- [x] Bench gate: tiny loopback fixture packaged with `sure-pack`, five runs,
-      350 ms median, body > 1 KiB.
 - [x] M2a host foundation: SQLite store, encrypted vault, local auth, write
       fencing, PTY (node-pty/script), SSH (ssh2/host keys) and deterministic
-      fake brain, with host suites and docs.
+      fake brain.
 - [x] M2b-1 server and relay: core bridge, loopback HTTP API, cookie/Origin
       auth, WebSocket write/resize/group/close protocol, 409 fence and pane
-      cleanup, with host suites and ADR-016…ADR-020.
-- [ ] M2b-2 CLI, `/__update`, SEA packaging and the real cold gate.
+      cleanup.
+- [x] M2b-2 CLI, `/__update`, SEA packaging and the real cold gate (v0.2.0):
+      the full CLI surface, the update boundary, the M2 status page, the
+      single-file SEA and the standalone smoke.
 - [ ] M3 CRT console UI (plan only).
 - [ ] M4 federation, real brain adapter and Playwright E2E (plan only).
 
-## M2a deliverables (unchanged)
+## M2b-2 deliverables
 
-- `store.ts` — `TermStore` on `node:sqlite` `DatabaseSync`; `SURE_TERM_HOME`/
-  `sure.db`, `0700` home, `0600` database, WAL, foreign keys, forward-only
-  schema for hosts, groups, membership, sealed secrets, scriptlets, settings.
-- `vault.ts` — AES-256-GCM records, scrypt `N=16384 r=8 p=1`, random salt,
-  encrypted verifier, in-memory key, lock zero-fill, `E_VAULT_LOCKED`/
-  `E_VAULT_DECRYPT`.
-- `auth.ts` — `TermAuth` over `createSimpleAuth`, local-admin bootstrap,
-  login/logout/session/identity, `E_AUTH_DENIED`, `auth:denied`. In-memory
-  sessions.
-- `fencing.ts` — per-pane `WriteFence`, `E_STALE_WRITE`/409 with expected/got.
-- `pty.ts` — `createPtyPort`, guarded `node-pty`, quoted POSIX `script`
-  fallback, Windows `E_PTY_UNAVAILABLE`, bounded pre-listener output.
-- `ssh.ts` — `createSshPort` on `ssh2`, strict/accept-new host keys, PTY shell,
-  data/resize/close/exit, credentials never logged.
-- `brain.ts` — deterministic in-memory `FakeBrain`, no network or clock.
+- `packages/cli/src/index.ts` — `--version`/`--help`, `doctor`,
+  `serve --ui`, `host`, `group`, `key`, `scriptlet`, `buffer`,
+  `--agent '<json>'`, `apply-update` delegation. The source has no shebang
+  (the SEA prelude is prepended); `packages/cli/scripts/shebang.mjs` restores
+  it on `dist/index.js` for npm's bin shim. Flag-only launches map to
+  `serve --ui`.
+- `packages/host-node/src/version.ts` — `TERM_VERSION = 0.2.0`,
+  `TERM_APP_NAME`, `currentBuild()`, `versionLine()`. The CLI suite asserts it
+  equals the root manifest.
+- `packages/host-node/src/update.ts` — `checkTermUpdate`,
+  `downloadTermUpdate`, `applyTermUpdate`, `resolveUpdateManifestUrl`,
+  `updateIsPackaged` over the shared `createSelfUpdater`. Manifest URL from
+  `SURE_TERM_UPDATE_URL`; no baked-in product URL; source checkout refuses
+  `apply` with `E_UPDATE_SOURCE_CHECKOUT`.
+- `packages/host-node/src/server.ts` — static `/` is public; `/api/*` and
+  `/__*` go through the router. `GET /__update` requires the session cookie;
+  POSTs also require `x-sure-term: 1`, and a supplied Origin must be a
+  loopback UI origin. `apply` returns `restarting` only in a packaged build and
+  exits after the response flushes.
+- `ui/index.html` — 3.4 KiB M2 status page with SPDX, `/api/health`,
+  `/__update` link and `.crt-console`/`.crt-pane`/`.crt-status`/`.crt-meta`
+  placeholders. Explicitly not a terminal.
+- `sure-pack.json` — app `sure-agent-term`, entry `packages/cli/src/index.ts`,
+  uiDir `ui`, core `packages/core/dist/core.wasm`, out
+  `dist/sure-agent-term` (`.exe` on win32), the four `SURE_TERM_*` env names,
+  `noArgsArgs: "serve --ui --ui-dir {uiDir}"`, `external: ["node-pty"]`.
+- `scripts/package.mjs` + `npm run package` — `runSurePackCli` wrapper that
+  fixes the config and preserves `--out`.
+- `scripts/bench-cold.mjs` + `npm run bench:cold` — builds the real SEA via
+  `sure-pack`, runs `assertColdStart` with
+  `["--no-open","--port","0","--relay-port","0"]`, 5 runs, 350 ms median,
+  body > 1 KiB. The M0 bench fixture is deleted.
+- Version 0.2.0 in the root, core, host-node and CLI manifests and the
+  lockfile.
 
-## M2b-1 deliverables
-
-- `packages/host-node/src/core-bridge.ts` — `CoreBridge.open()` mounts
-  `packages/core/dist/core.wasm` through `mountWasmCore` with an `instantiate`
-  hook supplying `env.abort` plus the helper `sure` imports. Host-owned scratch
-  at the end of linear memory; grow, write, call, copy out before the next
-  call. API: `encodeData`, `encodeResize`, `encodeGroup`, `decodeFrame`,
-  `appendLine`, `bufferLines`, `clearBuffer`, `parseOsc`, `close`.
-- `packages/host-node/src/server.ts` — `startHostServer` on
-  `createLoopbackHost` (`appName: "sure-agent-term"`). JSON HTTP API for auth,
-  health, hosts, groups, scriptlets, vault/keys, panes and buffer. Cookie
-  `sure_term_session` (HttpOnly, SameSite=Lax); token never in JSON or logs.
-  Origin allow-list: loopback UI origins plus `SURE_TERM_ALLOWED_ORIGINS`.
-- WebSocket relay: client JSON `write`/`resize`/`close`/`group`; server binary
-  `0x00`/`0x01`/`0x02` frames plus JSON status/errors. `write` passes
-  `WriteFence.accept`; stale/duplicate/gap returns
-  `{type:"error",code:"stale",status:409,expected,got}` and writes nothing.
-  `onWsClose` closes every pane in the socket set (PTY kill / SSH close).
-- `packages/host-node/src/index.ts` — exports `CoreBridge`, `startHostServer`
-  and their option/result types.
-- `packages/host-node/test/core-bridge.test.mjs` — 7 tests.
-- `packages/host-node/test/server.test.mjs` — 7 tests with fake PTY/SSH and
-  temporary homes/UI fixtures.
-- `packages/host-node/package.json` — `ws` devDependency for the client tests;
-  no runtime dependency added (the helper already depends on `ws`).
-
-## Commands and results (final M2b-1 tree)
+## Commands and results (final v0.2.0 tree)
 
 ```text
-git checkout -B feat/m2b-server-cli origin/feat/m2a-host-foundation
 npm ci                 exit 0 — 49 packages, 0 vulnerabilities
-npm run build          exit 0 — cli, core (8958-byte wasm), host-node
-npm test               exit 0 — 73 tests, 73 pass, 0 fail, 0 skipped
-  core suite           9 tests
-  host suite          64 tests (50 M2a + 7 core bridge + 7 server)
+npm run build          exit 0 — core (8958-byte wasm), host-node, cli + shebang
+npm test               exit 0 — 94 tests, 94 pass, 0 fail, 0 skipped
+  core suite            9
+  host-node suite      70  (50 M2a + 7 core bridge + 7 server + 6 update)
+  cli suite            15  (11 CLI surface + 4 package/standalone/cold)
 npm run verify:docs    exit 0 — no orphan docs
-npm run verify:docs -- --base origin/feat/m2a-host-foundation
+npm run verify:docs -- --base origin/feat/m2b-server-cli
                        exit 0 — currency mapping clean
+npm run package        exit 0 — 125,242,560 bytes (119.4 MiB), ui-87d0432d23f8c575
+npm run bench:cold     exit 0 — median 180.2 ms · budget 350 ms · PASS
+  runs                 2294.9 / 168.7 / 175.2 / 186.3 / 180.2 ms
 ```
 
-Coverage added in M2b-1:
+CI runs `npm ci`, `npm run verify` and `npm run bench:cold`; the pinned
+security gate runs the structural and full-history private scans.
 
-- Core bridge: mount/ABI v1/close path, data/resize/group round-trip,
-  payload copy before the next call, 256 KiB memory growth, 2000-line bound and
-  `E_BUFFER_LIMIT`, OSC 133 A/B/C/D with exit codes, OSC 52 clipboard/primary
-  with invalid-selector rejection.
-- Server auth: public health, JSON 401 without `WWW-Authenticate`, wrong-password
-  401, HttpOnly/SameSite cookie, session lookup, logout revocation and no
-  password/email in logs.
-- Server data: host CRUD and conflict/invalid errors, quote-shaped host name
-  stored literally, groups/membership, scriptlets.
-- Vault API: locked 423, unlock/lock, wrong passphrase 401 after the vault
-  exists, key store/list without plaintext, ciphertext-only database record,
-  no secret in logs.
-- Relay security: missing/foreign Origin 403, missing cookie 401, explicit
-  `SURE_TERM_ALLOWED_ORIGINS` allow entry.
-- Relay protocol: authenticated binary data frame, 0x02 group frame, resize,
-  fence duplicate 409 with expected/got and no second write, buffer read/clear,
-  2001-line limit with 507, `onWsClose` PTY kill and empty pane table.
+## Standalone smoke (copied binary, no checkout/node_modules)
 
-## Decisions
+```text
+./sure-agent-term --version
+  0.2.0 (build 87d0432d23f8c575)
+./sure-agent-term doctor
+  ok   node: v22.23.5
+  ok   core.wasm: ABI v1 · <cache>/sure-agent-term/ui-87d0432d23f8c575/core.wasm
+  ok   store: <temp>/store/sure.db
+  warn vault: not configured yet; the first unlock creates the salt and verifier
+  ok   pty: script fallback (/usr/bin/script)
+  warn update: SURE_TERM_UPDATE_URL is not set; /__update reports E_UPDATE_CONFIG
+  warn auth: no SURE_TERM_ADMIN_EMAIL; serve has no local account until one is configured
+  doctor: all hard checks passed
+./sure-agent-term --no-open --port 0 --relay-port 0
+  UI on http://127.0.0.1:<port>/ ; relay on ws://127.0.0.1:<port>/
+  GET /           -> 200, 3422 bytes
+  GET /api/health -> 200
+  GET /__update   -> 401 E_AUTH_DENIED (no session cookie)
+```
 
-- ADR-016: loopback JSON API and route table; prepared statements only.
-- ADR-017: HttpOnly/SameSite cookie sessions; strict Origin allow-list; no
-  token in JSON, URL, WS message or log.
-- ADR-018: JSON client messages, binary server frames, `WriteFence` 409 with
-  `code:"stale"`, first-message socket id (not a credential).
-- ADR-019: `CoreBridge` owns wasm memory; core stays zero-I/O; one bridge per
-  pane for independent scrollback plus a shared codec bridge.
-- ADR-020: panes are bound to relay sockets; `onWsClose` and server `close()`
-  drain every PTY/SSH session and bridge.
-- M2a decisions (ADR-009…ADR-015) remain unchanged: one SQLite engine, vault
-  encryption only, in-memory sessions, per-pane fence, quoted PTY fallback,
-  strict/accept-new SSH, deterministic fake brain.
+`node-pty` is absent inside the SEA by design; startup does not crash and the
+POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
+
+## Coverage added in M2b-2
+
+- CLI: version equals the manifest, help, doctor ok/warn plus a hard-failure
+  exit, `--agent doctor`, `--agent` host CRUD (no password field), host/group/
+  scriptlet CRUD, vault key set/list/remove with an env passphrase and masked
+  listing (the value never appears in stdout/stderr), a 2005-line capture
+  bounded to 2000 by the core buffer, `serve --ui` status page + `/api/health`
+  + clean SIGTERM, malformed/unknown agent envelopes, `apply-update` usage.
+- Update: loopback mock manifest/payload, check without download, verified
+  SHA download, checksum failure leaves an empty downloads dir, source-run
+  refusal before any fetch, missing URL is `E_UPDATE_CONFIG`, and the endpoint
+  auth/CSRF/Origin rules.
+- Package/cold: real SEA built once, copied outside the checkout, standalone
+  `--version` and `doctor` (script fallback), flag-only HTTP smoke with a
+  > 1 KiB body and a protected `/__update`, plus an `assertColdStart` run.
 
 ## Security scan
 
-Local structural scan (tracked and untracked files): no `/srv`, `/opt`, `/home`,
-Windows user-profile paths, internal hosts or real email addresses. The only
-email-shaped string in the new suite is the reserved `example.invalid` admin.
-Tokens, passwords and stored key values are never asserted into logs. The
-authoritative private denylist scanner is the pinned external CI gate and is
-not checked out in this environment; it must run before merge.
+- Structural scan with the private denylist (`/usr/local/devel/sure-master/
+  security/denylist.txt`, 7 active terms) over every tracked and untracked
+  non-ignored file: no hits.
+- Full-history scan (`git grep` over every commit) for the same terms: no hits.
+- No `/srv`, `/opt`, `/home/<user>`, Windows user-profile paths, internal hosts, real
+  email addresses or named password/secret literals added. Tests use computed
+  values and `example.com`; the pre-existing M2a vault passphrase fixtures are
+  unchanged.
+- The authoritative private scanner is the pinned external CI gate and was not
+  checked out here; it must run before merge.
+- `.positronic/` is gitignored local brain state (it contains a loopback port
+  from the denylist); it is not part of the tree and is not committed.
+
+## Decisions
+
+- ADR-021: CLI verbs, the one-shot `--agent` envelope, stdin/env secrets and
+  the core-backed bounded buffer.
+- ADR-022: SEA packaging with `sure-pack.json`; `node-pty` external, `script`
+  fallback; shebang restored on dist only; flag-only launch mapping.
+- ADR-023: configured update URL, authenticated + CSRF-checked `/__update`,
+  source-checkout refusal, packaged-only `restarting` and post-flush exit.
+- ADR-024: one runtime version constant, asserted against the manifest.
+- ADR-009…ADR-020 (M2a/M2b-1) are unchanged.
 
 ## Open gaps and risks
 
-- M2b-2 is not implemented: no CLI serve/attach, `/__update`, SEA package or
-  real cold-gate binary. `packages/cli` remains `--version` only and the version
-  stays 0.1.0.
-- Sessions, the SSH host-key store and pane ownership are in memory. A restart
-  signs clients out and forgets host keys/panes; persistence is M2b-2.
-- The pane set is bound to relay sockets so a socket close is a clean shutdown.
-  A multi-client pane is still closed when any bound socket closes; a shared
-  ownership model is a later change.
-- The server uses `accept-new` SSH host keys because the persistent store is
-  M2b-2. The trust limitation is explicit.
-- Scrypt is synchronous on the host thread (one call per unlock).
+- The CRT console, xterm panes and the pane tree are M3; the current UI is an
+  honest static status page.
+- A truly bundled native `node-pty` inside the SEA is a follow-up. The package
+  relies on the `script` fallback (Linux/macOS) and reports
+  `E_PTY_UNAVAILABLE` on Windows without `node-pty`.
+- Sessions, SSH host keys and pane ownership are in memory. A restart signs
+  clients out and forgets host keys; persistence is a later change.
+- `buffer` operates on a captured stream file in M2; live pane capture is M3.
 - `script` cannot resize the child terminal; resize is best effort there.
+- Scrypt is synchronous on the host thread (one call per unlock).
 - No ProxyJump, agent forwarding or known_hosts parsing.
-- `node:sqlite` is experimental in Node 22 and prints a warning; the host
-  requires Node `>=22`.
-- Cold-start timing still uses the M0 loopback fixture; M2b-2 replaces it with
-  the real CLI.
+- `node:sqlite` is experimental in Node 22 and prints a warning in source
+  runs; the packaged SEA suppresses Node-internal warnings.
+- The cold median is 180.2 ms on this machine; CI hardware may differ, but the
+  350 ms budget is not adjustable.
+- Nothing is merged or published; the master session owns release.

@@ -1,10 +1,14 @@
-# UI — M3 plan
+# SPDX-License-Identifier: MIT
 
-This directory is intentionally empty of implementation in M0/M1. The CRT
-console is M3 (v0.3.0). Do not add HTML or a terminal emulator in this
-milestone; the core and its contract come first.
+# UI
 
-## Target
+`index.html` is the M2 status page (v0.2.0). It is served by `serve --ui` and
+used by the cold-start gate: it explains that the host is running, links
+`/api/health`, and carries the CRT class names (`.crt-console`, `.crt-pane`,
+`.crt-status`, `.crt-meta`) as placeholders. It is **not** a terminal and owns
+no session. M3 replaces it with the real console.
+
+## Target (M3)
 
 - **Terminal surface:** `@xterm/xterm` 6 with `@xterm/addon-fit` 0.11 per pane.
 - **Addon:** `SureAgentAddon` lives in this repository. It renders agent
@@ -40,5 +44,5 @@ milestone; the core and its contract come first.
 ## Gate for M3
 
 Playwright E2E (M4) covers launch, split, type, resize, copy/paste, approve/deny,
-reconnect and shutdown. The cold-start gate continues to use the host CLI and
-keeps the 350 ms median budget.
+reconnect and shutdown. The cold-start gate continues to use the real packaged
+CLI and keeps the 350 ms median budget.

@@ -21,6 +21,12 @@ import type { BrainPort, PtyHandle, PtyPort, SshPort, SshSession, VaultPort } fr
 import { createPtyPort } from "./pty.js";
 import { createSshPort } from "./ssh.js";
 import { TermStore } from "./store.js";
+import {
+  applyTermUpdate,
+  checkTermUpdate,
+  downloadTermUpdate,
+  type TermUpdateOptions,
+} from "./update.js";
 import { Vault } from "./vault.js";
 
 const COOKIE_NAME = "sure_term_session";
@@ -48,6 +54,8 @@ export interface HostServerOptions {
   ssh?: SshPort;
   brain?: BrainPort;
   coreWasm?: CoreWasmSource;
+  /** Self-update boundary. Omit to keep the default `SURE_TERM_UPDATE_URL`. */
+  update?: TermUpdateOptions;
   maxFrameBytes?: number;
   log?: (message: string) => void;
 }
@@ -112,6 +120,7 @@ const STATUS_BY_CODE = new Map<string, number>([
   ["E_PANE_LIMIT", 409],
   ["E_HOST_NOT_FOUND", 404],
   ["E_HTTP_BODY", 400],
+  ["E_HTTP_FORBIDDEN", 403],
   ["E_HTTP_NOT_FOUND", 404],
   ["E_HOST_INTERNAL", 500],
 ]);
@@ -534,10 +543,78 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
   };
 
+  const allowedUiOrigins = (): string[] => [
+    `http://127.0.0.1:${uiPort}`,
+    `http://localhost:${uiPort}`,
+    `http://[::1]:${uiPort}`,
+    ...extraOrigins,
+  ];
+
+  /**
+   * `/__update` is part of the authenticated surface: a live session cookie is
+   * required before this is reached. POSTs additionally carry the
+   * `x-sure-term: 1` header, which a cross-origin HTML form cannot set, and any
+   * supplied Origin must be a loopback UI origin. That is the CSRF rule; the
+   * cookie alone is not enough.
+   */
+  const handleUpdate = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    pathname: string,
+    method: string,
+  ): Promise<void> => {
+    if (pathname === "/__update" && method !== "GET") {
+      throw new TermError("E_HTTP_NOT_FOUND", "route not found", { status: 404 });
+    }
+    if (pathname !== "/__update" && method !== "POST") {
+      throw new TermError("E_HTTP_NOT_FOUND", "route not found", { status: 404 });
+    }
+    if (method === "POST") {
+      if (req.headers["x-sure-term"] !== "1") {
+        json(res, 403, {
+          error: "E_HTTP_FORBIDDEN",
+          code: "E_HTTP_FORBIDDEN",
+          status: 403,
+          message: "the x-sure-term header is required",
+        });
+        return;
+      }
+      const origin = req.headers.origin;
+      if (typeof origin === "string" && !allowedUiOrigins().includes(origin)) {
+        json(res, 403, {
+          error: "E_HTTP_FORBIDDEN",
+          code: "E_HTTP_FORBIDDEN",
+          status: 403,
+          message: "origin not allowed",
+        });
+        return;
+      }
+    }
+    const optionsUpdate = options.update ?? {};
+    if (pathname === "/__update") {
+      json(res, 200, await checkTermUpdate(optionsUpdate));
+      return;
+    }
+    const result =
+      pathname === "/__update/apply"
+        ? await applyTermUpdate(optionsUpdate)
+        : await downloadTermUpdate(optionsUpdate);
+    json(res, result.ok ? 200 : 500, result);
+    // The process owns the image being replaced: exit only after the response
+    // has flushed, and only when the packaged updater really reported a swap.
+    if (pathname === "/__update/apply" && result.ok && "restarting" in result && result.restarting === true) {
+      setTimeout(() => process.exit(0), 400).unref();
+    }
+  };
+
   const route = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const pathname = url.pathname;
     const method = req.method ?? "GET";
+
+    // The status page and its assets are public static files served by the
+    // loopback helper; only the API and the update boundary are behind auth.
+    if (!pathname.startsWith("/api/") && !pathname.startsWith("/__")) return false;
 
     if (method === "POST" && pathname === "/api/auth/login") {
       const body = await readJson(req);
@@ -557,6 +634,11 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
 
     const session = await requireSession(req, res);
     if (session === null) return true;
+
+    if (pathname === "/__update" || pathname === "/__update/download" || pathname === "/__update/apply") {
+      await handleUpdate(req, res, pathname, method);
+      return true;
+    }
 
     if (method === "POST" && pathname === "/api/auth/logout") {
       const token = parseCookies(req.headers.cookie).get(COOKIE_NAME);
@@ -771,7 +853,13 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       return true;
     }
 
-    throw new TermError("E_HTTP_NOT_FOUND", "route not found", { status: 404 });
+    // The helper's static UI handler owns every other path (including `/`).
+    // Only API-looking paths are 404s from this router; returning false lets
+    // the loopback host serve index.html and its assets.
+    if (pathname.startsWith("/api/") || pathname.startsWith("/__")) {
+      throw new TermError("E_HTTP_NOT_FOUND", "route not found", { status: 404 });
+    }
+    return false;
   };
 
   let host: LoopbackHostHandle;

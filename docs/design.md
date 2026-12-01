@@ -1,28 +1,31 @@
 # Design and decisions
 
-This document records the decisions that shape M0, M1, M2a and M2b-1 and
-constrain M2b-2–M4. It is part of the contract: changing an interface requires changing this
-file in the same commit.
+This document records the decisions that shape M0–M2 and constrain M3–M4. It
+is part of the contract: changing an interface requires changing this file in
+the same commit.
 
-## ADR-001 — Scope is M0, M1, the M2a host foundation and the M2b-1 server
+## ADR-001 — Scope is M0–M2 (v0.2.0)
 
 **Decision.** This repository ships the foundation (M0), the zero-I/O core with
-A1 tests (M1) and the host-side security and port foundation (M2a). The CLI
-server, WebSocket relay, `/__update`, SEA packaging and cold gate replacement
-are M2b; the UI and federation are M3–M4.
+A1 tests (M1) and the complete M2 host: security and port foundation (M2a), the
+loopback server and binary relay (M2b-1), and the CLI, update boundary and SEA
+packaging (M2b-2). The CRT console is M3 (v0.3.0); federation and Playwright
+E2E are M4 (v0.4.0).
 
 **Consequences.**
 
-- `packages/host-node` now implements `TermStore`, `Vault`, `TermAuth`,
+- `packages/host-node` implements `TermStore`, `Vault`, `TermAuth`,
   `WriteFence`, `createPtyPort`, `createSshPort` and `FakeBrain` behind the
-  existing port interfaces.
-- `packages/host-node` also exposes `CoreBridge` and `startHostServer` for the
-  M2b-1 loopback HTTP API and WebSocket relay.
-- `packages/cli` still answers `--version` only. The serve/attach verbs, the
-  real CLI package, `/__update`, SEA packaging and the cold-gate replacement
-  are M2b-2.
-- `ui/README.md` describes the M3 plan. There is no HTML implementation.
-- No document, badge or package description claims that M2b–M4 work.
+  existing port interfaces, plus `CoreBridge`, `startHostServer` and the
+  self-update boundary.
+- `packages/cli` is the real M2 CLI: `doctor`, `serve --ui`, hosts, groups,
+  vault keys, scriptlets, the bounded buffer, the `--agent` envelope and
+  `apply-update`.
+- `ui/index.html` is a static status page, not a terminal. M3 replaces it with
+  the xterm CRT console.
+- `dist/sure-agent-term` is the single-file SEA build; the cold gate measures
+  it instead of the M0 fixture.
+- No document, badge or package description claims M3/M4 work.
 
 ## ADR-002 — The core is AssemblyScript with raw bindings
 
@@ -206,8 +209,8 @@ does not meet the policy is `E_AUTH_CONFIG`, never a silently weakened policy.
   the caller cannot distinguish an unknown email from a wrong password.
 - Sure-state's rate limiter still applies. M2a does not bypass it.
 - Sessions live in sure-state's in-memory store. **A host restart signs every
-  session out**; clients must log in again. Persistent sessions, cookies and
-  the WebSocket handshake are M2b.
+  session out**; clients must log in again. Cookie and WebSocket-bound sessions
+  exist in M2, but persistent sessions remain a later change.
 - Passwords and tokens are never logged. `authDeniedEvent()` produces the
   `auth:denied` payload (identity, action, reason, timestamp) that the product
   layer maps to the closed `error` event kind; it contains no credential.
@@ -324,12 +327,17 @@ Routes (all under the UI port):
 | `POST` | `/api/panes/:id/resize` | Resize a pane. |
 | `GET` | `/api/buffer?pane=` | Read the pane's bounded scrollback. |
 | `POST` | `/api/buffer/clear` | Clear one pane or every pane. |
+| `GET` | `/__update` | Authenticated update check; `E_UPDATE_CONFIG` when no URL is set. |
+| `POST` | `/__update/download` | Download and verify this platform's payload. |
+| `POST` | `/__update/apply` | Packaged only: download, swap and relaunch. |
 
-Every failure is JSON `{error, code, status, message}` with an optional
-`expected`/`got`/`details`. `error` and `code` carry the same stable `E_*`
-value. Unknown routes are `E_HTTP_NOT_FOUND`/404. The router never builds SQL
-text from request data: `TermStore` uses prepared statements for every write
-and read.
+The static status page and its assets are public (`/` and friends) and are
+served by the loopback helper; every `/api/*` and `/__*` path goes through
+this router. Every failure is JSON `{error, code, status, message}` with an
+optional `expected`/`got`/`details`. `error` and `code` carry the same stable
+`E_*` value. Unknown API routes are `E_HTTP_NOT_FOUND`/404. The router never
+builds SQL text from request data: `TermStore` uses prepared statements for
+every write and read.
 
 ## ADR-017 — Cookie sessions and strict Origin checks
 
@@ -416,15 +424,101 @@ created before a socket connects binds on the first write/resize/close. The
 server's `close()` drains every pane, the codec bridge, the listeners and the
 store it created. There is no cross-socket pane map left behind.
 
-## M2a/M2b-1 boundary
+## ADR-021 — CLI verbs and the `--agent` JSON envelope
 
-Implemented in M2a: store, vault, auth, fencing, PTY, SSH and fake brain, plus
-their suites. Implemented in M2b-1: `CoreBridge`, the loopback HTTP API and the
-binary WebSocket relay, with cookie/Origin auth and pane cleanup.
+**Decision.** The CLI is a thin, synchronous surface over the host store and
+server. Human output is tab-separated; `--agent '<json>'` runs exactly one
+command and prints one JSON object. Envelope shape:
 
-Not implemented: CLI serve/attach/package verbs, `/__update`, SEA packaging,
-the real cold-gate replacement, persistent sessions, persistent host-key
-storage, ProxyJump and the real brain adapter. Those are M2b-2 and M4.
+```json
+{"command":"host.list"}
+{"command":"host.add","args":{"positional":["edge"],"kind":"ssh","address":"example.com","port":2222,"username":"deploy"}}
+```
+
+`args` may be an argv array or an object (`positional`/`_` plus flags). For
+CRUD verbs the conventional keys (`name`, `host`, `group`, `id`) are accepted
+as positionals, so `{"command":"host.add","args":{"name":"edge","kind":"ssh"}}`
+is accepted as the argv form is. The CLI returns `{ok:false, code, error}` and a
+non-zero exit on failure, never a prompt. `serve` is long-running and is
+rejected in agent mode with `E_CLI_UNSUPPORTED`.
+`apply-update <pid> <target> [--relaunch ...]` is forwarded verbatim to
+`runApplyUpdateCli`.
+
+Secrets do not travel through ordinary flags: vault passphrases come from
+`SURE_TERM_VAULT_PASSPHRASE` or `--passphrase-stdin`, and key values/bodies
+come from stdin or a file. Agent envelopes may carry `value`/`passphrase`/
+`body`; they are kept out of argv reconstruction and never echoed. `key list`
+returns names and a mask only.
+
+`buffer` verbs are the offline view of a captured stream: the capture file
+(`--in`, default `$SURE_TERM_HOME/buffer.txt`) is loaded through the real
+`CoreBridge` scrollback, so the 2000-line/1 MiB bound is the core's, not a
+second implementation. M3 connects live pane capture to the same core buffer.
+
+## ADR-022 — SEA packaging and the node-pty boundary
+
+**Decision.** `sure-pack.json` is the only packaging manifest:
+
+| Field | Value |
+| --- | --- |
+| `app` | `sure-agent-term` |
+| `entry` | `packages/cli/src/index.ts` |
+| `uiDir` | `ui` |
+| `core` | `packages/core/dist/core.wasm` |
+| `out` | `dist/sure-agent-term` (`.exe` on win32) |
+| env | `SURE_TERM_CORE_WASM`, `SURE_TERM_BUILD`, `SURE_TERM_UI_DIR`, `SURE_TERM_LAUNCH_ARGS` |
+| `noArgsArgs` | `serve --ui --ui-dir {uiDir}` |
+| `external` | `["node-pty"]` |
+
+`scripts/package.mjs` fixes those inputs and preserves `--out`. The source
+entry has no shebang (the launcher prelude is prepended); `tsc` produces
+`dist/index.js` and `packages/cli/scripts/shebang.mjs` restores the shebang for
+npm's bin shim. `node-pty` stays external so the guarded dynamic import can
+fail cleanly and fall back to POSIX `script`; the SEA therefore works without
+a native addon and reports `E_PTY_UNAVAILABLE` where neither exists. Bundling
+a native `node-pty` into the single file remains a follow-up, not a claim.
+
+The shared packager rewrites only the zero-argument launch. The CLI itself maps
+a flag-only launch (`--no-open --port 0 --relay-port 0`) to `serve --ui`, which
+is the shape the bench and the packed launcher use.
+
+## ADR-023 — Update boundary: configured URL, no source self-replacement
+
+**Decision.** `serve` passes `SURE_TERM_UPDATE_URL` (or an injected manifest
+URL in tests) to `createSelfUpdater` from the shared helper. No product
+manifest URL is compiled in. The running version is `TERM_VERSION` (0.2.0) and
+the build is `SURE_TERM_BUILD`; a packaged binary also records its mtime as
+`SURE_TERM_BUILD_DATE` so a newer local build is not downgraded.
+
+- `GET /__update` requires the session cookie and returns check information;
+  without a configured URL it returns `E_UPDATE_CONFIG` inside a 200 response.
+- `POST /__update/download` and `POST /__update/apply` additionally require
+  `x-sure-term: 1` (a header a cross-origin form cannot set) and, when an
+  `Origin` is present, a loopback UI origin. A missing cookie is 401; a missing
+  header or foreign origin is 403.
+- `apply` refuses when `basename(process.execPath)` is `node`
+  (`E_UPDATE_SOURCE_CHECKOUT`) before any fetch. Only the packaged build may
+  return `{ok:true, restarting:true}`; the server then exits after the response
+  flushes so the helper can swap the image. Failures never exit the process.
+
+## ADR-024 — Version and build have one runtime source
+
+**Decision.** `packages/host-node/src/version.ts` exports `TERM_VERSION`,
+`TERM_APP_NAME`, `currentBuild()` and `versionLine()`. A packaged SEA has no
+`package.json`, so the constant is authoritative at runtime; the CLI suite
+asserts it equals the root manifest version. All package manifests and the
+lockfile are 0.2.0. `--version` prints `0.2.0` or `0.2.0 (build <stamp>)`.
+
+## M2 boundary
+
+Implemented: store, vault, auth, fencing, PTY, SSH, fake brain, `CoreBridge`,
+the loopback HTTP API, the binary WebSocket relay, the CLI verbs, the static
+status page, the `/__update` boundary, the SEA package and the real cold gate.
+
+Not implemented: the xterm CRT UI and pane tree (M3), real brain federation,
+Playwright E2E and a bundled native `node-pty` (M4/follow-up). Sessions, SSH
+host keys and pane ownership stay in memory; the server documents that a
+restart signs clients out and forgets host keys.
 
 ## Dependency floors (M0/M1)
 
@@ -444,9 +538,10 @@ major bump requires a decision note and a full gate run.
 | `@xterm/addon-fit` | `^0.11.0` |
 | `assemblyscript` | `^0.28.21` |
 
-`node-pty` `^1.1.0` and `ssh2` `^1.17.0` are host dependencies for M2a and are
-installed but never imported by the core or the A1 tests. `ssh2` has no bundled
-type declarations, so the host imports it behind its own minimal client
+`node-pty` `^1.1.0` and `ssh2` `^1.17.0` are host dependencies and are
+installed but never imported by the core or the A1 tests. `node-pty` is
+explicitly external in the SEA (ADR-022); `ssh2` is bundled. `ssh2` has no
+bundled type declarations, so the host imports it behind its own minimal client
 interfaces instead of adding a second type package.
 
 ## Corrections accepted during M0/M1 review
@@ -468,16 +563,17 @@ do not rediscover them incorrectly.
   `horizontal-icon-menu`.
 - **Self-update ownership.** The UI triggers `/__update`; the host owns
   `createSelfUpdater` and the `.old` swap. The core and UI never rename a
-  binary themselves.
+  binary themselves. Only the packaged build may apply; a source run refuses
+  with `E_UPDATE_SOURCE_CHECKOUT`.
 - **PTY and SSH.** PTY is optional `node-pty` plus a `script` fallback. SSH is
   full (`ssh2`). Windows ConPTY is deferred and must report a capability gap
   rather than silently emulating a terminal.
 - **Brain.** `BrainPort` plus a deterministic `FakeBrain` are the M1/M2a
   boundary. A real Positronic CLI/HTTP adapter is M4. M2a ships the fake
   runtime; there is still no network adapter.
-- **Version map.** M2 is v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. M0/M1 do not
-  claim any of them; `README.md`, this document and `session-state` say what is
-  actually implemented.
+- **Version map.** M2 is v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. M2 is
+  complete; M3/M4 are not claimed. `README.md`, this document and
+  `session-state` say what is actually implemented.
 
 ## Security and supply chain
 

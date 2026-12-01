@@ -1,7 +1,7 @@
 {
   "name": "@shing.wong/sure-agent-term-host-node",
-  "version": "0.1.0",
-  "description": "Host port implementations for sure-agent-term (SQLite store, vault, auth, fencing, PTY, SSH, brain)",
+  "version": "0.2.0",
+  "description": "Host port implementations for sure-agent-term (SQLite store, vault, auth, fencing, PTY, SSH, brain, server, updater)",
   "type": "module",
   "license": "MIT",
   "private": false,
