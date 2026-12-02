@@ -206,15 +206,20 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 ## Security scan
 
 - Structural scan with the private denylist (`/usr/local/devel/sure-master/
-  security/denylist.txt`, 7 active terms) over every tracked and untracked
-  non-ignored file: no hits.
-- Full-history scan (`git grep` over every commit) for the same terms: no hits.
-- No `/srv`, `/opt`, `/home/<user>`, Windows user-profile paths, internal hosts, real
-  email addresses or named password/secret literals added. Tests use computed
-  values and `example.com`; the pre-existing M2a vault passphrase fixtures are
-  unchanged.
-- The authoritative private scanner is the pinned external CI gate and was not
-  checked out here; it must run before merge.
+  security/denylist.txt`, 7 active terms), using the external
+  `/tmp/opencode/sure-ci-gate/scripts/security-check.mjs` over the staged tree:
+  `Security check passed — no keys, credentials, PII, IPs, host paths or card
+  numbers found.`
+- Full-history scan with the same denylist and
+  `/tmp/opencode/sure-ci-gate/scripts/history-check.mjs`: 145 blob/path pairs,
+  0 skipped, `History check passed — no reachable blob or identity matches the
+  gate.` The distinct identities were printed for review.
+- No `/srv`, `/opt`, `/home/<user>`, Windows user-profile paths, internal hosts,
+  real email addresses or named password/secret literals added. Tests use
+  computed values and `example.com`; the pre-existing M2a vault passphrase
+  fixtures are unchanged.
+- The authoritative private scanner remains the pinned external CI gate; the
+  local run above is the same public scanner plus the private denylist.
 - `.positronic/` is gitignored local brain state (it contains a loopback port
   from the denylist); it is not part of the tree and is not committed.
 
