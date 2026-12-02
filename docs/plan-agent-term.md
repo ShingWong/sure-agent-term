@@ -306,5 +306,9 @@ export CSP/sandbox, keybinding and CSS/a11y corrections, and CI docs currency.
 
 Evidence: 169 unit tests, 15/15 real browser E2E, package/SEA with bundled
 `ssh2`, structural + private history scans. Remaining follow-ups are the
-`ui/src/main.ts` module split (WO-21), upstream sure-factor/sure-wasm-helper
-patches (WO-22), and the additional WO-23 E2E/unit cases.
+`ui/src/main.ts` module split (WO-21) and the additional WO-23 E2E cases.
+WO-22 is fixed on upstream branches: sure-factor
+`fix/client-form-value-style` (`5725a8b`, property value/select/textarea/style
+objects) and sure-wasm-helper `fix/packager-default-port` (`e5112b4`,
+configurable `defaultUiPort`); they are not published, so the product keeps its
+local post-sync and explicit `--port` mitigation.

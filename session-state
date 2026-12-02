@@ -604,7 +604,12 @@ Evidence: **171/171** unit tests, **15/15** real browser E2E, docs currency,
 package **121.0 MB** with bundled `ssh2`, cold median **266.8 ms** (budget
 350), structural + private history scans clean.
 
-Not closed: the `ui/src/main.ts` module split (WO-21), upstream
-sure-factor/sure-wasm-helper patches (WO-22) and the wider WO-23 E2E/unit
-expansion. `main.ts` still carries the local post-sync and external-native
-mitigations.
+WO-22 is fixed on upstream branches, not published: sure-factor
+`fix/client-form-value-style` (`5725a8b`) sets control values as properties and
+applies style objects; sure-wasm-helper `fix/packager-default-port` (`e5112b4`)
+adds `defaultUiPort`. The product keeps local post-sync and explicit `--port`
+until those versions ship.
+
+Not closed: the `ui/src/main.ts` module split (WO-21) and the wider WO-23 E2E
+expansion (manual review checks covered middle-click once, form
+select/textarea state, key textarea/no value attribute and OSC 52 `52:c`).
