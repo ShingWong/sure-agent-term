@@ -38,9 +38,11 @@ AssemblyScript core with its A1 tests, the host-side store/vault/auth/fencing/
 PTY/SSH/fake brain foundation, the loopback server and relay, the full CLI, the
 `/__update` boundary and the SEA package with the real cold gate. M3a adds the
 browser shell (login, config, one relay socket, 1/2/4 xterm panes, themes,
-bounded reconnect) at the same version. M3b (clipboard/print/CRUD/update UI),
-M3c (full Playwright) and M4 (federation) are plans. Do not claim a later
-milestone is implemented when only its plan exists.
+bounded reconnect) at the same version. M3b adds the live buffer,
+clipboard/print, settings/CRUD drawer, generated forms, scriptlet approvals and
+the updater UI at the same version. M3c (full Playwright) and M4 (federation)
+are plans. Do not claim a later milestone is implemented when only its plan
+exists.
 
 ## Layout
 

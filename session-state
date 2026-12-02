@@ -422,12 +422,12 @@ npm run verify             exit 0 — build + 152 tests + docs
   ui suite                  41  (+7 forms, +7 settings, generated/settings build)
 npm run package            exit 0 — dist/sure-agent-term 120.3 MB,
                            10 UI files, 11 assets, ui-ee97e67bcd62cd81
-npm run bench:cold         exit 0 — 5 runs · median 172.3 ms · budget 350 ms · PASS
+npm run bench:cold         exit 0 — 5 runs · median 170.5 ms · budget 350 ms · PASS
 npm run verify:docs        exit 0
 ```
 
-The cold runs after the first page-cache miss were 179.5, 172.3, 149.7 and
-170.2 ms; the first run was 3320.3 ms and is not the median. No test is skipped.
+The cold runs after the first page-cache miss were 157.3, 168.4, 179.3 and
+170.5 ms; the first run was 13033.9 ms and is not the median. No test is skipped.
 The M3b-1 dialog fix and its regression test are present, with 152 total tests
 (129 before M3b-2 + 23 added; the fix's regression test is part of the base).
 

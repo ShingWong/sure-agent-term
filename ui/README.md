@@ -2,9 +2,10 @@
 
 # UI
 
-`ui/` is the M3a browser shell (version 0.2.0). It is a real terminal surface,
-not the old M2 status page: login, authenticated config, a single relay socket
-and 1/2/4 xterm panes. `ui/index.html` is the source template; `ui/dist` is the
+`ui/` is the M3a/M3b browser shell (version 0.2.0). It is a real terminal
+surface, not the old M2 status page: login, authenticated config, a single relay
+socket, 1/2/4 xterm panes, the live buffer/clipboard/print work and the M3b-2
+settings/CRUD drawer. `ui/index.html` is the source template; `ui/dist` is the
 built output embedded by `sure-pack`.
 
 ## Build
@@ -77,6 +78,40 @@ npm run build:ui   # or npm run build
   placeholder; `E_BUFFER_LIMIT`/507, stale resync and malformed OSC 52 use
   toasts or the inline status.
 
+## M3b-2 settings, CRUD, approvals and updater
+
+- **Build-time generation:** `scripts/generate-client-components.mjs` declares a
+  small synthetic host/group/key/scriptlet schema and calls sure-factor 0.6.3
+  `generateClientComponent` for the catalog `form` and `data-table` entries.
+  `scripts/build-ui.mjs` runs it before esbuild; `ui/src/generated/` is
+  gitignored. The generated form supplies `sure-form__*` labels, controls,
+  help/error rows and inline errors; the table supplies `sure-table__*` cells.
+- **Drawer:** the `settings` catalog classes (`sure-dialog-overlay`,
+  `sure-dialog`, `sure-settings__nav`, `sure-settings__panel`) with a
+  `sure-menu` tab list and six sections: Theme, Clipboard,
+  Scriptlets/approvals, Hosts & Groups, Keys/Vault, Updates. sure-ui 0.3.9 has
+  no `sure-settings__*` layout rules, so `app.css` adds only the drawer grid,
+  search row and action spacing around those catalog names.
+- **Resources:** hosts add/list/remove; groups add/list/add-host/remove-host;
+  keys list masked names, set via the vault passphrase prompt plus
+  `PUT /api/keys/:name`, and remove; scriptlets add/list/remove/Run. The lists
+  use the generated tables plus the catalog `search-filter`
+  (`sure-search__*`) input.
+- **Approval UI:** the toolbar Approvals item carries a `sure-menu__badge`
+  count and the `"<Description> (<Shortcut>)"` title/aria-label. A semi-auto
+  run opens a name/pane-only modal whose Approve/Deny calls the host API; an
+  `auto` run writes immediately and shows a toast. `E_CONFIRM` is a pending
+  approval, never an error. The scriptlet body is dropped by the UI parser and
+  never appears in state, logs or toasts.
+- **Vault:** the passphrase is used for `POST /api/vault/unlock`, cleared from
+  the input in `finally`, never stored or logged, and the vault is locked on
+  logout. Key values are write-only; only masked names are listed.
+- **Updates:** Settings → Updates calls authenticated `GET /__update`, shows
+  current/latest/available plus configured/unconfigured state, and posts
+  download/apply with `x-sure-term: 1`. Apply always opens an explicit
+  confirmation first. A source-run refusal is an explanatory message, not a
+  crash. No update URL is hardcoded or kept in UI state.
+
 ## Browser permission limits
 
 The Clipboard API is only available in a secure context (HTTPS or
@@ -89,16 +124,18 @@ mode (where the browser permits it). `Shift`+drag selection bypasses remote
 mouse capture where xterm 6 supports it; the terminal remains the source of
 truth.
 
-## Non-goals in M3b-1
+## Non-goals in M3b
 
-- No CRUD drawers, host/group/key/scriptlet forms, scriptlet approval or updater
-  UI (M3b-2).
 - No full Playwright matrix (M3c).
 - No PTY implementation in the browser; the host owns processes.
 - No product logic in `sure-ui`, `sure-factor` or xterm.
+- No scriptlet body display, key value display or passphrase persistence.
+- No automatic update apply; the source-run refusal is never bypassed.
 
 ## Tests
 
 `ui/test/*.test.mjs` covers frame decoding, base64, sequences/resync, pane
-layout, menu labels and the relay URL; `build.test.mjs` checks the emitted
-artifacts. They run under `node --test` without a browser.
+layout, menu labels, the relay URL, clipboard/print actions, the CRUD form
+state and the settings/approval/updater state; `build.test.mjs` checks the
+emitted artifacts, the generated sure-form/sure-table/settings markup and the
+closed-dialog rule. They run under `node --test` without a browser.

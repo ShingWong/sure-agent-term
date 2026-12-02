@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
-// M3a/M3b-1 browser shell: login, authenticated config, one binary WebSocket
+// M3a/M3b browser shell: login, authenticated config, one binary WebSocket
 // relay connection, 1/2/4 local xterm panes, the live buffer, dual-buffer
-// clipboard and print/export. The shell owns no PTY: the host spawns processes
-// and this module decodes relay frames and forwards input/resize messages.
-// CRUD drawers, scriptlet approval and the updater UI are M3b-2; this file does
-// not pretend they exist.
+// clipboard, print/export, the settings/CRUD drawer, scriptlet approvals and
+// the updater panel. The shell owns no PTY: the host spawns processes and this
+// module decodes relay frames and forwards input/resize messages.
 
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
