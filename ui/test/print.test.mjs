@@ -83,16 +83,13 @@ test("Print Screen uses only the rows visible in the viewport", () => {
   const rows = Array.from({ length: 10 }, (_, index) => `row ${index}`);
   const buffer = {
     viewportY: 4,
-    rows: 3,
     length: 10,
     getLine(index) {
       if (index < 0 || index >= rows.length) return undefined;
       return { translateToString: () => rows[index] };
     },
   };
-  assert.deepEqual(visibleBufferLines(buffer), ["row 4", "row 5", "row 6"]);
-  assert.deepEqual(
-    visibleBufferLines({ ...buffer, viewportY: 9, rows: 5 }),
-    ["row 9"],
-  );
+  assert.deepEqual(visibleBufferLines(buffer, 3), ["row 4", "row 5", "row 6"]);
+  assert.deepEqual(visibleBufferLines({ ...buffer, viewportY: 9 }, 5), ["row 9"]);
+  assert.deepEqual(visibleBufferLines(buffer, Number.NaN), []);
 });

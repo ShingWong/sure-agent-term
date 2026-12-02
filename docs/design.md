@@ -1,19 +1,18 @@
 # Design and decisions
 
-This document records the decisions that shape M0–M2 and constrain M3–M4. It
-is part of the contract: changing an interface requires changing this file in
-the same commit.
+This document records the decisions that shape M0–M3 and constrain M4. It is
+part of the contract: changing an interface requires changing this file in the
+same commit.
 
-## ADR-001 — Scope is M0–M2 (v0.2.0)
+## ADR-001 — Scope is M0–M3 (v0.3.0)
 
 **Decision.** This repository ships the foundation (M0), the zero-I/O core with
 A1 tests (M1) and the complete M2 host: security and port foundation (M2a), the
 loopback server and binary relay (M2b-1), and the CLI, update boundary and SEA
-packaging (M2b-2). M3a (v0.2.0, no version bump yet) adds the browser shell;
-M3b-1 adds the live buffer, clipboard and print/export; M3b-2 adds the CRUD and
-settings drawer, the scriptlet approval API/UI and the updater UI at the same
-version. M3c (the full Playwright matrix) is next. Federation and Playwright E2E
-completion are M4 (v0.4.0).
+packaging (M2b-2). M3a adds the browser shell; M3b-1 adds the live buffer,
+clipboard and print/export; M3b-2 adds the CRUD and settings drawer, the
+scriptlet approval API/UI and the updater UI; M3c adds the committed Playwright
+matrix in `e2e/` and ships v0.3.0. Federation and the SSH UX are M4 (v0.4.0).
 
 **Consequences.**
 
@@ -30,7 +29,7 @@ completion are M4 (v0.4.0).
   panel. `ui/dist` is the built output and `sure-pack.json` embeds it.
 - `dist/sure-agent-term` is the single-file SEA build; the cold gate measures
   it instead of the M0 fixture.
-- No document, badge or package description claims M3c/M4 work.
+- No document, badge or package description claims M4 work.
 
 ## ADR-002 — The core is AssemblyScript with raw bindings
 
@@ -498,7 +497,7 @@ is the shape the bench and the packed launcher use.
 
 **Decision.** `serve` passes `SURE_TERM_UPDATE_URL` (or an injected manifest
 URL in tests) to `createSelfUpdater` from the shared helper. No product
-manifest URL is compiled in. The running version is `TERM_VERSION` (0.2.0) and
+manifest URL is compiled in. The running version is `TERM_VERSION` (0.3.0) and
 the build is `SURE_TERM_BUILD`; a packaged binary also records its mtime as
 `SURE_TERM_BUILD_DATE` so a newer local build is not downgraded.
 
@@ -519,7 +518,7 @@ the build is `SURE_TERM_BUILD`; a packaged binary also records its mtime as
 `TERM_APP_NAME`, `currentBuild()` and `versionLine()`. A packaged SEA has no
 `package.json`, so the constant is authoritative at runtime; the CLI suite
 asserts it equals the root manifest version. All package manifests and the
-lockfile are 0.2.0. `--version` prints `0.2.0` or `0.2.0 (build <stamp>)`.
+lockfile are 0.3.0. `--version` prints `0.3.0` or `0.3.0 (build <stamp>)`.
 
 ## ADR-025 — UI build, theme CSS and the shipped `ui/dist`
 
@@ -655,8 +654,8 @@ stale resync and malformed OSC 52 use toasts or the inline status. The shell
 uses `showNotification` and never builds its own notification markup.
 
 **Boundary.** CRUD drawers, host/group/key/scriptlet forms, scriptlet approval
-and the updater UI were delivered by M3b-2 (ADR-028…ADR-030). The Playwright
-matrix and federation remain M3c/M4. The version stays 0.2.0.
+and the updater UI were delivered by M3b-2 (ADR-028…ADR-030). The committed
+Playwright matrix is M3c (ADR-031); federation remains M4.
 
 ## ADR-028 — Scriptlet approval API writes exactly once
 
@@ -743,6 +742,63 @@ thrown UI error or a crash. Update view state keeps only current/latest/
 availability/self-update/code/message; it never stores the update URL, a
 download path or a digest.
 
+## ADR-031 — The M3c browser matrix runs the real host
+
+**Decision.** `e2e/` is a committed Python matrix over `sure-web-testing`'s
+`BrowserManager`. `e2e/run_tests.py` allocates a temporary `SURE_TERM_HOME`
+and `HOME`, starts a loopback mock release manifest, then runs the real CLI:
+
+```bash
+node packages/cli/dist/index.js serve --ui --port 0 --relay-port 0 --no-open
+```
+
+The UI and relay URLs are parsed from the host's stdout; readiness is the
+public `/api/health` route. A `finally` path stops the browser, SIGTERMs the
+host's process group and shuts down the manifest server on success and failure.
+Every credential is generated per run; the only address is `admin@example.com`
+and no external network is used.
+
+**Test seams.** The matrix sets `ALLOW_EVALUATE=true` before importing the
+manager, as the sure-examples chatbot does, for three local-only seams: a fake
+Clipboard API that records `writeText`/`readText` (browsers do not expose X11
+PRIMARY or a headless system copy), a captured `WebSocket` instance used to
+close the relay and inject one stale write, and DOM/`localStorage` reads after
+the update check. It does not execute server data or cross an origin. In
+headless Chromium a print dialog does not exist, so an init script replaces
+`window.print` in each frame with a `postMessage` marker; the assertion still
+covers the real `iframe.srcdoc` -> `contentWindow.print()` path.
+
+**Coverage.** Login and session; 1/2/4 panes with `data-layout`, focus, FIT
+resize and distinct live ids; mouse selection + `Ctrl+Shift+C`, Copy Whole,
+single-line paste, multi-line `E_PASTE_MULTILINE` confirmation and the
+textarea fallback; exact toolbar `title`/`aria-label`; client relay reconnect,
+OSC 133 `D;1` sticky sidePanel, `buffer_limit` and a stale 409 toast; live
+buffer txt/json/html downloads; Print Screen and truncated Print Buffer
+`srcdoc`; semi-auto scriptlet add/run/approve-once/deny and the badge; a
+loopback mock manifest check/download, source-run apply refusal and a scan that
+the URL, digest and download path never enter UI state; logout.
+
+**Bug found by the matrix.** The first real Print Screen produced an empty
+document because `visibleBufferLines` read a `rows` field from xterm's
+`IBuffer`; xterm 6 exposes the viewport height on `Terminal`, not `IBuffer`.
+The function now takes `viewportRows` explicitly and Print Screen passes
+`pane.terminal.rows`. The pure test was updated to the real xterm shape rather
+than the invented field.
+
+**CI.** `.github/workflows/ci.yml` keeps the Node verify/bench job and adds an
+`e2e` job: Node 22, Python 3.12, `playwright==1.58.0`, Chromium, and
+`ShingWong/sure-web-testing` pinned at
+`d18a3de18528f43271096125b33d0108c0d5008a`. The job runs
+`npm ci && npm run build` then `python3 e2e/run_tests.py`. External checkouts
+and pip packages are pinned; no branch floats.
+
+**Limits.** PRIMARY is shell state, not an OS selection, because browsers do
+not expose it. The print dialog is stubbed while the document and call are
+real. The source-run updater asserts the refusal, not a binary swap. The
+matrix signs in once because the host rate-limits repeated logins. Scrollback
+search and a fully keyboard-only management flow are not part of the committed
+M3c matrix; they are recorded as follow-ups rather than claimed.
+
 ## M2 boundary
 
 Implemented: store, vault, auth, fencing, PTY, SSH, fake brain, `CoreBridge`,
@@ -766,11 +822,12 @@ dual-buffer clipboard (PRIMARY/CLIPBOARD with OSC 52 routing, smart Ctrl+C,
 middle-click, multi-line confirmation and the LAN-HTTP fallback), the toolbar
 Copy/Clear/Export/Print actions, printable `renderDocument` output in an iframe,
 and the WS/OSC 133/507 status routing. M3b-2 adds the settings/CRUD drawer, the
-generated forms/tables, scriptlet approvals and the updater panel. Not
-implemented (M3c/M4): the full Playwright matrix, real brain federation and
-bundled native `node-pty`. Sessions, SSH host keys, approvals and pane ownership
-stay in memory; the server documents that a restart signs clients out, forgets
-host keys and discards pending approvals.
+generated forms/tables, scriptlet approvals and the updater panel. M3c adds the
+committed browser matrix in `e2e/` (ADR-031) and the 0.3.0 release candidate.
+Not implemented (M4): real brain federation, the SSH UX and bundled native
+`node-pty`. Sessions, SSH host keys, approvals and pane ownership stay in
+memory; the server documents that a restart signs clients out, forgets host
+keys and discards pending approvals.
 
 ## Dependency floors (M0/M1)
 
@@ -823,10 +880,10 @@ do not rediscover them incorrectly.
 - **Brain.** `BrainPort` plus a deterministic `FakeBrain` are the M1/M2a
   boundary. A real Positronic CLI/HTTP adapter is M4. M2a ships the fake
   runtime; there is still no network adapter.
-- **Version map.** M2 is v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. M2 is
-  complete; M3a/M3b ship at 0.2.0 and M3c is next, so v0.3.0 is not claimed
-  yet. `README.md`, this document and `session-state` say what is actually
-  implemented.
+- **Version map.** M2 is v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. M2 and the
+  committed M3 scope are complete in v0.3.0; M4 remains the real Positronic
+  adapter, SSH UX and federation. `README.md`, this document and
+  `session-state` say what is actually implemented.
 
 ## Security and supply chain
 

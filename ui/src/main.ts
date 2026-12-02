@@ -2537,7 +2537,7 @@ function printHtml(html: string, label: string): void {
 
 async function printScreen(pane: PaneState | null = state.active): Promise<void> {
   if (pane === null) return;
-  const lines = visibleBufferLines(pane.terminal.buffer.active);
+  const lines = visibleBufferLines(pane.terminal.buffer.active, pane.terminal.rows);
   const html = renderBufferDocument({
     pane: pane.id,
     lines,

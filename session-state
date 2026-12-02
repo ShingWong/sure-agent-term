@@ -1,19 +1,17 @@
 # Session state
 
-Phase: M3b-2 CRUD/forms/settings, scriptlet approval and updater UI implemented
-on `feat/m3b-forms-approval`, branched from
-`feat/m3b-clipboard-print` at `d4289a8` and including
-`fix/m3b1-dialog-input` at `7390ea8` (v0.2.0 green, 129 tests before M3b-2).
-The version is deliberately still 0.2.0 until M3c. All M3b-2 deliverables are
-in the tree; the final gate results are recorded below. Nothing is merged or
-published.
+Phase: M3c committed browser matrix and v0.3.0 release candidate on
+`feat/m3c-playwright`, branched from `feat/m3b-forms-approval` at `5c09c19`
+(152 tests green, including the M3b-1 dialog/duplicate fix). The version is
+0.3.0 in the root, core, host-node and CLI manifests, the lockfile and
+`TERM_VERSION`. M3 is complete for the committed scope; M4 (real Positronic
+adapter, SSH UX and federation) is next. Nothing is merged or published.
 
-M3b-2 is **management UI, approvals and updater only**: the real host
-run/approval API with an in-memory exactly-once queue, the settings drawer with
-generated CRUD forms/tables, the scriptlet approval badge and modal, and the
-explicit updater panel. The M3b-1 clipboard/live-buffer/print work and the
-`fix/m3b1-dialog-input` regression fix are merged in. The full Playwright
-matrix is M3c. No document claims M3c/M4.
+M3c is **browser proof and release only**: `e2e/run_tests.py` starts the real
+CLI host with a temporary home and a loopback mock release manifest, drives
+Chromium through `sure-web-testing`'s `BrowserManager`, and always stops the
+browser, host process group and manifest server. It adds no M4 brain or SSH
+federation work.
 
 ## Milestones
 
@@ -37,8 +35,10 @@ matrix is M3c. No document claims M3c/M4.
       fallback, toolbar actions, the print iframe and status routing.
 - [x] M3b-2 settings/CRUD drawer, generated forms/tables, scriptlet approval
       API/UI and updater UI at 0.2.0.
-- [ ] M3c full Playwright matrix (next).
-- [ ] M4 federation, real brain adapter and remaining E2E (plan only).
+- [x] M3c committed real-host browser matrix, Print Screen viewport fix and
+      v0.3.0 release candidate.
+- [ ] M4 federation, real brain adapter, SSH UX and post-M3 follow-ups
+      (scrollback search, fully keyboard-only management). Plan only.
 
 ## M3b-1 deliverables
 
@@ -449,3 +449,68 @@ Security gate results:
   Tests use `tmpdir()`, `example.com` and computed fixture values. The
   pre-existing M2a vault fixtures are unchanged.
 
+
+## M3c deliverables and final gate (2026-12-02)
+
+Branch `feat/m3c-playwright`, started from `feat/m3b-forms-approval`
+(`5c09c19`). Version 0.3.0. Nothing merged or published.
+
+- `e2e/run_tests.py` — real CLI host in a temporary `SURE_TERM_HOME`/`HOME`,
+  loopback mock release manifest, stdout URL parsing, `/api/health` readiness,
+  `BrowserManager`, and a `finally` teardown of browser, host process group and
+  manifest server. `ALLOW_EVALUATE=true` is set before importing the manager.
+- `e2e/test_agent_term.py` — 15 steps: login; toolbar labels; 1/2/4 panes,
+  focus, layout and FIT resize; live-buffer output; selection copy and Copy
+  Whole; single paste, multi-line confirmation and textarea fallback; relay
+  disconnect/reconnect; OSC 133 `D;1` sticky sidePanel; stale toast;
+  `buffer_limit` toast and the 2000-line bound; txt/json/html export; Print
+  Screen and truncated Print Buffer; semi-auto approve/deny and badge; mock
+  update check/download, source-run apply refusal and no-secret state scan;
+  logout.
+- `e2e/README.md` — install/`PYTHONPATH`, `ALLOW_EVALUATE`, pinned
+  `sure-web-testing` commit and CI, assertions and limits.
+- `.github/workflows/ci.yml` — existing Node verify/bench job retained; new
+  `e2e` job with Node 22, Python 3.12, `playwright==1.58.0`, Chromium and
+  `ShingWong/sure-web-testing` pinned at
+  `d18a3de18528f43271096125b33d0108c0d5008a`; runs `npm ci`,
+  `npm run build`, then `python3 e2e/run_tests.py`.
+- `ui/src/print.ts` + `ui/src/main.ts` — Print Screen now passes
+  `pane.terminal.rows` because xterm 6's `IBuffer` has no `rows` member. The
+  browser matrix found the empty-document defect; `ui/test/print.test.mjs`
+  now uses the real xterm shape and asserts the explicit viewport rows.
+- Version 0.3.0: root, core, host-node, CLI manifests, workspace dependency,
+  lockfile and `TERM_VERSION`.
+- Docs: ADR-031, M3 complete/M4 next, README, `ui/README.md`,
+  `docs/index.md`, `docs/errors.md`, `AGENTS.md`, `e2e/README.md`, this file.
+
+Final gate:
+
+```text
+npm run build              exit 0 — core 8958 B, host/cli tsc, 7 UI themes
+npm test                   exit 0 — 152 tests, 152 pass, 0 fail, 0 skipped
+npm run verify:docs        exit 0 — verify-docs: ok
+npm run package            exit 0 — 120.3 MB, 10 UI files, 11 assets,
+                                     ui-fef4725c2596c511
+npm run bench:cold         exit 0 — 5 runs · median 179.5 ms · budget 350 ms · PASS
+python3 e2e/run_tests.py   exit 0 — 15 passed, 0 failed, 15 total
+```
+
+Cold runs were 8925.9 (first page-cache miss), 179.7, 139.5, 116.0 and
+179.5 ms; the median is 179.5 ms. The budget stays 350 ms. The browser matrix
+was run three times before the final version bump and once after it, all
+15/15.
+
+Security: structural scan over the staged tree with the private denylist
+passed (`Security check passed — no keys, credentials, PII, IPs, host paths or
+card numbers found.`). The final post-commit history scan result is recorded in
+the handoff; the repository adds no `/srv`, `/opt`, user-home or Windows
+profile path, no named password/secret literal and no internal host. Tests use
+temp directories, `example.com`, runtime-generated credentials and loopback
+URLs only.
+
+Caveats: PRIMARY is shell state because browsers do not expose X11 PRIMARY; a
+headless print dialog is stubbed while the iframe document and the
+`contentWindow.print()` call are real; updater apply is expected to refuse in a
+source run; the matrix signs in once because the host rate-limits repeated
+logins. Scrollback search and a fully keyboard-only management flow are
+post-M3 follow-ups, not claimed.

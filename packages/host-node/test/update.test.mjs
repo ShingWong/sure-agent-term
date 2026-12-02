@@ -81,7 +81,7 @@ test("checkTermUpdate reports an available loopback build without downloading", 
   const release = await releaseServer(t);
   const info = await checkTermUpdate({
     manifestUrl: release.manifestUrl,
-    currentVersion: "0.2.0",
+    currentVersion: "0.3.0",
     currentBuild: "release-1",
     downloadsDir: tempDir(t, "sure-term-downloads-"),
   });
@@ -97,7 +97,7 @@ test("downloadTermUpdate verifies the sha256 and keeps the payload", async (t) =
   const downloads = tempDir(t, "sure-term-downloads-");
   const result = await downloadTermUpdate({
     manifestUrl: release.manifestUrl,
-    currentVersion: "0.2.0",
+    currentVersion: "0.3.0",
     currentBuild: "release-1",
     downloadsDir: downloads,
   });
@@ -114,7 +114,7 @@ test("downloadTermUpdate removes the partial file when the sha256 does not match
   const downloads = tempDir(t, "sure-term-downloads-");
   const result = await downloadTermUpdate({
     manifestUrl: release.manifestUrl,
-    currentVersion: "0.2.0",
+    currentVersion: "0.3.0",
     currentBuild: "release-1",
     downloadsDir: downloads,
   });
@@ -128,7 +128,7 @@ test("applyTermUpdate refuses a source checkout before fetching or downloading",
   const downloads = tempDir(t, "sure-term-downloads-");
   const result = await applyTermUpdate({
     manifestUrl: release.manifestUrl,
-    currentVersion: "0.2.0",
+    currentVersion: "0.3.0",
     currentBuild: "release-1",
     downloadsDir: downloads,
     execPath: join(downloads, "node"),
@@ -177,7 +177,7 @@ test("/__update needs a session cookie and POST needs the CSRF header and origin
     noOpen: true,
     update: {
       manifestUrl: release.manifestUrl,
-      currentVersion: "0.2.0",
+      currentVersion: "0.3.0",
       currentBuild: "release-1",
       downloadsDir: downloads,
       env: {},

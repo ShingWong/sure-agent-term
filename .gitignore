@@ -13,3 +13,6 @@ ui/dist/
 
 # Build-time generated client components (sure-factor)
 ui/src/generated/
+
+# Python bytecode from the M3c browser matrix
+e2e/__pycache__/

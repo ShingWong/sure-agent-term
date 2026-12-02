@@ -172,18 +172,22 @@ export function renderBufferDocument(input: BufferDocumentInput): string {
   return `${PRINT_CSS}\n${result.html}`;
 }
 
-/** The structural subset of xterm's buffer API used by Print Screen. */
+/**
+ * The structural subset of xterm's buffer API used by Print Screen. xterm's
+ * `IBuffer` has no `rows` member: the viewport height belongs to the terminal,
+ * so the caller passes it explicitly.
+ */
 export interface TerminalBufferLike {
   readonly viewportY: number;
-  readonly rows: number;
   readonly length: number;
   getLine(index: number): { translateToString(trimRight?: boolean): string } | undefined;
 }
 
 /** Exactly the rows currently visible in a pane, not the whole scrollback. */
-export function visibleBufferLines(buffer: TerminalBufferLike): string[] {
+export function visibleBufferLines(buffer: TerminalBufferLike, viewportRows: number): string[] {
   const start = Math.max(0, Math.floor(buffer.viewportY));
-  const count = Math.max(0, Math.min(Math.floor(buffer.rows), buffer.length - start));
+  const rows = Number.isFinite(viewportRows) ? Math.max(0, Math.floor(viewportRows)) : 0;
+  const count = Math.max(0, Math.min(rows, buffer.length - start));
   const lines: string[] = [];
   for (let index = start; index < start + count; index += 1) {
     const line = buffer.getLine(index);

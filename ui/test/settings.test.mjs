@@ -136,7 +136,7 @@ test("updateView reports configured, unconfigured and source-refusal states", ()
   const ready = updateView({
     ok: true,
     current: "build-1",
-    currentVersion: "0.2.0",
+    currentVersion: "0.3.0",
     latest: "build-2",
     updateAvailable: true,
     selfUpdate: false,

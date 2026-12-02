@@ -2,7 +2,7 @@
 
 # UI
 
-`ui/` is the M3a/M3b browser shell (version 0.2.0). It is a real terminal
+`ui/` is the M3a/M3b/M3c browser shell (version 0.3.0). It is a real terminal
 surface, not the old M2 status page: login, authenticated config, a single relay
 socket, 1/2/4 xterm panes, the live buffer/clipboard/print work and the M3b-2
 settings/CRUD drawer. `ui/index.html` is the source template; `ui/dist` is the
@@ -124,9 +124,20 @@ mode (where the browser permits it). `Shift`+drag selection bypasses remote
 mouse capture where xterm 6 supports it; the terminal remains the source of
 truth.
 
-## Non-goals in M3b
+## M3c browser proof
 
-- No full Playwright matrix (M3c).
+- `e2e/` runs the real host and drives this UI through Chromium via
+  `sure-web-testing`'s `BrowserManager` (ADR-031). It covers login, 1/2/4 panes,
+  focus, FIT resize, selection/copy, paste and the fallback, print/export,
+  approvals, updates, reconnect and logout.
+- The matrix caught the Print Screen viewport bug: xterm 6 keeps the viewport
+  height on `Terminal.rows`, not on `IBuffer`. `visibleBufferLines` now takes
+  that value explicitly.
+
+## Non-goals in M3
+
+- No scrollback search or fully keyboard-only management flow in the committed
+  v0.3.0 matrix; both are recorded as post-M3 follow-ups, not claimed.
 - No PTY implementation in the browser; the host owns processes.
 - No product logic in `sure-ui`, `sure-factor` or xterm.
 - No scriptlet body display, key value display or passphrase persistence.
@@ -136,6 +147,7 @@ truth.
 
 `ui/test/*.test.mjs` covers frame decoding, base64, sequences/resync, pane
 layout, menu labels, the relay URL, clipboard/print actions, the CRUD form
-state and the settings/approval/updater state; `build.test.mjs` checks the
+state, the settings/approval/updater state and the Print Screen viewport shape;
+`build.test.mjs` checks the
 emitted artifacts, the generated sure-form/sure-table/settings markup and the
 closed-dialog rule. They run under `node --test` without a browser.

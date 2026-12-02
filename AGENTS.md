@@ -40,9 +40,9 @@ PTY/SSH/fake brain foundation, the loopback server and relay, the full CLI, the
 browser shell (login, config, one relay socket, 1/2/4 xterm panes, themes,
 bounded reconnect) at the same version. M3b adds the live buffer,
 clipboard/print, settings/CRUD drawer, generated forms, scriptlet approvals and
-the updater UI at the same version. M3c (full Playwright) and M4 (federation)
-are plans. Do not claim a later milestone is implemented when only its plan
-exists.
+the updater UI. M3c adds the committed real-host browser matrix in `e2e/` and
+ships v0.3.0. M4 (real Positronic adapter, SSH UX and federation) is the next
+plan. Do not claim M4 when only its plan exists.
 
 ## Layout
 
@@ -52,7 +52,8 @@ packages/host-node/   host foundation + server + update: store, vault, auth, fen
                      PTY, SSH, fake brain, CoreBridge, startHostServer, updater
 packages/cli/         CLI (doctor, serve, hosts/groups/keys/scriptlets/buffer)
 packages/*/test/      node --test suites against built artifacts
-ui/                   M3a browser shell source (builds to ui/dist: xterm console)
+ui/                   M3a/M3b browser shell source (builds to ui/dist: xterm console)
+e2e/                  M3c committed real-host Playwright matrix (sure-web-testing)
 scripts/              docs, package, UI build and cold-start gates (sure-pack wrapper)
 docs/                 public contract: index, design ADRs, errors, ABI, keys, plan
 githooks/             pre-commit checks
@@ -79,5 +80,6 @@ npm run verify:docs
 npm run verify
 npm run package
 npm run bench:cold
+python3 e2e/run_tests.py
 git config core.hooksPath githooks
 ```

@@ -27,6 +27,11 @@ M3b-2 adds the scriptlet run/approval codes and keeps the updater's existing
 expired; `E_CONFIRM` is a successful 202 pending state, not an error. The
 approval and updater UI decisions are ADR-028 and ADR-030.
 
+M3c adds no `E_*` code. The browser matrix asserts the existing
+`E_BUFFER_LIMIT`, `E_PASTE_MULTILINE`, `E_STALE_WRITE` and
+`E_UPDATE_SOURCE_CHECKOUT` paths and the Print Screen viewport fix; it does not
+invent a client-only failure namespace. The matrix decision is ADR-031.
+
 | Code | Owner | Meaning | Recovery |
 | --- | --- | --- | --- |
 | `E_BUFFER_LIMIT` | core (`at_buf_error() == 1`) / host (M2b-1, status 507) | The 2000-line or 1 MiB scrollback budget is exhausted; the relay reports `{type:"error",code:"buffer_limit",status:507,pane}` and the M3b-1 shell shows an error toast. | Read and clear the buffer, then append again. |

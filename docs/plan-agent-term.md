@@ -1,13 +1,13 @@
 # Plan: M0–M4
 
-**Delivery status (0.2.0 + M3a + M3b-1 + M3b-2).** M0, M1 and M2 are
+**Delivery status (v0.3.0).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
-v0.2.0. M3a adds the browser shell at the same 0.2.0 version; M3b-1 adds the
-live buffer, clipboard and print/export; M3b-2 adds the settings/CRUD drawer,
-the scriptlet approval API/UI and the updater UI. M3c (the full Playwright
-matrix) is next, as is M4 (v0.4.0). Nothing in those sections is implemented in
-this tree.
+v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
+print/export; M3b-2 adds the settings/CRUD drawer, the scriptlet approval
+API/UI and the updater UI; M3c adds the committed browser matrix in `e2e/` and
+the v0.3.0 release candidate. M4 (v0.4.0) is next; nothing in the M4 section is
+implemented in this tree.
 
 The original work order described a terminal with a full host, CRT UI and brain
 federation. This delivery is deliberately re-scoped: the zero-I/O core and its
@@ -198,18 +198,39 @@ Delivered:
 - The M3b-1 dialog-visibility and duplicate-relay-output fix is merged into
   this branch, including its regression test and the closed-dialog CSS rule.
 
-### M3c — full Playwright matrix (next)
+### M3c — Playwright matrix and v0.3.0 release (done)
 
-Planned:
+Delivered:
 
-- Playwright coverage for launch, login, 1/2/4 panes, type, resize, theme,
-  reconnect, copy/paste, approve/deny, logout and shutdown.
-- Accessibility/keyboard-only pane management per
-  [keybindings.md](keybindings.md).
+- `e2e/run_tests.py` starts the real CLI host in a temporary `SURE_TERM_HOME`
+  and `HOME`, parses the printed UI/relay URLs, waits on `/api/health`, serves
+  a loopback mock release manifest, and always stops the browser, host process
+  group and manifest server on success or failure.
+- `e2e/test_agent_term.py` uses `sure-web-testing`'s `BrowserManager` and sets
+  `ALLOW_EVALUATE=true` for three local-only seams: a clipboard recorder, a
+  captured relay socket and DOM/storage reads. It covers login; 1/2/4 panes,
+  focus, `data-layout` and FIT resize; mouse selection copy, Copy Whole,
+  single-line paste, multi-line confirmation and the textarea fallback; exact
+  toolbar `title`/`aria-label`; relay disconnect/reconnect, OSC 133 `D;1`
+  sticky sidePanel, `buffer_limit` and stale toasts; txt/json/html export;
+  Print Screen and truncated Print Buffer; semi-auto scriptlet add/run/approve
+  once/deny and the badge; mock update check/download, source-run apply refusal
+  and a no-secret UI-state scan; logout.
+- Print Screen now passes `Terminal.rows` explicitly because xterm 6's
+  `IBuffer` has no `rows` member. The browser matrix caught the empty-document
+  defect; the pure test now matches the real xterm shape.
+- `.github/workflows/ci.yml` keeps the Node verify/bench job and adds an `e2e`
+  job with Node 22, Python 3.12, `playwright==1.58.0`, Chromium and
+  `ShingWong/sure-web-testing` pinned at
+  `d18a3de18528f43271096125b33d0108c0d5008a`.
+- Version 0.3.0 in the root, core, host-node and CLI manifests, the lockfile
+  and `TERM_VERSION`.
 
-Exit criteria for M3: keyboard-only pane management, copy/paste, scrollback
-search, live resize and a visible agent console; no product logic added to
-generic packages. M3a meets only the shell and live-resize subset.
+Exit criteria for the committed M3 scope: login, 1/2/4 panes, live resize,
+copy/paste, print/export, scriptlet approval, updater refusal, reconnect,
+logout and no product logic added to generic packages all pass in the real
+browser matrix. Scrollback search and a fully keyboard-only management flow
+are explicit post-M3 follow-ups; they are not claimed by v0.3.0.
 
 ## M4 — Federation, SSH and end-to-end proof (v0.4.0)
 
@@ -217,8 +238,7 @@ Planned:
 
 - Brain federation through `BrainPort`, sibling queries, session summaries.
 - SSH panes and host-key trust UX.
-- Playwright E2E for launch, split, type, resize, copy/paste, approve/deny,
-  reconnect and shutdown.
+- Extend the M3c matrix only where federation and SSH UX add real surfaces.
 - Packaging: the M2 SEA binary already embeds the core and UI; M4 extends it
   only if federation adds assets. Update/rollback follows the Sure helper
   pattern (M2).

@@ -4,8 +4,7 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 + M3a shell + M3b-1 clipboard/print + M3b-2 management
-UI (version 0.2.0).**
+**Status: M0 + M1 + M2 + M3 (version 0.3.0).**
 The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
 host-side security/port foundation (SQLite store, encrypted vault, local auth,
 write fencing, PTY, SSH and a deterministic fake brain), the loopback host
@@ -17,9 +16,10 @@ resize, OSC 133/52 forwarding, themes and bounded reconnect. M3b-1 adds the
 live-pane buffer API, dual-buffer clipboard (PRIMARY/CLIPBOARD, OSC 52, smart
 Ctrl+C, middle-click, multi-line confirmation), toolbar Copy/Clear/Export/Print,
 sure-document printable HTML and status routing. M3b-2 adds the settings drawer
-and CRUD forms, the real scriptlet approval API/UI and the updater panel. The
-full Playwright matrix is **M3c**; real federation is M4. The version stays
-0.2.0 until M3c.
+and CRUD forms, the real scriptlet approval API/UI and the updater panel. M3c
+adds the committed Playwright matrix in `e2e/` and the 0.3.0 release candidate:
+login, panes, clipboard, print/export, approvals, updates, reconnect and
+shutdown against the real host. Real federation and the SSH UX are M4.
 
 ## Packages
 
@@ -104,8 +104,14 @@ checkout (execPath is `node`) may check and download but `apply` refuses with
 - `.github/workflows/ci-gate.yml` — pinned reusable structural and full-history
   security gate. The private filter list is supplied by
   `SURE_SECURITY_TOKEN`; without it, only public rules run.
-- `.github/workflows/ci.yml` — Node 22, `npm ci`, `npm run verify` and
-  `npm run bench:cold`.
+- `python3 e2e/run_tests.py` — the committed browser matrix. It starts the real
+  CLI host with a temporary home and a loopback mock update manifest, drives
+  Chromium through `sure-web-testing`'s `BrowserManager` and always stops the
+  host, browser and manifest server. See [`e2e/README.md`](e2e/README.md).
+- `.github/workflows/ci.yml` — the existing Node 22 verify/bench job plus an
+  `e2e` job: Node 22, Python 3.12, Playwright Chromium, a pinned
+  `sure-web-testing` commit, `npm ci && npm run build`, then
+  `python3 e2e/run_tests.py`.
 
 There is intentionally **no** `security:scan` npm script and no vendored copy
 of the AGPL scanner. Run the external gate locally exactly as documented in
@@ -122,7 +128,7 @@ packaging and update decisions are ADR-021…ADR-024 in `docs/design.md`; the
 server and relay are ADR-016…ADR-020; the M3a UI build, shell and WebSocket
 client are ADR-025…ADR-026; the M3b-1 live buffer, clipboard and print are
 ADR-027; the M3b-2 approval API, generated CRUD/settings UI and updater panel
-are ADR-028…ADR-030.
+are ADR-028…ADR-030; the M3c browser matrix and release evidence are ADR-031.
 
 ## Licence
 
