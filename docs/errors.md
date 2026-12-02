@@ -13,14 +13,39 @@ exception channel; it returns negative numbers or writes a numeric error slot.
 The host translates those into these codes. `TermError` also carries an optional
 HTTP-like `status` and a `details` object where the contract says so.
 
+M3a adds no new `E_` code. The browser shell reuses `E_AUTH_DENIED` (including
+`details.adminConfigured` on a login or session-required 401) and handles the
+existing `stale`/`buffer_limit` relay codes as described below. It does not
+reuse the host `E_` namespace for client-only UI errors.
+
+M3b-1 adds `E_BUFFER_RANGE` for a live-buffer offset past the retained window,
+and the browser-only `E_PASTE_MULTILINE` confirmation code. The clipboard,
+print and live-buffer decisions are recorded in ADR-027.
+
+M3b-2 adds the scriptlet run/approval codes and keeps the updater's existing
+`E_UPDATE_*` surface. An approval is a 409 when it is unknown, already used or
+expired; `E_CONFIRM` is a successful 202 pending state, not an error. The
+approval and updater UI decisions are ADR-028 and ADR-030.
+
+M3c adds no `E_*` code. The browser matrix asserts the existing
+`E_BUFFER_LIMIT`, `E_PASTE_MULTILINE`, `E_STALE_WRITE` and
+`E_UPDATE_SOURCE_CHECKOUT` paths and the Print Screen viewport fix; it does not
+invent a client-only failure namespace. The matrix decision is ADR-031.
+
 | Code | Owner | Meaning | Recovery |
 | --- | --- | --- | --- |
-| `E_BUFFER_LIMIT` | core (`at_buf_error() == 1`) / host (M2b-1, status 507) | The 2000-line or 1 MiB scrollback budget is exhausted; the relay reports `{type:"error",code:"buffer_limit",status:507}`. | Read and clear the buffer, then append again. |
+| `E_BUFFER_LIMIT` | core (`at_buf_error() == 1`) / host (M2b-1, status 507) | The 2000-line or 1 MiB scrollback budget is exhausted; the relay reports `{type:"error",code:"buffer_limit",status:507,pane}` and the M3b-1 shell shows an error toast. | Read and clear the buffer, then append again. |
+| `E_BUFFER_RANGE` | host (M3b-1, status 416) | `/api/buffer` or `/api/buffer/export` was given an `offset` beyond the retained line count. | Request `offset=0` or an offset at or below `total`; do not guess a window. |
+| `E_PASTE_MULTILINE` | browser shell (M3b-1, no HTTP status) | A clipboard or PRIMARY paste contains at least one newline and has not been confirmed for this session. | Confirm the paste dialog (optionally remember it), or paste line by line. The shell never uses `alert()`. |
 | `E_CORE_CLOSED` | host (M2b-1, status 500) | A `CoreBridge` call ran after `close()`. | Open a new bridge; never reuse a closed one. |
 | `E_CORE_MEMORY` | host (M2b-1, status 500) | The core's linear memory could not grow, or an export returned an out-of-bounds range. | Restart the host; treat the core as failed. |
 | `E_PANE_NOT_FOUND` | host (M2b-1, status 404) | The requested pane id is not live on this host. | List `/api/panes`; do not reuse a closed pane id. |
 | `E_PANE_KIND` | host (M2b-1, status 400) | A pane request used a kind other than `local` or `ssh`. | Correct the request. |
 | `E_PANE_LIMIT` | host (M2b-1, status 409) | The one-byte pane id space (255 live panes) is exhausted. | Close a pane before creating another. |
+| `E_SCRIPTLET_NOT_FOUND` | host (M3b-2, status 404) | A run or delete referenced a scriptlet id that is not in the store. | List `/api/scriptlets`; do not reuse a removed id. |
+| `E_SCRIPTLET_MODE` | host (M3b-2, status 400) | A scriptlet create used a mode other than `semi-auto` or `auto`. | Choose `semi-auto` for an approval prompt or `auto` for an immediate write. |
+| `E_APPROVAL_NOT_FOUND` | host (M3b-2, status 409) | An approval id is unknown, was already approved/denied, or has passed its five-minute TTL. | Refresh `/api/approvals`; request a new semi-auto run. Never retry the body blindly. |
+| `E_APPROVAL_LIMIT` | host (M3b-2, status 429) | The in-memory approval queue reached its 128 pending cap. | Approve or deny a pending run before creating another. |
 | `E_HOST_NOT_FOUND` | host (M2b-1, status 404) | An SSH pane or a delete referenced a host id that is not in the store. | Create or list hosts first. |
 | `E_HTTP_BODY` | host (M2b-1, status 400/413) | A JSON body is malformed, not an object, has a bad field type or exceeds 1 MiB. | Correct the body; never retry with credentials in the URL. |
 | `E_HTTP_NOT_FOUND` | host (M2b-1, status 404) | No API route matches the request, or a non-GET method hit `/__update`. | Check the route table in `docs/design.md`. |
@@ -52,7 +77,7 @@ HTTP-like `status` and a `details` object where the contract says so.
 | `E_VAULT_DECRYPT` | host (M2a) | The passphrase is wrong, or a salt/verifier/record is missing, malformed or tampered with. | Leave the vault locked; do not fall back to plaintext or retry the record. |
 | `E_AUTH_DENIED` | host (M2a/M2, status 401) | Login failed, or an HTTP/WebSocket/`/__update` request has no live session cookie. | Ask for credentials again; never log them. A relay/update Origin mismatch is a plain 403, not this code. |
 | `E_AUTH_CONFIG` | host (M2a) | The local-admin bootstrap is incomplete or violates the password policy. | Fix `SURE_TERM_ADMIN_*` for dev/test; never weaken the policy. |
-| `E_STALE_WRITE` | host (M2a, status 409) | A pane write is a duplicate, older, gapped or invalid sequence. `expected`/`got` (also in `details`) describe the fence. | Resynchronise from `expected`; do not apply the write. |
+| `E_STALE_WRITE` | host (M2a, status 409) | A pane write is a duplicate, older, gapped or invalid sequence. The relay reports `{type:"error",code:"stale",pane,expected,got}`; `expected`/`got` are also in `details`. | Resynchronise from `expected`; do not apply the write. The M3a shell resyncs and retries once, then reports the loss. |
 | `E_PTY_UNAVAILABLE` | host (M2a) | Neither `node-pty` nor a usable `script` fallback is available, or the platform path is unsupported. | Report the capability gap; do not emulate a PTY. |
 | `E_PTY_INVALID` | host (M2a) | A spawn or resize request has an empty command or non-positive cols/rows. | Correct the request. |
 | `E_PTY_CLOSED` | host (M2a) | A write ran after the PTY exited or its stdin closed. | Stop writing; mark the pane dead. |

@@ -7,9 +7,9 @@
 //
 //   node scripts/bench-cold.mjs [--binary <path>]
 //
-// Requires `npm run build` first (core.wasm + CLI dist).
+// Requires `npm run build` first (core.wasm + CLI dist + ui/dist).
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, "..");
 const CONFIG = join(ROOT, "sure-pack.json");
 const config = JSON.parse(readFileSync(CONFIG, "utf8"));
+const uiIndex = resolve(ROOT, config.uiDir, "index.html");
+if (!existsSync(uiIndex)) {
+  console.error(
+    `E_BENCH_FAILED: ${uiIndex} is missing; run npm run build:ui (or npm run build) first`,
+  );
+  process.exit(1);
+}
 
 const flag = process.argv.indexOf("--binary");
 const defaultName = process.platform === "win32" ? `${config.out}.exe` : config.out;

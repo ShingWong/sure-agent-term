@@ -12,7 +12,7 @@ import { join } from "node:path";
 
 import { WebSocket } from "ws";
 
-import { startHostServer, TermAuth, TermStore, Vault } from "../dist/index.js";
+import { startHostServer, ApprovalStore, TermAuth, TermStore, Vault } from "../dist/index.js";
 
 const EMAIL = "admin@example.com";
 const PASSWORD = ["Local", "Admin", "1"].join("");
@@ -115,12 +115,13 @@ function fixture(t) {
   const vault = new Vault(store);
   const pty = new FakePtyPort();
   const ssh = new FakeSshPort();
+  const approvals = new ApprovalStore();
   const logs = [];
   t.after(() => {
     store.close();
     rmSync(home, { recursive: true, force: true });
   });
-  return { home, uiDir, store, vault, pty, ssh, logs };
+  return { home, uiDir, store, vault, pty, ssh, approvals, logs };
 }
 
 async function start(t, parts) {
@@ -135,6 +136,7 @@ async function start(t, parts) {
     pty: parts.pty,
     ssh: parts.ssh,
     auth,
+    approvals: parts.approvals,
     port: 0,
     relayPort: 0,
     noOpen: true,
@@ -294,6 +296,7 @@ test("health is public, login sets an HttpOnly cookie and 401s are JSON", async 
   const anonymous = await api(server, "/api/hosts");
   assert.equal(anonymous.status, 401);
   assert.equal(anonymous.json.code, "E_AUTH_DENIED");
+  assert.equal(anonymous.json.details.adminConfigured, true);
   assert.equal(anonymous.headers.get("www-authenticate"), null);
 
   const wrong = await api(server, "/api/auth/login", {
@@ -302,6 +305,7 @@ test("health is public, login sets an HttpOnly cookie and 401s are JSON", async 
   });
   assert.equal(wrong.status, 401);
   assert.equal(wrong.json.code, "E_AUTH_DENIED");
+  assert.equal(wrong.json.details.adminConfigured, true);
   assert.equal(wrong.text.includes(WRONG_PASSWORD), false);
 
   const ok = await api(server, "/api/auth/login", {
@@ -336,6 +340,60 @@ test("health is public, login sets an HttpOnly cookie and 401s are JSON", async 
     assert.equal(line.includes(PASSWORD), false);
     assert.equal(line.includes(EMAIL), false);
   }
+});
+
+test("config is authenticated and reports the relay, version and core ABI", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+
+  const anonymous = await api(server, "/api/config");
+  assert.equal(anonymous.status, 401);
+  assert.equal(anonymous.json.code, "E_AUTH_DENIED");
+
+  const cookie = await login(server);
+  const config = await api(server, "/api/config", { cookie });
+  assert.equal(config.status, 200);
+  assert.equal(config.json.uiUrl, server.uiUrl);
+  assert.equal(config.json.relayUrl, server.relayUrl);
+  assert.equal(config.json.version, "0.3.0");
+  assert.equal(typeof config.json.build, "string");
+  assert.equal(config.json.coreAbi, 1);
+  assert.equal(config.text.includes("token"), false);
+});
+
+test("login reports a missing local admin instead of looking like a bad password", async (t) => {
+  const parts = fixture(t);
+  const auth = await TermAuth.create({ env: {} });
+  const server = await startHostServer({
+    uiDir: parts.uiDir,
+    home: parts.home,
+    store: parts.store,
+    vault: parts.vault,
+    pty: parts.pty,
+    ssh: parts.ssh,
+    auth,
+    port: 0,
+    relayPort: 0,
+    noOpen: true,
+    log: (message) => parts.logs.push(message),
+  });
+  t.after(async () => {
+    await server.close();
+  });
+
+  const response = await api(server, "/api/auth/login", {
+    method: "POST",
+    body: { email: EMAIL, password: PASSWORD },
+  });
+  assert.equal(response.status, 401);
+  assert.equal(response.json.code, "E_AUTH_DENIED");
+  assert.equal(response.json.details.adminConfigured, false);
+  assert.match(response.json.message, /SURE_TERM_ADMIN_EMAIL/);
+  assert.equal(response.text.includes(PASSWORD), false);
+
+  const session = await api(server, "/api/auth/session");
+  assert.equal(session.status, 401);
+  assert.equal(session.json.details.adminConfigured, false);
 });
 
 test("hosts, groups and scriptlets validate input and never interpolate SQL", async (t) => {
@@ -405,7 +463,7 @@ test("hosts, groups and scriptlets validate input and never interpolate SQL", as
   const scriptlet = await api(server, "/api/scriptlets", {
     method: "POST",
     cookie,
-    body: { name: "build", mode: "manual", body: "npm test" },
+    body: { name: "build", mode: "semi-auto", body: "npm test" },
   });
   assert.equal(scriptlet.status, 201);
   const scripts = await api(server, "/api/scriptlets", { cookie });
@@ -555,6 +613,7 @@ test("authenticated writes are fenced, resize/group round-trip and output is bin
   client.ws.send(JSON.stringify({ type: "write", pane: paneId, seq: 1, b64: Buffer.from("dup\n").toString("base64") }));
   const stale = await client.json((message) => message.code === "stale");
   assert.equal(stale.status, 409);
+  assert.equal(stale.pane, paneId);
   assert.equal(stale.expected, 2);
   assert.equal(stale.got, 1);
   assert.equal(handle.writes.length, 1);
@@ -571,10 +630,18 @@ test("authenticated writes are fenced, resize/group round-trip and output is bin
   handle.emitData("hello\r\nworld\r\n");
   const dataFrame = await client.binary((frame) => frame[0] === 0x00 && frame[1] === paneId);
   assert.equal(dataFrame.subarray(2).toString(), "hello\r\nworld\r\n");
+  // Regression: every client message used to add another send closure, so one
+  // PTY chunk was emitted once per message. Exactly one frame is allowed.
+  await assert.rejects(
+    client.binary(() => true, 100),
+    /timed out waiting for a websocket message/,
+  );
 
   const buffer = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
   assert.equal(buffer.status, 200);
   assert.deepEqual(buffer.json.lines, ["hello", "world"]);
+  assert.equal(buffer.json.total, 2);
+  assert.equal(buffer.json.truncated, false);
 
   const cleared = await api(server, "/api/buffer/clear", {
     method: "POST",
@@ -620,8 +687,10 @@ test("buffer stops at 2000 lines, reports 507 and clears", async (t) => {
   const limited = await client.json((message) => message.code === "buffer_limit");
   assert.equal(limited.status, 507);
 
-  const buffer = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
+  const buffer = await api(server, `/api/buffer?pane=${paneId}&limit=2000`, { cookie });
   assert.equal(buffer.json.lines.length, 2000);
+  assert.equal(buffer.json.total, 2000);
+  assert.equal(buffer.json.truncated, false);
   assert.equal(buffer.json.lines[1999], "line 1999");
 
   const cleared = await api(server, "/api/buffer/clear", {
@@ -632,4 +701,323 @@ test("buffer stops at 2000 lines, reports 507 and clears", async (t) => {
   assert.equal(cleared.status, 200);
   const empty = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
   assert.deepEqual(empty.json.lines, []);
+});
+
+test("live-buffer windows are bounded, truncated honestly and export three formats", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const origin = `http://127.0.0.1:${server.uiPort}`;
+  const client = await openClient(server, cookie, origin);
+  t.after(() => client.ws.terminate());
+
+  const created = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  const paneId = created.json.pane.id;
+  const handle = parts.pty.handles[0];
+  client.ws.send(JSON.stringify({ type: "write", pane: paneId, seq: 1, b64: "" }));
+  await client.json((message) => message.type === "status" && typeof message.socket === "string");
+
+  const lines = Array.from({ length: 600 }, (_, index) => `line ${index}`);
+  handle.emitData(`${lines.join("\r\n")}\r\n`);
+
+  const anonymous = await api(server, `/api/buffer?pane=${paneId}`);
+  assert.equal(anonymous.status, 401);
+  assert.equal(anonymous.json.code, "E_AUTH_DENIED");
+  const anonymousExport = await api(server, `/api/buffer/export?pane=${paneId}&format=txt`);
+  assert.equal(anonymousExport.status, 401);
+
+  const missing = await api(server, "/api/buffer?pane=99", { cookie });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json.code, "E_PANE_NOT_FOUND");
+
+  const first = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
+  assert.equal(first.status, 200);
+  assert.equal(first.json.total, 600);
+  assert.equal(first.json.lines.length, 500);
+  assert.equal(first.json.truncated, true);
+  assert.equal(first.json.lines[0], "line 0");
+  assert.equal(first.json.lines[499], "line 499");
+
+  const later = await api(server, `/api/buffer?pane=${paneId}&offset=500&limit=500`, { cookie });
+  assert.equal(later.status, 200);
+  assert.equal(later.json.lines.length, 100);
+  assert.equal(later.json.truncated, true);
+  assert.equal(later.json.lines[0], "line 500");
+  assert.equal(later.json.lines[99], "line 599");
+
+  const end = await api(server, `/api/buffer?pane=${paneId}&offset=600`, { cookie });
+  assert.equal(end.status, 200);
+  assert.deepEqual(end.json.lines, []);
+  assert.equal(end.json.truncated, true);
+
+  const ceiling = await api(server, `/api/buffer?pane=${paneId}&limit=9999`, { cookie });
+  assert.equal(ceiling.status, 200);
+  assert.equal(ceiling.json.lines.length, 600);
+  assert.equal(ceiling.json.truncated, false);
+
+  const past = await api(server, `/api/buffer?pane=${paneId}&offset=601`, { cookie });
+  assert.equal(past.status, 416);
+  assert.equal(past.json.code, "E_BUFFER_RANGE");
+
+  const negative = await api(server, `/api/buffer?pane=${paneId}&offset=-1`, { cookie });
+  assert.equal(negative.status, 400);
+  assert.equal(negative.json.code, "E_HTTP_BODY");
+
+  const zeroLimit = await api(server, `/api/buffer?pane=${paneId}&limit=0`, { cookie });
+  assert.equal(zeroLimit.status, 400);
+  assert.equal(zeroLimit.json.code, "E_HTTP_BODY");
+
+  const txt = await api(server, `/api/buffer/export?pane=${paneId}&format=txt&limit=10`, {
+    cookie,
+  });
+  assert.equal(txt.status, 200);
+  assert.match(txt.headers.get("content-type"), /^text\/plain/);
+  assert.equal(txt.headers.get("x-sure-term-truncated"), "true");
+  assert.equal(txt.headers.get("x-sure-term-total"), "600");
+  assert.match(txt.text, /^line 0\n/);
+  assert.match(txt.text, /@truncated_notice: showing 10 of 600/);
+
+  const json = await api(
+    server,
+    `/api/buffer/export?pane=${paneId}&format=json&offset=595&limit=10`,
+    { cookie },
+  );
+  assert.equal(json.status, 200);
+  assert.match(json.headers.get("content-type"), /^application\/json/);
+  assert.deepEqual(Object.keys(json.json).sort(), ["lines", "pane", "total", "truncated"]);
+  assert.equal(json.json.pane, paneId);
+  assert.equal(json.json.total, 600);
+  assert.equal(json.json.lines.length, 5);
+  assert.equal(json.json.lines[0], "line 595");
+  assert.equal(json.json.truncated, true);
+
+  const html = await api(server, `/api/buffer/export?pane=${paneId}&format=html&limit=5`, {
+    cookie,
+  });
+  assert.equal(html.status, 200);
+  assert.match(html.headers.get("content-type"), /^text\/html/);
+  assert.match(html.text, /@page/);
+  assert.match(html.text, /sure-document__sheet/);
+  assert.match(html.text, /line 0/);
+  assert.match(html.text, /@truncated_notice|showing lines/);
+
+  const badFormat = await api(server, `/api/buffer/export?pane=${paneId}&format=pdf`, {
+    cookie,
+  });
+  assert.equal(badFormat.status, 400);
+  assert.equal(badFormat.json.code, "E_HTTP_BODY");
+
+  const clearedMissing = await api(server, "/api/buffer/clear", {
+    method: "POST",
+    cookie,
+    body: { pane: 99 },
+  });
+  assert.equal(clearedMissing.status, 404);
+  assert.equal(clearedMissing.json.code, "E_PANE_NOT_FOUND");
+
+  const cleared = await api(server, "/api/buffer/clear", {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.json.cleared, 1);
+  const empty = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
+  assert.deepEqual(empty.json.lines, []);
+  assert.equal(empty.json.total, 0);
+  assert.equal(empty.json.truncated, false);
+});
+
+test("auto scriptlets write once; semi-auto waits for an explicit approval", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const semiBody = ["echo", "semi-body"].join(" ");
+  const autoBody = ["echo", "auto-body"].join(" ");
+
+  const paneResponse = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  assert.equal(paneResponse.status, 201);
+  const paneId = paneResponse.json.pane.id;
+  const handle = parts.pty.handles[0];
+
+  const semi = await api(server, "/api/scriptlets", {
+    method: "POST",
+    cookie,
+    body: { name: "Deploy check", mode: "semi-auto", body: semiBody },
+  });
+  assert.equal(semi.status, 201);
+  const semiId = semi.json.scriptlet.id;
+
+  const auto = await api(server, "/api/scriptlets", {
+    method: "POST",
+    cookie,
+    body: { name: "Build status", mode: "auto", body: autoBody },
+  });
+  assert.equal(auto.status, 201);
+  const autoId = auto.json.scriptlet.id;
+
+  const invalidMode = await api(server, "/api/scriptlets", {
+    method: "POST",
+    cookie,
+    body: { name: "Manual", mode: "manual", body: "true" },
+  });
+  assert.equal(invalidMode.status, 400);
+  assert.equal(invalidMode.json.code, "E_SCRIPTLET_MODE");
+
+  const anonymousRun = await api(server, `/api/scriptlets/${semiId}/run`, {
+    method: "POST",
+    body: { pane: paneId },
+  });
+  assert.equal(anonymousRun.status, 401);
+  assert.equal(anonymousRun.json.code, "E_AUTH_DENIED");
+  assert.equal((await api(server, "/api/approvals")).status, 401);
+
+  const pending = await api(server, `/api/scriptlets/${semiId}/run`, {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(pending.status, 202);
+  assert.equal(pending.json.pending, true);
+  assert.equal(pending.json.code, "E_CONFIRM");
+  assert.match(pending.json.approvalId, /^apr_/);
+  assert.equal(pending.text.includes(semiBody), false);
+  assert.equal(handle.writes.length, 0, "semi-auto must not write before approval");
+
+  const list = await api(server, "/api/approvals", { cookie });
+  assert.equal(list.status, 200);
+  assert.equal(list.json.approvals.length, 1);
+  assert.deepEqual(Object.keys(list.json.approvals[0]).sort(), [
+    "createdAt",
+    "id",
+    "name",
+    "pane",
+    "scriptletId",
+  ]);
+  assert.equal(list.json.approvals[0].name, "Deploy check");
+  assert.equal(list.json.approvals[0].pane, paneId);
+  assert.equal(list.text.includes(semiBody), false);
+
+  const approved = await api(server, `/api/approvals/${pending.json.approvalId}/approve`, {
+    method: "POST",
+    cookie,
+  });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.json.ran, true);
+  assert.equal(handle.writes.length, 1);
+  assert.equal(handle.writes[0].toString("utf8"), semiBody);
+  assert.equal(approved.text.includes(semiBody), false);
+
+  const again = await api(server, `/api/approvals/${pending.json.approvalId}/approve`, {
+    method: "POST",
+    cookie,
+  });
+  assert.equal(again.status, 409);
+  assert.equal(again.json.code, "E_APPROVAL_NOT_FOUND");
+  assert.equal(handle.writes.length, 1, "an approval is executed exactly once");
+
+  const deniedRun = await api(server, `/api/scriptlets/${semiId}/run`, {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(deniedRun.status, 202);
+  const denied = await api(server, `/api/approvals/${deniedRun.json.approvalId}/deny`, {
+    method: "POST",
+    cookie,
+  });
+  assert.equal(denied.status, 200);
+  assert.equal(denied.json.denied, true);
+  assert.equal(handle.writes.length, 1, "deny writes nothing");
+  assert.equal((await api(server, "/api/approvals", { cookie })).json.approvals.length, 0);
+
+  const autoRun = await api(server, `/api/scriptlets/${autoId}/run`, {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(autoRun.status, 200);
+  assert.equal(autoRun.json.ran, true);
+  assert.equal(autoRun.text.includes(autoBody), false);
+  assert.equal(handle.writes.length, 2);
+  assert.equal(handle.writes[1].toString("utf8"), autoBody);
+
+  const unknownScriptlet = await api(server, "/api/scriptlets/999/run", {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(unknownScriptlet.status, 404);
+  assert.equal(unknownScriptlet.json.code, "E_SCRIPTLET_NOT_FOUND");
+
+  const unknownPane = await api(server, `/api/scriptlets/${autoId}/run`, {
+    method: "POST",
+    cookie,
+    body: { pane: 99 },
+  });
+  assert.equal(unknownPane.status, 404);
+  assert.equal(unknownPane.json.code, "E_PANE_NOT_FOUND");
+
+  const unknownApproval = await api(server, "/api/approvals/apr_missing/approve", {
+    method: "POST",
+    cookie,
+  });
+  assert.equal(unknownApproval.status, 409);
+  assert.equal(unknownApproval.json.code, "E_APPROVAL_NOT_FOUND");
+
+  const deleteMissing = await api(server, "/api/scriptlets/999", { method: "DELETE", cookie });
+  assert.equal(deleteMissing.status, 404);
+  assert.equal(deleteMissing.json.code, "E_SCRIPTLET_NOT_FOUND");
+
+  for (const line of parts.logs) {
+    assert.equal(line.includes(semiBody), false);
+    assert.equal(line.includes(autoBody), false);
+  }
+});
+
+test("expired approvals are rejected with E_APPROVAL_NOT_FOUND", async (t) => {
+  const parts = fixture(t);
+  const clock = { value: 10_000 };
+  parts.approvals = new ApprovalStore({ ttlMs: 1000, now: () => clock.value });
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const body = ["echo", "expiring"].join(" ");
+
+  const paneResponse = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  const paneId = paneResponse.json.pane.id;
+  const scriptlet = await api(server, "/api/scriptlets", {
+    method: "POST",
+    cookie,
+    body: { name: "Expires", mode: "semi-auto", body },
+  });
+  const id = scriptlet.json.scriptlet.id;
+
+  const pending = await api(server, `/api/scriptlets/${id}/run`, {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(pending.status, 202);
+  clock.value += 1000;
+  assert.deepEqual((await api(server, "/api/approvals", { cookie })).json.approvals, []);
+
+  const expired = await api(server, `/api/approvals/${pending.json.approvalId}/approve`, {
+    method: "POST",
+    cookie,
+  });
+  assert.equal(expired.status, 409);
+  assert.equal(expired.json.code, "E_APPROVAL_NOT_FOUND");
+  assert.equal(parts.pty.handles[0].writes.length, 0);
 });

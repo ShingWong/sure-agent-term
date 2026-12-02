@@ -1,9 +1,13 @@
 # Plan: M0–M4
 
-**Delivery status (0.2.0):** M0, M1 and M2 are implemented and green. M2 is
-complete: security/port foundation, loopback server and relay, the CLI, the
-update boundary and the SEA package all ship in v0.2.0. M3 is v0.3.0 and M4 is
-v0.4.0; nothing in those sections is implemented in this tree.
+**Delivery status (v0.3.0).** M0, M1, M2 and the committed M3 scope are
+implemented and green. M2 is complete: security/port foundation, loopback
+server and relay, the CLI, the update boundary and the SEA package all ship in
+v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
+print/export; M3b-2 adds the settings/CRUD drawer, the scriptlet approval
+API/UI and the updater UI; M3c adds the committed browser matrix in `e2e/` and
+the v0.3.0 release candidate. M4 (v0.4.0) is next; nothing in the M4 section is
+implemented in this tree.
 
 The original work order described a terminal with a full host, CRT UI and brain
 federation. This delivery is deliberately re-scoped: the zero-I/O core and its
@@ -94,8 +98,8 @@ Delivered in v0.2.0:
 - `GET /__update`, `POST /__update/download` and `POST /__update/apply` behind
   the session cookie plus the `x-sure-term: 1`/Origin rule. Only the packaged
   build returns `restarting` and exits after the response flushes.
-- `ui/index.html`: the M2 status page (over 1 KiB) used by the cold gate. It
-  explains the host and carries the CRT class names; it is not a terminal.
+- `ui/index.html`: the M2 status page (over 1 KiB) used by the cold gate. M3a
+  replaced it with the console source template; the packaged UI is `ui/dist`.
 - `sure-pack.json`, `scripts/package.mjs`, `npm run package` and the real
   `scripts/bench-cold.mjs` (5 runs, 350 ms median, body > 1 KiB).
 - Standalone smoke from a copied binary with no checkout/node_modules:
@@ -111,18 +115,122 @@ the CLI and packaging half.
 
 ## M3 — CRT console UI (v0.3.0)
 
-Planned:
+### M3a — browser shell (done at 0.2.0)
 
-- xterm + fit addon per pane, `SureAgentAddon` in this repository.
-- Console layer, pane tree, focus and resize driven by
-  [keybindings.md](keybindings.md).
-- CRT theme over the shared Sure UI primitives; no forked generic components.
-- OSC 52 clipboard mirroring only after a user gesture.
-- Accessibility: command palette action for every binding.
+Delivered:
 
-Exit criteria: keyboard-only pane management, copy/paste, scrollback search,
-live resize and a visible agent console; no product logic added to generic
-packages.
+- `ui/src/main.ts` + `ui/src/protocol.ts` + `ui/src/sure-agent-addon.ts`;
+  `ui/index.html` is the source template.
+- `scripts/build-ui.mjs` (esbuild) emits `ui/dist/index.html`, `app.js`,
+  `app.css` and seven theme CSS files generated with
+  `compose({ theme, console: true })`; `positronic` is the default.
+- Local-admin login with the `details.adminConfigured` hint, authenticated
+  `GET /api/config`, one relay WebSocket and the `hello` status handshake.
+- 1/2/4 local xterm panes with FIT resize, `.sure-pane-grid` layouts, focus,
+  per-pane input sequences with stale resync/retry, binary frame decoding,
+  `.sure-console*` markup, bounded reconnect, and toolbar
+  Clear/theme/layout/logout.
+- `SureAgentAddon` implements `ITerminalAddon` and forwards OSC 133/52 without
+  forking xterm.
+- `GET /api/config` host test, UI pure-helper tests and a build-output test.
+- M3a left Copy/Export/Print as labelled placeholders; M3b-1 replaced them
+  with real handlers (see below). No clipboard or print work was claimed in
+  the M3a commit itself.
+
+### M3b — clipboard, print and management UI
+
+#### M3b-1 — live buffer, clipboard and print (done at 0.2.0)
+
+Delivered:
+
+- Live-pane buffer endpoints: `GET /api/buffer?pane=&offset=&limit=`
+  (`{pane,lines,total,truncated}`, default 500, ceiling 2000,
+  `E_BUFFER_RANGE` 416 for an offset past the end), `POST /api/buffer/clear`
+  and `GET /api/buffer/export?pane=&format=txt|json|html` with bounded
+  `@truncated_notice` output and sure-document HTML.
+- `ClipboardState` keeps PRIMARY and CLIPBOARD independent: selection/OSC 52
+  `p` to PRIMARY; smart Ctrl+C, Ctrl+Shift+C and OSC 52 `c` to CLIPBOARD;
+  middle-click pastes PRIMARY; Ctrl+Shift+V/Shift+Insert paste CLIPBOARD;
+  standard/PuTTY mode (`syncPrimaryToClipboard`) toggle.
+- Multi-line paste confirmation (`E_PASTE_MULTILINE`), a `<textarea>` fallback
+  for LAN HTTP/navigator.clipboard denial, no `alert()` and no HTML sinks.
+- Toolbar Copy Whole/Clear/Export (.txt/.json/.html)/Print Screen/Print
+  Buffer with real handlers and exact `"<Description> (<Shortcut>)"` labels.
+- `renderDocument` printable HTML in a print iframe (`srcdoc`, `print()`),
+  Blob/object-URL exports with revocation, visible-viewport Print Screen and
+  host live-buffer Print Buffer (default 500, ceiling 2000).
+- WS link states to `.sure-console__status` plus sure-ui `statusBar`; OSC 133
+  `D;0` success toast; `D;1+` sticky sidePanel error with a brain-recall
+  placeholder; `E_BUFFER_LIMIT`/507, stale and malformed OSC 52 feedback.
+
+#### M3b-2 — management UI, approvals and updater (done at 0.2.0)
+
+Delivered:
+
+- Host scriptlet run/approval API: exact `semi-auto`/`auto` modes,
+  `POST /api/scriptlets/:id/run {pane}`, authenticated `GET /api/approvals`,
+  approve/deny with a five-minute TTL and a 128-pending cap, body snapshots
+  held only in memory, and exactly-once writes through the pane PTY/SSH.
+  `E_CONFIRM` is a 202 pending state; unknown/used/expired approvals are 409
+  `E_APPROVAL_NOT_FOUND`. Host writes consume the per-pane `WriteFence`
+  sequence and broadcast the next expected number.
+- `ApprovalStore` plus host tests for auto writes, semi-auto pending, approve
+  exactly once, deny writing nothing, expiry, auth, unknown ids/modes and no
+  body in responses or logs.
+- Settings drawer with Theme, Clipboard, Scriptlets/approvals, Hosts/Groups,
+  Keys/Vault and Updates sections. Hosts add/list/remove; groups
+  add/list/add-host/remove-host; keys list masked names, set behind a
+  passphrase-unlock prompt and remove; scriptlets add/list/remove and Run.
+- sure-factor 0.6.3 `generateClientComponent` emits the `form` and `data-table`
+  modules at build time from a small synthetic schema; the generated
+  `sure-form__*`/`sure-table__*` contract supplies accessible labels and inline
+  field errors. Pure state lives in `ui/src/forms.ts` and `ui/src/settings.ts`
+  for `node --test`.
+- Approval badge in the toolbar (`sure-menu__badge`, label
+  `"<Description> (<Shortcut>)"` plus the live count), a name/pane-only
+  approve/deny modal, an auto-run toast, and no command body in state, logs or
+  toasts.
+- Settings → Updates calls authenticated `GET /__update`, shows
+  current/latest/available and configured/unconfigured state, sends
+  `x-sure-term: 1` on download/apply, requires an explicit confirmation before
+  apply, and renders a source-checkout refusal as an explanatory message. No
+  update URL is hardcoded or stored in UI state.
+- The M3b-1 dialog-visibility and duplicate-relay-output fix is merged into
+  this branch, including its regression test and the closed-dialog CSS rule.
+
+### M3c — Playwright matrix and v0.3.0 release (done)
+
+Delivered:
+
+- `e2e/run_tests.py` starts the real CLI host in a temporary `SURE_TERM_HOME`
+  and `HOME`, parses the printed UI/relay URLs, waits on `/api/health`, serves
+  a loopback mock release manifest, and always stops the browser, host process
+  group and manifest server on success or failure.
+- `e2e/test_agent_term.py` uses `sure-web-testing`'s `BrowserManager` and sets
+  `ALLOW_EVALUATE=true` for three local-only seams: a clipboard recorder, a
+  captured relay socket and DOM/storage reads. It covers login; 1/2/4 panes,
+  focus, `data-layout` and FIT resize; mouse selection copy, Copy Whole,
+  single-line paste, multi-line confirmation and the textarea fallback; exact
+  toolbar `title`/`aria-label`; relay disconnect/reconnect, OSC 133 `D;1`
+  sticky sidePanel, `buffer_limit` and stale toasts; txt/json/html export;
+  Print Screen and truncated Print Buffer; semi-auto scriptlet add/run/approve
+  once/deny and the badge; mock update check/download, source-run apply refusal
+  and a no-secret UI-state scan; logout.
+- Print Screen now passes `Terminal.rows` explicitly because xterm 6's
+  `IBuffer` has no `rows` member. The browser matrix caught the empty-document
+  defect; the pure test now matches the real xterm shape.
+- `.github/workflows/ci.yml` keeps the Node verify/bench job and adds an `e2e`
+  job with Node 22, Python 3.12, `playwright==1.58.0`, Chromium and
+  `ShingWong/sure-web-testing` pinned at
+  `d18a3de18528f43271096125b33d0108c0d5008a`.
+- Version 0.3.0 in the root, core, host-node and CLI manifests, the lockfile
+  and `TERM_VERSION`.
+
+Exit criteria for the committed M3 scope: login, 1/2/4 panes, live resize,
+copy/paste, print/export, scriptlet approval, updater refusal, reconnect,
+logout and no product logic added to generic packages all pass in the real
+browser matrix. Scrollback search and a fully keyboard-only management flow
+are explicit post-M3 follow-ups; they are not claimed by v0.3.0.
 
 ## M4 — Federation, SSH and end-to-end proof (v0.4.0)
 
@@ -130,8 +238,7 @@ Planned:
 
 - Brain federation through `BrainPort`, sibling queries, session summaries.
 - SSH panes and host-key trust UX.
-- Playwright E2E for launch, split, type, resize, copy/paste, approve/deny,
-  reconnect and shutdown.
+- Extend the M3c matrix only where federation and SSH UX add real surfaces.
 - Packaging: the M2 SEA binary already embeds the core and UI; M4 extends it
   only if federation adds assets. Update/rollback follows the Sure helper
   pattern (M2).
@@ -146,3 +253,11 @@ history scan passes, and the cold-start median is still at or below 350 ms.
   header or return-code meaning requires ABI v2 and a migration note.
 - Skeletons may grow into implementations, but an interface is not a claim:
   README and session state must say which milestone is real.
+
+### Bugfix 2026-12-01
+
+The M3b-1 browser smoke exposed two defects: closed paste dialogs were visible
+in flow because sure-ui's `.sure-dialog` overrides native `dialog` display, and
+the relay accumulated a `send` closure per client message, duplicating PTY
+output. Both were fixed in `fix/m3b1-dialog-input` and are merged into the
+M3b-2 branch, with the regression test and the closed-dialog CSS rule intact.

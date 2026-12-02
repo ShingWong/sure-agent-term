@@ -1,8 +1,17 @@
 # Session state
 
-Phase: M2 complete — v0.2.0 merged. `main` at `427b35f` (PR #1), based on the
-M2a/M2b stack. All M2 deliverables are implemented and green; nothing is
-published. M3 (CRT UI) and M4 (federation/E2E) are next and remain plans.
+Phase: M3c committed browser matrix and v0.3.0 release candidate on
+`feat/m3c-playwright`, branched from `feat/m3b-forms-approval` at `5c09c19`
+(152 tests green, including the M3b-1 dialog/duplicate fix). The version is
+0.3.0 in the root, core, host-node and CLI manifests, the lockfile and
+`TERM_VERSION`. M3 is complete for the committed scope; M4 (real Positronic
+adapter, SSH UX and federation) is next. Nothing is merged or published.
+
+M3c is **browser proof and release only**: `e2e/run_tests.py` starts the real
+CLI host with a temporary home and a loopback mock release manifest, drives
+Chromium through `sure-web-testing`'s `BrowserManager`, and always stops the
+browser, host process group and manifest server. It adds no M4 brain or SSH
+federation work.
 
 ## Milestones
 
@@ -18,11 +27,184 @@ published. M3 (CRT UI) and M4 (federation/E2E) are next and remain plans.
 - [x] M2b-1 server and relay: core bridge, loopback HTTP API, cookie/Origin
       auth, WebSocket write/resize/group/close protocol, 409 fence and pane
       cleanup.
-- [x] M2b-2 CLI, `/__update`, SEA packaging and the real cold gate (v0.2.0):
-      the full CLI surface, the update boundary, the M2 status page, the
-      single-file SEA and the standalone smoke.
-- [ ] M3 CRT console UI (plan only).
-- [ ] M4 federation, real brain adapter and Playwright E2E (plan only).
+- [x] M2b-2 CLI, `/__update`, SEA packaging and the real cold gate (v0.2.0).
+- [x] M3a browser shell: UI build, themes, login/config, relay client, 1/2/4
+      xterm panes, FIT resize, addon, stale resync, reconnect and tests.
+- [x] M3b-1 live buffer, dual clipboard and print: host buffer windows/exports,
+      `ClipboardState`, smart Ctrl+C, multi-line confirmation, LAN-HTTP
+      fallback, toolbar actions, the print iframe and status routing.
+- [x] M3b-2 settings/CRUD drawer, generated forms/tables, scriptlet approval
+      API/UI and updater UI at 0.2.0.
+- [x] M3c committed real-host browser matrix, Print Screen viewport fix and
+      v0.3.0 release candidate.
+- [ ] M4 federation, real brain adapter, SSH UX and post-M3 follow-ups
+      (scrollback search, fully keyboard-only management). Plan only.
+
+## M3b-1 deliverables
+
+- `packages/host-node/src/buffer-export.ts` — pure bounded slice (default 500,
+  ceiling 2000, `E_BUFFER_RANGE` 416), `@truncated_notice` text, and a
+  sure-document layout rendered to printable HTML. Exported from the host index.
+- `packages/host-node/src/server.ts` — `GET /api/buffer?pane=&offset=&limit=`
+  (`{pane,lines,total,truncated}`), `POST /api/buffer/clear {pane}`,
+  `GET /api/buffer/export?pane=&format=txt|json|html` with
+  `x-sure-term-*` metadata; unknown panes are 404 and anonymous requests 401.
+- `ui/src/clipboard.ts` — PRIMARY/CLIPBOARD state, OSC 52 base64 decode,
+  standard/PuTTY mode, multi-line/sanitise helpers, the key contract and pure
+  Clipboard API/textarea strategy decisions.
+- `ui/src/print.ts` — pure sure-document layout (Letter, 50 rows per sheet,
+  header/footer/page number, `@truncated_notice`), `renderDocument` HTML,
+  visible-viewport extraction and the 500/2000 print limits.
+- `ui/src/actions.ts` — the exact `"<Description> (<Shortcut>)"` toolbar labels
+  and export MIME/filename helpers.
+- `ui/src/main.ts` + `ui/index.html` + `ui/src/app.css` — smart Ctrl+C,
+  Ctrl+Shift+C/V/A/L/E/P, Ctrl+Alt+P, Shift+Insert, middle-click PRIMARY,
+  selection/PuTTY mirroring, paste confirmation and fallback dialogs, export
+  menu, Blob downloads, print iframe (`srcdoc`/`print()`), and WS/OSC status
+  routing.
+- Tests: `packages/host-node/test/buffer-export.test.mjs`,
+  `packages/host-node/test/server.test.mjs` (bounds, truncation, clear, unknown
+  pane, auth, three export formats) and `ui/test/clipboard.test.mjs`,
+  `ui/test/print.test.mjs`, `ui/test/actions.test.mjs`.
+- Docs: ADR-027, `E_BUFFER_RANGE`/`E_PASTE_MULTILINE`, README/plan/errors/
+  index/keybindings/UI README, this file.
+
+## M3b-2 deliverables
+
+- `packages/host-node/src/approvals.ts` — in-memory `ApprovalStore` with a
+  five-minute TTL, 128-pending cap, snapshots of the scriptlet body, summary
+  objects without the body, `take`/`deny`/lazy sweep and an injectable clock.
+- `packages/host-node/src/server.ts` — exact `semi-auto`/`auto` mode check,
+  `POST /api/scriptlets/:id/run {pane}`, `GET /api/approvals`,
+  `POST /api/approvals/:id/approve|deny`, pane/scriptlet validation, 202
+  `E_CONFIRM`, 409 `E_APPROVAL_NOT_FOUND`, 429 `E_APPROVAL_LIMIT`, 404
+  `E_SCRIPTLET_NOT_FOUND` and 400 `E_SCRIPTLET_MODE`.
+- `packages/host-node/src/fencing.ts` — `WriteFence.hostWrite` for an
+  approved/auto body; the server broadcasts the next client sequence so the
+  UI resynchronises.
+- `packages/host-node/src/store.ts` — `scriptlets.get(id)` for the run route.
+- `scripts/generate-client-components.mjs` — synthetic host/group/key/scriptlet
+  schema plus sure-factor 0.6.3 `generateClientComponent` for `form` and
+  `data-table`; `scripts/build-ui.mjs` runs it before esbuild and writes
+  gitignored `ui/src/generated/`.
+- `ui/src/forms.ts` — pure values, inline validation, payload shaping and
+  server-error mapping for the generated renderer.
+- `ui/src/settings.ts` — settings sections, safe approval/scriptlet/host/group/
+  key parsers, the approval badge, `E_CONFIRM` run state and the updater/
+  refusal/actions state machine; no body, key value or passphrase is retained.
+- `ui/src/main.ts` + `ui/index.html` + `ui/src/app.css` — six-section settings
+  drawer, generated forms/tables, host/group/key/scriptlet actions,
+  vault-unlock prompt (cleared, locked on logout), approval badge/modal, auto
+  toast, explicit update confirmation and source-refusal message.
+- Tests: `packages/host-node/test/approvals.test.mjs`, the
+  run/approve/deny/expiry/auth server tests in `server.test.mjs`, the
+  `hostWrite` fence test, and `ui/test/settings.test.mjs` +
+  `ui/test/forms.test.mjs`; `ui/test/build.test.mjs` checks the generated
+  sure-form/sure-table/settings markup.
+- Docs: ADR-028…ADR-030, the four new error codes, README/plan/errors/index,
+  this file.
+
+## M3a deliverables
+
+- `ui/src/main.ts` — login view, session/config boot, one WebSocket, hello
+  handshake, pane allocation, binary frame routing, input sequencer with stale
+  resync/retry, FIT resize, theme switching, bounded reconnect, logout.
+- `ui/src/protocol.ts` — pure frame decode, base64, write/resize envelopes,
+  `WriteSequencer`, pane layout plan, menu-label contract and relay-URL
+  hostname mapping.
+- `ui/src/sure-agent-addon.ts` — dependency-free `ITerminalAddon` with OSC
+  133/52 handlers forwarding typed events.
+- `ui/src/app.css` + `ui/index.html` — `.sure-console`,
+  `.sure-console__toolbar/status/actions/viewport/transcript`, `.sure-pane-grid`
+  with `data-layout`, `.sure-pane`, login and boot views.
+- `scripts/build-ui.mjs` — esbuild bundle, HTML copy, seven
+  `compose({theme, console:true})` theme files; `npm run build:ui` is part of
+  `npm run build`.
+- Host: authenticated `GET /api/config`, login failure
+  `details.adminConfigured`, `hello` greeting, `pane` on `stale` and
+  `buffer_limit` errors.
+- `sure-pack.json` `uiDir: ui/dist`; CLI default `ui/dist`; `--ui-dir` and
+  `SURE_TERM_UI_DIR` still override; package/bench fail clearly without the
+  built UI.
+- Docs: ADR-025 (UI build/themes/dist) and ADR-026 (shell and WebSocket
+  protocol), plus README/plan/errors/index/UI README updates.
+
+## Commands and results (M3a tree)
+
+```text
+npm ci                 exit 0 — 49 packages, 0 vulnerabilities
+npm run build          exit 0 — core 8958-byte wasm, host-node, cli + shebang,
+                       build:ui (7 themes, app.js 367,875 B, app.css 9,371 B)
+npm test               exit 0 — 110 tests, 110 pass, 0 fail, 0 skipped
+  core suite            9
+  host-node suite      73  (M2a/M2b + config and adminConfigured tests)
+  cli suite            15  (CLI surface + package/standalone/cold)
+  ui suite             13  (protocol/base64/sequences/layout/menu/URL/addon/build)
+npm run verify:docs    exit 0 — no orphan docs
+npm run verify:docs -- --base main
+                       exit 0 — currency mapping clean
+npm run package        exit 0 — 120.1 MB, 10 UI files, ui-86f5510f6028d772
+npm run bench:cold     exit 0 — 5 runs · median 169.6 ms · budget 350 ms · PASS
+```
+
+The first cold run was 11,839.5 ms while the page cache was cold; runs 2–5
+were 180.8, 168.5, 157.1 and 169.6 ms, so the median is 169.6 ms. The budget is
+unchanged.
+
+UI build artifacts (`ui/dist`, gitignored):
+
+```text
+index.html            3,673 B
+app.js              367,875 B
+app.css               9,371 B
+themes/positronic.css  42,883 B
+themes/nord.css        41,578 B
+themes/forest.css      41,741 B
+themes/dracula.css     42,049 B
+themes/dark.css        41,674 B
+themes/vision-system.css 41,378 B
+themes/vision-atkinson.css 41,750 B
+```
+
+## Browser smoke (temporary, not committed)
+
+A Playwright run against `google-chrome` exercised: login, one local pane
+running, a viewport change reaching the host as a resize (155 → 106 columns),
+typed `printf` reaching the PTY buffer, 1→2→4→1 layouts, theme link switch to
+`nord`, Clear, forced socket close → reconnect → pane reallocation, and logout.
+It passed; the full matrix remains M3c.
+
+
+## Commands and results (M3b-1 tree)
+
+```text
+npm run verify          exit 0 — build + 129 tests + docs
+  core suite              9
+  host-node suite        78  (+5 buffer/export and live-window tests)
+  cli suite              15
+  ui suite               27  (+14 clipboard/print/action tests)
+npm run verify:docs     exit 0 — no orphan docs
+npm run verify:docs -- --base origin/feat/m3a-ui-shell
+                        exit 0 — currency mapping clean
+npm run package         exit 0 — 120.2 MB · 10 UI files · ui-876641753390c096
+npm run bench:cold      exit 0 — 5 runs · median 187.2 ms · budget 350 ms · PASS
+  runs                  5704.4, 188.2, 183.8, 187.2, 181.0 ms
+```
+
+`npm run build:ui` reports app.js 414,460 B and app.css 11,853 B; the
+M3b-1 bundle grows by the pure modules and `@shing.wong/sure-document`.
+
+Browser smoke (temporary, not a committed E2E gate): a Playwright session
+against `serve --ui` logged in, reached "Relay connected" with one running
+pane, opened the `.txt/.json/.html` export menu, exported `.txt` through
+`GET /api/buffer/export?pane=1&format=txt&limit=2000` (200), opened Print
+Screen and Print Buffer (the latter fetched
+`/api/buffer/export?pane=1&format=html&limit=500`, 200) and created the print
+iframe. Chrome headless `--print-to-pdf` on the generated buffer document wrote
+a 59,665-byte PDF, so the sure-document output is a real printable path. The
+Clipboard API permission path itself is exercised by the pure strategy tests;
+the browser smoke did not grant clipboard permissions.
+
 
 ## M2b-2 deliverables
 
@@ -45,7 +227,8 @@ published. M3 (CRT UI) and M4 (federation/E2E) are next and remain plans.
   POSTs also require `x-sure-term: 1`, and a supplied Origin must be a
   loopback UI origin. `apply` returns `restarting` only in a packaged build and
   exits after the response flushes.
-- `ui/index.html` — 3.4 KiB M2 status page with SPDX, `/api/health`,
+- `ui/index.html` — the M2b-2 3.4 KiB M2 status page (historical; M3a replaced
+  it with the console source template), with SPDX, `/api/health`,
   `/__update` link and `.crt-console`/`.crt-pane`/`.crt-status`/`.crt-meta`
   placeholders. Explicitly not a terminal.
 - `sure-pack.json` — app `sure-agent-term`, entry `packages/cli/src/index.ts`,
@@ -125,21 +308,50 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 
 ## Security scan
 
-- Structural scan with the private denylist (`/usr/local/devel/sure-master/
-  security/denylist.txt`, 7 active terms) over every tracked and untracked
-  non-ignored file: no hits.
-- Full-history scan (`git grep` over every commit) for the same terms: no hits.
-- No `/srv`, `/opt`, `/home/<user>`, Windows user-profile paths, internal hosts, real
-  email addresses or named password/secret literals added. Tests use computed
-  values and `example.com`; the pre-existing M2a vault passphrase fixtures are
-  unchanged.
-- The authoritative private scanner is the pinned external CI gate and was not
-  checked out here; it must run before merge.
+- M3b-1 structural scan with the private denylist (`/usr/local/devel/sure-master/
+  security/denylist.txt`, 7 active terms), using the external
+  `/tmp/opencode/sure-ci-gate/scripts/security-check.mjs` over the staged tree:
+  `Security check passed — no keys, credentials, PII, IPs, host paths or card
+  numbers found.`
+- M3b-1 full-history scan with the same denylist and
+  `/tmp/opencode/sure-ci-gate/scripts/history-check.mjs`: 172 blob/path pairs,
+  0 skipped, `History check passed — no reachable blob or identity matches the
+  gate.` The distinct identities were printed for review. The M3a tree had 145
+  pairs; M3b-1 adds the new modules, tests and docs.
+- No `/srv`, `/opt`, `/home/<user>`, Windows user-profile paths, internal hosts,
+  real email addresses or named password/secret literals added. Tests use
+  computed values and `example.com`; the pre-existing M2a vault passphrase
+  fixtures are unchanged.
+- The authoritative private scanner remains the pinned external CI gate; the
+  local run above is the same public scanner plus the private denylist.
 - `.positronic/` is gitignored local brain state (it contains a loopback port
   from the denylist); it is not part of the tree and is not committed.
 
 ## Decisions
 
+- ADR-030: updater UI calls authenticated `GET /__update` only from the
+  Updates section, shows current/latest/available and configured/unconfigured,
+  sends `x-sure-term: 1` on download/apply, requires an explicit confirmation
+  before apply, and renders `E_UPDATE_SOURCE_CHECKOUT` as an explanation.
+- ADR-029: one settings drawer with the catalog `settings`/dialog/menu classes;
+  build-time `generateClientComponent` forms/tables from a synthetic schema;
+  pure `forms.ts`/`settings.ts`; `sure-form__*` labels/errors; masked keys;
+  scriptlet bodies and passphrases never retained.
+- ADR-028: exact semi-auto/auto scriptlet modes; in-memory approval snapshots
+  (five-minute TTL, 128 cap, exactly-once approve, deny removes); host writes
+  consume the per-pane fence sequence and send a resync status; `E_CONFIRM` is
+  a 202 pending state.
+- ADR-027: live-pane buffer windows (default 500, ceiling 2000, 416 past the
+  end), independent PRIMARY/CLIPBOARD with OSC 52 routing, PuTTY mode,
+  multi-line paste confirmation (`E_PASTE_MULTILINE`) and the LAN-HTTP textarea
+  fallback, toolbar Copy/Clear/Export/Print, sure-document HTML in an iframe
+  `srcdoc` with `contentWindow.print()`, Blob/object-URL downloads and
+  sure-ui status/toast/sidePanel routing.
+- ADR-025: esbuild UI build into gitignored `ui/dist`, seven Sure UI theme CSS
+  files from the static `compose` subpath, `sure-pack` embeds `ui/dist`.
+- ADR-026: one relay socket per shell, `hello` greeting, binary frame routing,
+  per-pane sequence with stale resync/retry, 1/2/4 pane layouts, bounded
+  reconnect and the sure-factor menu contract.
 - ADR-021: CLI verbs, the one-shot `--agent` envelope, stdin/env secrets and
   the core-backed bounded buffer.
 - ADR-022: SEA packaging with `sure-pack.json`; `node-pty` external, `script`
@@ -151,19 +363,156 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 
 ## Open gaps and risks
 
-- The CRT console, xterm panes and the pane tree are M3; the current UI is an
-  honest static status page.
+- M3b-2 CRUD/forms/settings, scriptlet approvals and the updater UI are
+  implemented and tested. M3c is next: the full Playwright matrix is not a
+  committed E2E gate.
+- Browser clipboard permissions are a real limit: a LAN HTTP origin is not a
+  secure context, so the shell falls back to the textarea paste dialog and a
+  legacy copy; the browser may still refuse both. PRIMARY is shell state, not
+  the OS X11 selection.
+- The print iframe relies on `contentWindow.print()` being available; headless
+  or locked-down browsers may suppress the dialog. The shell reports a missing
+  frame/print API instead of pretending a print happened.
+- M3c is not started: the full Playwright matrix is planned. A temporary
+  browser smoke covered login, input, 1/2/4 panes, theme, clear, reconnect and
+  logout, but it is not a committed E2E gate.
 - A truly bundled native `node-pty` inside the SEA is a follow-up. The package
   relies on the `script` fallback (Linux/macOS) and reports
   `E_PTY_UNAVAILABLE` on Windows without `node-pty`.
-- Sessions, SSH host keys and pane ownership are in memory. A restart signs
-  clients out and forgets host keys; persistence is a later change.
-- `buffer` operates on a captured stream file in M2; live pane capture is M3.
+- Sessions, SSH host keys, pane ownership and pending scriptlet approvals are
+  in memory. A restart signs clients out, forgets host keys and discards
+  approvals; the scriptlet definitions remain in SQLite.
 - `script` cannot resize the child terminal; resize is best effort there.
 - Scrypt is synchronous on the host thread (one call per unlock).
 - No ProxyJump, agent forwarding or known_hosts parsing.
 - `node:sqlite` is experimental in Node 22 and prints a warning in source
   runs; the packaged SEA suppresses Node-internal warnings.
-- The cold median is 180.2 ms on this machine; CI hardware may differ, but the
-  350 ms budget is not adjustable.
+- The cold median is recorded in the final gate section; CI hardware may
+  differ, but the 350 ms budget is not adjustable.
 - Nothing is merged or published; the master session owns release.
+
+## Bugfix — M3b-1 dialogs and duplicate output (2026-12-01)
+
+User-reported defects:
+
+1. The cut/paste dialog appeared on the login page and stayed there; the
+   terminal could not grow past it. Root cause: sure-ui `.sure-dialog` sets
+   `display:flex`, overriding native `dialog:not([open])`; the closed dialogs
+   rendered in flow. Fixed with a scoped `dialog.sure-dialog:not([open])`
+   rule and fixed, height-bounded open dialogs.
+2. Typing one character produced several. Root cause: `SocketState.sends`
+   accumulated the per-message `send` closure in a Set; PTY output was emitted
+   once per message. Fixed by storing one `send` per socket and binding panes
+   by socket id; regression test asserts one binary frame.
+
+Verified on `fix/m3b1-dialog-input`: 129/129 tests, package 120.2 MiB, cold
+181.8 ms, structural scan clean. M3b-2 must merge this branch before M3c.
+
+## M3b-2 final gate (2026-12-01)
+
+Branch `feat/m3b-forms-approval` starts at `d4289a8`, includes
+`fix/m3b1-dialog-input` (`7390ea8`) and the M3b-2 commits. Version stays 0.2.0.
+
+```text
+npm ci                     exit 0 — 49 packages, 0 vulnerabilities
+npm run verify             exit 0 — build + 152 tests + docs
+  host-node suite           87  (+6 ApprovalStore, 2 approval server, 1 fence)
+  cli suite                 15  (unchanged; adds the invalid-mode assertion)
+  core suite                 9
+  ui suite                  41  (+7 forms, +7 settings, generated/settings build)
+npm run package            exit 0 — dist/sure-agent-term 120.3 MB,
+                           10 UI files, 11 assets, ui-ee97e67bcd62cd81
+npm run bench:cold         exit 0 — 5 runs · median 170.5 ms · budget 350 ms · PASS
+npm run verify:docs        exit 0
+```
+
+The cold runs after the first page-cache miss were 157.3, 168.4, 179.3 and
+170.5 ms; the first run was 13033.9 ms and is not the median. No test is skipped.
+The M3b-1 dialog fix and its regression test are present, with 152 total tests
+(129 before M3b-2 + 23 added; the fix's regression test is part of the base).
+
+Security gate results:
+
+- Structural scan with the private denylist
+  (`/usr/local/devel/sure-master/security/denylist.txt`, 7 active terms) over
+  the staged tree using `/tmp/opencode/sure-ci-gate/scripts/security-check.mjs`:
+  `Security check passed — no keys, credentials, PII, IPs, host paths or card
+  numbers found.`
+- Full-history scan with the same denylist using
+  `/tmp/opencode/sure-ci-gate/scripts/history-check.mjs`: 218 blob/path pairs at
+  the M3b-2 code gate, 0 skipped, `History check passed — no reachable blob or
+  identity matches the gate.` The count rises as documentation commits are
+  added; the final post-gate scan also passed. The distinct identities were
+  printed for review; none matched.
+- No `/srv`, `/opt`, `/home/<user>`, Windows user-profile paths, internal
+  hosts, real email addresses or named password/secret literals were added.
+  Tests use `tmpdir()`, `example.com` and computed fixture values. The
+  pre-existing M2a vault fixtures are unchanged.
+
+
+## M3c deliverables and final gate (2026-12-02)
+
+Branch `feat/m3c-playwright`, started from `feat/m3b-forms-approval`
+(`5c09c19`). Version 0.3.0. Nothing merged or published.
+
+- `e2e/run_tests.py` — real CLI host in a temporary `SURE_TERM_HOME`/`HOME`,
+  loopback mock release manifest, stdout URL parsing, `/api/health` readiness,
+  `BrowserManager`, and a `finally` teardown of browser, host process group and
+  manifest server. `ALLOW_EVALUATE=true` is set before importing the manager.
+- `e2e/test_agent_term.py` — 15 steps: login; toolbar labels; 1/2/4 panes,
+  focus, layout and FIT resize; live-buffer output; selection copy and Copy
+  Whole; single paste, multi-line confirmation and textarea fallback; relay
+  disconnect/reconnect; OSC 133 `D;1` sticky sidePanel; stale toast;
+  `buffer_limit` toast and the 2000-line bound; txt/json/html export; Print
+  Screen and truncated Print Buffer; semi-auto approve/deny and badge; mock
+  update check/download, source-run apply refusal and no-secret state scan;
+  logout.
+- `e2e/README.md` — install/`PYTHONPATH`, `ALLOW_EVALUATE`, pinned
+  `sure-web-testing` commit and CI, assertions and limits.
+- `.github/workflows/ci.yml` — existing Node verify/bench job retained; new
+  `e2e` job with Node 22, Python 3.12, `playwright==1.58.0`, Chromium and
+  `ShingWong/sure-web-testing` pinned at
+  `d18a3de18528f43271096125b33d0108c0d5008a`; runs `npm ci`,
+  `npm run build`, then `python3 e2e/run_tests.py`.
+- `ui/src/print.ts` + `ui/src/main.ts` — Print Screen now passes
+  `pane.terminal.rows` because xterm 6's `IBuffer` has no `rows` member. The
+  browser matrix found the empty-document defect; `ui/test/print.test.mjs`
+  now uses the real xterm shape and asserts the explicit viewport rows.
+- Version 0.3.0: root, core, host-node, CLI manifests, workspace dependency,
+  lockfile and `TERM_VERSION`.
+- Docs: ADR-031, M3 complete/M4 next, README, `ui/README.md`,
+  `docs/index.md`, `docs/errors.md`, `AGENTS.md`, `e2e/README.md`, this file.
+
+Final gate:
+
+```text
+npm run build              exit 0 — core 8958 B, host/cli tsc, 7 UI themes
+npm test                   exit 0 — 152 tests, 152 pass, 0 fail, 0 skipped
+npm run verify:docs        exit 0 — verify-docs: ok
+npm run package            exit 0 — 120.3 MB, 10 UI files, 11 assets,
+                                     ui-fef4725c2596c511
+npm run bench:cold         exit 0 — 5 runs · median 179.5 ms · budget 350 ms · PASS
+python3 e2e/run_tests.py   exit 0 — 15 passed, 0 failed, 15 total
+```
+
+Cold runs were 8925.9 (first page-cache miss), 179.7, 139.5, 116.0 and
+179.5 ms; the median is 179.5 ms. The budget stays 350 ms. The browser matrix
+was run three times before the final version bump and once after it, all
+15/15.
+
+Security: structural scan over the staged tree with the private denylist
+passed (`Security check passed — no keys, credentials, PII, IPs, host paths or
+card numbers found.`). The post-commit history scan passed at 246 blob/path
+pairs, 0 skipped (`History check passed — no reachable blob or identity
+matches the gate.`); the printed identities were the normal GitHub noreply
+addresses plus the pre-existing maintainer identity. The repository adds no
+`/srv`, `/opt`, user-home or Windows profile path, no named password/secret
+literal and no internal host. Tests use temp directories, `example.com`,
+runtime-generated credentials and loopback URLs only.
+
+Caveats: PRIMARY is shell state because browsers do not expose X11 PRIMARY; a
+headless print dialog is stubbed while the iframe document and the
+`contentWindow.print()` call are real; updater apply is expected to refuse in a
+source run; the matrix signs in once because the host rate-limits repeated
+logins. Scrollback search and a fully keyboard-only management flow are
+post-M3 follow-ups, not claimed.

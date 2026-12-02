@@ -49,4 +49,24 @@ export class WriteFence {
   reset(pane: number): void {
     this.#last.delete(pane);
   }
+
+  /**
+   * Advance the pane by one for a host-initiated write (an approved or auto
+   * scriptlet). The returned sequence is the one the host consumed; the next
+   * client sequence is `reserved + 1`. Broadcast that number so a connected
+   * UI can resynchronise instead of being rejected as stale.
+   */
+  hostWrite(pane: number): number {
+    if (!Number.isInteger(pane) || pane < 0) {
+      throw new TermError("E_STALE_WRITE", "pane must be a non-negative integer", {
+        status: 409,
+        expected: 0,
+        got: 0,
+        details: { expected: 0, got: 0 },
+      });
+    }
+    const seq = (this.#last.get(pane) ?? 0) + 1;
+    this.#last.set(pane, seq);
+    return seq;
+  }
 }

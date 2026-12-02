@@ -1,16 +1,18 @@
 # Design and decisions
 
-This document records the decisions that shape M0–M2 and constrain M3–M4. It
-is part of the contract: changing an interface requires changing this file in
-the same commit.
+This document records the decisions that shape M0–M3 and constrain M4. It is
+part of the contract: changing an interface requires changing this file in the
+same commit.
 
-## ADR-001 — Scope is M0–M2 (v0.2.0)
+## ADR-001 — Scope is M0–M3 (v0.3.0)
 
 **Decision.** This repository ships the foundation (M0), the zero-I/O core with
 A1 tests (M1) and the complete M2 host: security and port foundation (M2a), the
 loopback server and binary relay (M2b-1), and the CLI, update boundary and SEA
-packaging (M2b-2). The CRT console is M3 (v0.3.0); federation and Playwright
-E2E are M4 (v0.4.0).
+packaging (M2b-2). M3a adds the browser shell; M3b-1 adds the live buffer,
+clipboard and print/export; M3b-2 adds the CRUD and settings drawer, the
+scriptlet approval API/UI and the updater UI; M3c adds the committed Playwright
+matrix in `e2e/` and ships v0.3.0. Federation and the SSH UX are M4 (v0.4.0).
 
 **Consequences.**
 
@@ -21,11 +23,13 @@ E2E are M4 (v0.4.0).
 - `packages/cli` is the real M2 CLI: `doctor`, `serve --ui`, hosts, groups,
   vault keys, scriptlets, the bounded buffer, the `--agent` envelope and
   `apply-update`.
-- `ui/index.html` is a static status page, not a terminal. M3 replaces it with
-  the xterm CRT console.
+- `ui/` is the M3a/M3b source shell: login, `GET /api/config`, xterm panes,
+  the binary relay client, the live buffer, dual-buffer clipboard,
+  print/export, the settings/CRUD drawer, scriptlet approvals and the updater
+  panel. `ui/dist` is the built output and `sure-pack.json` embeds it.
 - `dist/sure-agent-term` is the single-file SEA build; the cold gate measures
   it instead of the M0 fixture.
-- No document, badge or package description claims M3/M4 work.
+- No document, badge or package description claims M4 work.
 
 ## ADR-002 — The core is AssemblyScript with raw bindings
 
@@ -82,7 +86,10 @@ in-memory fake; a CLI/network adapter and the real Positronic bridge remain M4.
 **Decision.** M3 builds on `@xterm/xterm`, `@xterm/addon-fit` and the Sure UI
 packages (`sure-ui`, `sure-store`, `sure-factor`, `sure-state`, `sure-gentic`,
 `sure-document`). The terminal addon lives in this repository as
-`SureAgentAddon`; product logic stays out of the generic packages.
+`SureAgentAddon`; product logic stays out of the generic packages. M3a uses the
+stable `@shing.wong/sure-ui/compose` subpath for build-time theme CSS and the
+package index only for `showNotification`; it does not add product logic to
+sure-ui.
 
 **Consequences.**
 
@@ -311,6 +318,7 @@ Routes (all under the UI port):
 | `POST` | `/api/auth/login` | `{email,password}`; sets an HttpOnly cookie and returns `{identity}`. |
 | `POST` | `/api/auth/logout` | Revokes the session and clears the cookie. |
 | `GET` | `/api/auth/session` | Returns `{identity, expiresAt}` for the live cookie. |
+| `GET` | `/api/config` | Authenticated UI config: `uiUrl`, `relayUrl`, `version`, `build`, `coreAbi`. |
 | `GET` | `/api/health` | Public `{status:"ok",name}`; no secrets or build internals. |
 | `GET/POST` | `/api/hosts` | List or add a host. |
 | `DELETE` | `/api/hosts/:id` | Remove a host. |
@@ -331,7 +339,7 @@ Routes (all under the UI port):
 | `POST` | `/__update/download` | Download and verify this platform's payload. |
 | `POST` | `/__update/apply` | Packaged only: download, swap and relaunch. |
 
-The static status page and its assets are public (`/` and friends) and are
+The console shell and its assets are public (`/` and friends) and are
 served by the loopback helper; every `/api/*` and `/__*` path goes through
 this router. Every failure is JSON `{error, code, status, message}` with an
 optional `expected`/`got`/`details`. `error` and `code` carry the same stable
@@ -366,18 +374,21 @@ parameter, and there is no "null" origin exception.
 text only:
 
 ```text
+{type:"hello"}
 {type:"write",  pane, seq, b64}
 {type:"resize", pane, cols, rows}
 {type:"close",  pane}
 {type:"group",  group, b64}
 ```
 
-`write` decodes base64 and calls `WriteFence.accept(pane,seq)` before touching
-the PTY/SSH session. A stale, duplicate, gapped or invalid sequence writes
+`hello` is a no-op after the server's first-message greeting; it exists so a
+client can obtain `{type:"status",socket}` before it creates a pane. `write`
+decodes base64 and calls `WriteFence.accept(pane,seq)` before touching the
+PTY/SSH session. A stale, duplicate, gapped or invalid sequence writes
 nothing and returns:
 
 ```json
-{"type":"error","code":"stale","status":409,"expected":2,"got":1}
+{"type":"error","code":"stale","status":409,"pane":1,"expected":2,"got":1}
 ```
 
 Server-to-client frames are binary core frames (`0x00` data, `0x01` resize,
@@ -486,7 +497,7 @@ is the shape the bench and the packed launcher use.
 
 **Decision.** `serve` passes `SURE_TERM_UPDATE_URL` (or an injected manifest
 URL in tests) to `createSelfUpdater` from the shared helper. No product
-manifest URL is compiled in. The running version is `TERM_VERSION` (0.2.0) and
+manifest URL is compiled in. The running version is `TERM_VERSION` (0.3.0) and
 the build is `SURE_TERM_BUILD`; a packaged binary also records its mtime as
 `SURE_TERM_BUILD_DATE` so a newer local build is not downgraded.
 
@@ -507,18 +518,317 @@ the build is `SURE_TERM_BUILD`; a packaged binary also records its mtime as
 `TERM_APP_NAME`, `currentBuild()` and `versionLine()`. A packaged SEA has no
 `package.json`, so the constant is authoritative at runtime; the CLI suite
 asserts it equals the root manifest version. All package manifests and the
-lockfile are 0.2.0. `--version` prints `0.2.0` or `0.2.0 (build <stamp>)`.
+lockfile are 0.3.0. `--version` prints `0.3.0` or `0.3.0 (build <stamp>)`.
+
+## ADR-025 — UI build, theme CSS and the shipped `ui/dist`
+
+**Decision.** `scripts/build-ui.mjs` bundles `ui/src/main.ts` with the existing
+root esbuild into `ui/dist/app.js`, emits `ui/dist/app.css` (xterm CSS plus the
+unlayered shell CSS), copies `ui/index.html` to `ui/dist/index.html`, and writes
+seven theme stylesheets with `compose({ theme, console: true })` from
+`@shing.wong/sure-ui/compose`. The themes are `positronic`, `nord`, `forest`,
+`dracula`, `dark`, `vision-system` and `vision-atkinson`; `positronic` is the
+default. `ui/dist` is gitignored and CI builds it.
+
+**Why.** `compose` is a static subpath export, so the build does not depend on
+the package index's top-level `package.json` import for `VERSION`. The browser
+bundle may still import `showNotification` from the package index because
+esbuild resolves the JSON module at build time; no package.json is fetched by
+the browser. The theme link is swapped at runtime, so the terminal and the
+console chrome always share the same Sure UI tokens.
+
+**Consequences.**
+
+- `npm run build` ends with `npm run build:ui`. `sure-pack.json` sets
+  `uiDir: "ui/dist"`; the CLI default and `SURE_TERM_UI_DIR`/`--ui-dir`
+  continue to work.
+- `scripts/package.mjs` and `scripts/bench-cold.mjs` fail with a clear input
+  error if `ui/dist/index.html` is missing.
+- xterm is consumed as the published `@xterm/xterm@6` and
+  `@xterm/addon-fit@0.11` packages; no renderer or parser is forked.
+- The source template stays `ui/index.html`; the build copies it. The shipped
+  output is `ui/dist/index.html`.
+- No theme generation happens in the browser and no terminal logic moves into
+  `sure-ui`.
+
+## ADR-026 — M3a shell and the WebSocket client contract
+
+**Decision.** The shell is a vanilla TypeScript module with pure helpers in
+`ui/src/protocol.ts`. It logs in with `POST /api/auth/login`, fetches
+`GET /api/config` (`uiUrl`, `relayUrl`, `version`, `build`, `coreAbi`), opens
+one WebSocket to the configured relay on the UI hostname, sends
+`{type:"hello"}` to obtain `{type:"status",socket}`, and only then creates
+panes with `POST /api/panes {kind:"local", cols, rows, socketId}`. A pane is
+bound to that socket and no other.
+
+**Protocol rules.**
+
+- Server binary frames are ABI v1: `0x00 <pane:u8> <bytes>` writes to the
+  matching xterm; `0x01` and `0x02` are decoded and reported as non-data
+  events. The client decodes and never trusts a frame length or pane id.
+- Input is `{type:"write", pane, seq, b64}` with a per-pane sequence starting
+  at 1. A `{type:"error",code:"stale"}` carries `pane`, `expected` and `got`;
+  the client resyncs to `expected` and retries the failed payload once, then
+  reports the loss instead of dropping input silently.
+- Resize is the FIT addon plus `{type:"resize", pane, cols, rows}`; the
+  `ResizeObserver` is debounced by the browser.
+- `status`/`error`/`osc` JSON messages update `.sure-console__status` and call
+  `showNotification` (`statusBar` for link state, `toast` for errors). No
+  `alert()` and no server data is inserted with `innerHTML`.
+- Unexpected socket close marks panes disconnected, reconnects with bounded
+  backoff (0.5, 1, 2, 4, then 8 seconds) and reallocates local panes after the
+  new `status` greeting. Logout and unload stop the loop.
+
+**Panes and toolbar.** `.sure-pane-grid` uses `data-layout="1x1|2x1|2x2"` and
+M3a actually creates/closes 1, 2 or 4 panes, each with its own xterm, FIT addon
+and `SureAgentAddon`. The toolbar is hand-written but follows the sure-factor
+0.6.3 menu contract: `.sure-menu__item` buttons carry `title` and `aria-label`
+equal to `"<Description> (<Shortcut>)"` when a documented shortcut exists. The
+toolbar exposes real Copy Whole/Clear/Export/Print actions (M3b-1), the theme
+selector, pane layout controls, the PuTTY clipboard toggle and Logout. CRUD
+drawers, scriptlet approval and the updater UI are explicitly M3b-2.
+
+**Addon.** `SureAgentAddon` implements `ITerminalAddon`, registers OSC 133 and
+OSC 52 handlers with `terminal.parser.registerOscHandler`, and forwards typed
+events to the shell. It is type-only-dependent on xterm, so it adds no runtime
+import and does not fork the terminal.
+
+**Authentication signalling.** A login failure includes
+`details.adminConfigured`. When it is `false`, the login view says to set
+`SURE_TERM_ADMIN_EMAIL` and `SURE_TERM_ADMIN_PASSWORD` instead of implying the
+password was merely wrong. The WebSocket still requires the session cookie and
+an allow-listed Origin; this adds no unauthenticated surface.
+
+## ADR-027 — M3b-1 live buffer, dual clipboard and printable output
+
+**Decision.** M3b-1 adds the host live-buffer endpoints, the browser dual-buffer
+clipboard and print/export, without starting the M3b-2 management surface.
+
+**Live buffer.** A running pane owns a `CoreBridge`. `GET /api/buffer` returns
+`{pane, lines, total, truncated}` from `pane.bridge.bufferLines()`; `offset`
+selects a window, `limit` defaults to 500 and is clamped to the 2000-line
+ceiling. An offset past `total` is `E_BUFFER_RANGE` (416), not an empty success.
+`POST /api/buffer/clear` clears one named pane (the existing all-panes form stays
+for compatibility). `GET /api/buffer/export` emits the same window as `txt`,
+`json` (`{pane, lines, total, truncated}`) or `html`; every response carries
+`x-sure-term-total`, `-lines`, `-offset` and `-truncated`, and a bounded `txt`
+or `html` document carries an `@truncated_notice` line. The CLI capture-file
+buffer is unchanged.
+
+**Clipboard.** The shell keeps PRIMARY and CLIPBOARD as independent strings in
+`ClipboardState`. A mouse/selection change and OSC 52 `p` update PRIMARY; smart
+`Ctrl+C` (selection -> copy, no selection -> send `\x03`), `Ctrl+Shift+C` and
+OSC 52 `c` update CLIPBOARD. A middle click pastes PRIMARY; `Ctrl+Shift+V` and
+`Shift+Insert` paste CLIPBOARD. A "PuTTY" toolbar checkbox sets
+`syncPrimaryToClipboard`: selections then also become the clipboard value. The
+default is standard mode. `SureAgentAddon` forwards OSC 52 payloads; the shell
+decodes them with `atob`/`TextDecoder` and never writes markup.
+
+**Paste safety.** A paste containing a newline raises the browser-only
+`E_PASTE_MULTILINE` condition and opens a `<dialog>` with a textContent preview;
+the user may confirm once or remember multi-line pastes for the session. No
+`alert()` is used. When `navigator.clipboard.readText` is missing (a LAN HTTP
+origin is not a secure context) or denied, a `<textarea>` fallback dialog asks
+the user to paste manually. Copy writes through the Clipboard API when
+available, then a hidden textarea plus `document.execCommand("copy")`; it never
+inserts HTML. Browser permission prompts and the secure-context restriction are
+documented limits, not silently bypassed.
+
+**Print and export.** `renderBufferDocument` (in `ui/src/print.ts` and the host
+buffer module) builds a declarative sure-document layout: Letter portrait,
+50 rows per sheet, one table per sheet, a running header/footer/page number and
+the optional `@truncated_notice` expression. `renderDocument` produces the
+printable HTML. Print Screen uses only the visible xterm viewport rows; Print
+Buffer fetches the host's live-buffer HTML with the default 500-line window
+(ceiling 2000). The shell writes the trusted generated document to an iframe
+`srcdoc` and calls `contentWindow.print()`; it does not use `document.write`,
+`innerHTML` with server data or `eval`. Exports are Blob/object-URL downloads
+and the URL is revoked. A missing frame/print API is reported, never faked.
+
+**Status routing.** WebSocket states (`connecting`, `open`, `reconnecting`,
+`closed`) update `.sure-console__status` and the sure-ui `statusBar`. OSC 133
+`D;0` is a 4-second success toast; `D;1+` is a sticky `sidePanel` item naming
+the pane and exit code, with an explicit brain-recall placeholder because no
+brain adapter exists in M3b-1. `E_BUFFER_LIMIT`/507, `E_PASTE_MULTILINE`,
+stale resync and malformed OSC 52 use toasts or the inline status. The shell
+uses `showNotification` and never builds its own notification markup.
+
+**Boundary.** CRUD drawers, host/group/key/scriptlet forms, scriptlet approval
+and the updater UI were delivered by M3b-2 (ADR-028…ADR-030). The committed
+Playwright matrix is M3c (ADR-031); federation remains M4.
+
+## ADR-028 — Scriptlet approval API writes exactly once
+
+**Decision.** Scriptlets have exactly two modes, `semi-auto` and `auto`, and
+the host queues a semi-auto run instead of writing it. `POST
+/api/scriptlets/:id/run {pane}` validates the authenticated session, the
+scriptlet and the live pane before doing anything. `auto` writes the stored
+body to the pane's PTY or SSH session and returns `{ran:true}`; `semi-auto`
+stores a body snapshot in an in-memory `ApprovalStore` and returns HTTP 202
+`{pending:true, approvalId, code:"E_CONFIRM"}` without writing.
+
+**Queue rules.** `GET /api/approvals` returns only
+`{id, scriptletId, pane, name, createdAt}`; the body is not in a summary,
+response, status message or log. `POST /api/approvals/:id/approve` removes the
+record and writes the snapshot once; a second approve is
+`E_APPROVAL_NOT_FOUND` (409). `POST .../deny` removes it without writing. The
+TTL is five minutes (`SURE` host default in `ApprovalStore`), swept lazily on
+list/take/deny, and the queue is capped at 128 pending with
+`E_APPROVAL_LIMIT` (429). Delete now reports `E_SCRIPTLET_NOT_FOUND` (404), and
+an invalid create mode is `E_SCRIPTLET_MODE` (400); the CLI default is
+`semi-auto`.
+
+**Fence semantics.** A host write consumes the next per-pane sequence through
+`WriteFence.hostWrite` and the server broadcasts
+`{type:"status",pane,state:"fence",expected}`. The client resynchronises its
+sequencer, so an approved scriptlet cannot silently stale the next human
+write. PTY/SSH failures still mark the pane unusable and never replay the body.
+Approvals are memory-only: a host restart forgets them (and must not pretend
+otherwise), while the scriptlet definition stays in SQLite.
+
+## ADR-029 — CRUD/settings UI is generated from the sure-factor catalog
+
+**Decision.** The settings surface is one overlay/drawer with the catalog
+`settings` family (`sure-dialog-overlay`, `sure-dialog`, `sure-settings__nav`,
+`sure-settings__panel`) and a `sure-menu` tab list. The six sections are Theme,
+Clipboard, Scriptlets/approvals, Hosts & Groups, Keys/Vault and Updates. The
+drawer owns no terminal state and never replaces the console.
+
+**Generation.** `scripts/generate-client-components.mjs` declares a small
+synthetic SQL-shaped schema for hosts, groups, keys and scriptlets and calls
+sure-factor 0.6.3 `generateClientComponent` for the catalog `form` and
+`data-table` entries. `scripts/build-ui.mjs` runs it before esbuild, writing
+`ui/src/generated/` (gitignored). The form renderer supplies the
+`sure-form__*` contract, `renderForm` labels/controls/messages, textContent-only
+values and inline `sure-form__error`; the table renderer supplies
+`sure-table__*` cells and accepts a Node for an action cell. The lists use the
+catalog `search-filter` contract (`sure-search__label`/`sure-search__input`) for
+a local, case-insensitive filter. `ui/src/forms.ts` holds the pure
+values/errors/payload state, and `ui/src/settings.ts` normalises API data. A
+duplicate name maps back to the `name` field; every other host message stays on
+the form line.
+
+**Why not more components.** sure-ui 0.3.9 emits the catalog's `settings` class
+names but no `sure-settings__*` layout rules, so `ui/src/app.css` supplies only
+the drawer grid, nav column, search spacing and action spacing around the
+catalog names. It does not invent replacement form or table classes.
+`crud-resource`, `session-list` and `preview-panel` add no capability this
+surface needs (the lists are small and already have generated tables plus a
+search filter), so they are not used.
+
+**Safety.** The UI parses scriptlets into `{id,name,mode}` and drops `body`;
+toasts and the approval modal show the scriptlet name and pane only. Hosts,
+groups, keys and scriptlets are create/list/remove where the API exists; there
+is no invented edit route. Keys list masked names only, the value goes to
+`PUT /api/keys/:name`, and the passphrase lives in the form input until the
+unlock request, is cleared in `finally`, is never stored, and is locked on
+logout. All server-derived text uses `textContent` or generated DOM nodes; no
+server data reaches `innerHTML`.
+
+## ADR-030 — Updater UI is explicit, local and refuses source runs
+
+**Decision.** Settings → Updates calls the authenticated `GET /__update` only
+when the section opens or Check is pressed. It renders current, latest,
+available, the configured/unconfigured state and the explanatory message. The
+UI never invents a manifest URL: `E_UPDATE_CONFIG` is shown as "not configured"
+and the host remains the only owner of `SURE_TERM_UPDATE_URL`.
+
+Download and Apply POST to `/__update/download` and `/__update/apply` with
+`x-sure-term: 1`; the browser adds the loopback Origin and the host keeps its
+existing Origin/CSRF rule. Apply always opens a confirmation dialog first —
+there is no automatic or keyboard-only path to it. A source-run refusal
+(`E_UPDATE_SOURCE_CHECKOUT`) is rendered as an explanatory message, not a
+thrown UI error or a crash. Update view state keeps only current/latest/
+availability/self-update/code/message; it never stores the update URL, a
+download path or a digest.
+
+## ADR-031 — The M3c browser matrix runs the real host
+
+**Decision.** `e2e/` is a committed Python matrix over `sure-web-testing`'s
+`BrowserManager`. `e2e/run_tests.py` allocates a temporary `SURE_TERM_HOME`
+and `HOME`, starts a loopback mock release manifest, then runs the real CLI:
+
+```bash
+node packages/cli/dist/index.js serve --ui --port 0 --relay-port 0 --no-open
+```
+
+The UI and relay URLs are parsed from the host's stdout; readiness is the
+public `/api/health` route. A `finally` path stops the browser, SIGTERMs the
+host's process group and shuts down the manifest server on success and failure.
+Every credential is generated per run; the only address is `admin@example.com`
+and no external network is used.
+
+**Test seams.** The matrix sets `ALLOW_EVALUATE=true` before importing the
+manager, as the sure-examples chatbot does, for three local-only seams: a fake
+Clipboard API that records `writeText`/`readText` (browsers do not expose X11
+PRIMARY or a headless system copy), a captured `WebSocket` instance used to
+close the relay and inject one stale write, and DOM/`localStorage` reads after
+the update check. It does not execute server data or cross an origin. In
+headless Chromium a print dialog does not exist, so an init script replaces
+`window.print` in each frame with a `postMessage` marker; the assertion still
+covers the real `iframe.srcdoc` -> `contentWindow.print()` path.
+
+**Coverage.** Login and session; 1/2/4 panes with `data-layout`, focus, FIT
+resize and distinct live ids; mouse selection + `Ctrl+Shift+C`, Copy Whole,
+single-line paste, multi-line `E_PASTE_MULTILINE` confirmation and the
+textarea fallback; exact toolbar `title`/`aria-label`; client relay reconnect,
+OSC 133 `D;1` sticky sidePanel, `buffer_limit` and a stale 409 toast; live
+buffer txt/json/html downloads; Print Screen and truncated Print Buffer
+`srcdoc`; semi-auto scriptlet add/run/approve-once/deny and the badge; a
+loopback mock manifest check/download, source-run apply refusal and a scan that
+the URL, digest and download path never enter UI state; logout.
+
+**Bug found by the matrix.** The first real Print Screen produced an empty
+document because `visibleBufferLines` read a `rows` field from xterm's
+`IBuffer`; xterm 6 exposes the viewport height on `Terminal`, not `IBuffer`.
+The function now takes `viewportRows` explicitly and Print Screen passes
+`pane.terminal.rows`. The pure test was updated to the real xterm shape rather
+than the invented field.
+
+**CI.** `.github/workflows/ci.yml` keeps the Node verify/bench job and adds an
+`e2e` job on `ubuntu-24.04`: Node 22, Python 3.12, `playwright==1.58.0`,
+Chromium, and
+`ShingWong/sure-web-testing` pinned at
+`d18a3de18528f43271096125b33d0108c0d5008a`. The job runs
+`npm ci && npm run build` then `python3 e2e/run_tests.py`. External checkouts
+and pip packages are pinned; no branch floats.
+
+**Limits.** PRIMARY is shell state, not an OS selection, because browsers do
+not expose it. The print dialog is stubbed while the document and call are
+real. The source-run updater asserts the refusal, not a binary swap. The
+matrix signs in once because the host rate-limits repeated logins. Scrollback
+search and a fully keyboard-only management flow are not part of the committed
+M3c matrix; they are recorded as follow-ups rather than claimed.
 
 ## M2 boundary
 
 Implemented: store, vault, auth, fencing, PTY, SSH, fake brain, `CoreBridge`,
 the loopback HTTP API, the binary WebSocket relay, the CLI verbs, the static
-status page, the `/__update` boundary, the SEA package and the real cold gate.
+status page (superseded by the M3a shell), the `/__update` boundary, the SEA
+package and the real cold gate.
 
-Not implemented: the xterm CRT UI and pane tree (M3), real brain federation,
-Playwright E2E and a bundled native `node-pty` (M4/follow-up). Sessions, SSH
-host keys and pane ownership stay in memory; the server documents that a
-restart signs clients out and forgets host keys.
+## M3a boundary
+
+Implemented: the esbuild UI build into `ui/dist`, seven generated Sure UI theme
+stylesheets, the login view and local-admin message, authenticated
+`GET /api/config`, the single-socket relay client with the `hello` greeting,
+1/2/4 local xterm panes with FIT resize, `SureAgentAddon` OSC 133/52 events,
+per-pane sequences with stale resync/retry, bounded reconnect, toolbar
+Clear/theme/layout/logout and the `.sure-console*` / `.sure-pane-grid` markup.
+The relay now includes `pane` on stale and buffer-limit errors and accepts a
+`hello` message that only triggers the socket greeting.
+
+M3b-1 (also in this tree) implements the live-pane buffer endpoints, the
+dual-buffer clipboard (PRIMARY/CLIPBOARD with OSC 52 routing, smart Ctrl+C,
+middle-click, multi-line confirmation and the LAN-HTTP fallback), the toolbar
+Copy/Clear/Export/Print actions, printable `renderDocument` output in an iframe,
+and the WS/OSC 133/507 status routing. M3b-2 adds the settings/CRUD drawer, the
+generated forms/tables, scriptlet approvals and the updater panel. M3c adds the
+committed browser matrix in `e2e/` (ADR-031) and the 0.3.0 release candidate.
+Not implemented (M4): real brain federation, the SSH UX and bundled native
+`node-pty`. Sessions, SSH host keys, approvals and pane ownership stay in
+memory; the server documents that a restart signs clients out, forgets host
+keys and discards pending approvals.
 
 ## Dependency floors (M0/M1)
 
@@ -571,8 +881,9 @@ do not rediscover them incorrectly.
 - **Brain.** `BrainPort` plus a deterministic `FakeBrain` are the M1/M2a
   boundary. A real Positronic CLI/HTTP adapter is M4. M2a ships the fake
   runtime; there is still no network adapter.
-- **Version map.** M2 is v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. M2 is
-  complete; M3/M4 are not claimed. `README.md`, this document and
+- **Version map.** M2 is v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. M2 and the
+  committed M3 scope are complete in v0.3.0; M4 remains the real Positronic
+  adapter, SSH UX and federation. `README.md`, this document and
   `session-state` say what is actually implemented.
 
 ## Security and supply chain
@@ -587,3 +898,18 @@ node <sure-ci-gate-checkout>/scripts/history-check.mjs
 
 CI is authoritative. The workflow is pinned by SHA and runs the full-history
 check on every push and pull request.
+
+## Bugfix 2026-12-01 — closed dialogs and duplicate relay output
+
+- **Closed native dialogs.** sure-ui's `.sure-dialog` sets `display:flex`, which
+  overrides the browser's `dialog:not([open]) { display:none }`. The paste
+  dialogs therefore rendered in normal flow on the login page and capped the
+  terminal height. `ui/src/app.css` now pins
+  `dialog.sure-dialog:not([open]) { display:none }` and centres an open dialog
+  as a fixed, height-bounded layer.
+- **Duplicate characters.** `SocketState.sends` stored the per-message `send`
+  closure in a `Set`; every client message added another closure, so one PTY
+  chunk was emitted once per accumulated message. Sockets now hold one
+  `send: Send | null`, panes bind socket ids, and `sendToPane` resolves the
+  current sender. A regression test asserts exactly one binary frame after
+  several client messages.

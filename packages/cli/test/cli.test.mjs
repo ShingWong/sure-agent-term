@@ -46,7 +46,7 @@ test("version and help match the manifest version", (t) => {
   assert.equal(manifest.version, TERM_VERSION);
   const version = run(t, ["--version"]);
   assert.equal(version.code, 0);
-  assert.equal(version.stdout.trim(), "0.2.0");
+  assert.equal(version.stdout.trim(), "0.3.0");
   const help = run(t, ["--help"]);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /serve --ui/);
@@ -151,6 +151,13 @@ test("host, group and scriptlet CRUD work against a temporary home", (t) => {
   assert.match(groups.stdout, /prod\t2:edge/);
   assert.equal(run(t, ["group", "remove-host", "1", "2"], { home }).code, 0);
 
+  const badMode = run(t, ["scriptlet", "add", "manual", "--mode", "manual"], {
+    home,
+    input: "true\n",
+  });
+  assert.equal(badMode.code, 2);
+  assert.match(badMode.stderr, /semi-auto.*auto/);
+
   const added = run(t, ["scriptlet", "add", "deploy", "--mode", "semi-auto"], {
     home,
     input: "kubectl apply -f deploy.yaml\n",
@@ -227,7 +234,7 @@ test("buffer export stays inside the 2000-line core bound and clears", (t) => {
   assert.equal(readFileSync(capture, "utf8"), "");
 });
 
-test("serve --ui publishes the M2 status page and the relay URL", async (t) => {
+test("serve --ui publishes the M3a console shell and the relay URL", async (t) => {
   const home = tempDir(t, "sure-term-cli-");
   const child = spawn(
     process.execPath,
@@ -278,9 +285,9 @@ test("serve --ui publishes the M2 status page and the relay URL", async (t) => {
   const page = await fetch(`${url}/`);
   const body = await page.text();
   assert.equal(page.status, 200);
-  assert.ok(Buffer.byteLength(body) > 1024, `status page was ${Buffer.byteLength(body)} bytes`);
-  assert.match(body, /M2 host is running/);
-  assert.match(body, /crt-console/);
+  assert.ok(Buffer.byteLength(body) > 1024, `console page was ${Buffer.byteLength(body)} bytes`);
+  assert.match(body, /sure-console/);
+  assert.match(body, /id="login-form"/);
   assert.match(body, /\/api\/health/);
   const health = await fetch(`${url}/api/health`);
   assert.equal(health.status, 200);

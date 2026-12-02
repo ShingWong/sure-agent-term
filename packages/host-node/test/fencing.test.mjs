@@ -89,3 +89,14 @@ test("reset starts a pane again at one and leaves other panes alone", () => {
   assert.equal(fence.accept(0, 1), true);
   assert.equal(fence.accept(1, 2), true);
 });
+
+test("a host write consumes the next sequence so clients resynchronise", () => {
+  const fence = new WriteFence();
+  fence.accept(0, 1);
+  assert.equal(fence.hostWrite(0), 2);
+  assert.equal(fence.last(0), 2);
+  assert.throws(() => fence.accept(0, 2), stale(3, 2));
+  assert.equal(fence.accept(0, 3), true);
+  assert.equal(fence.hostWrite(1), 1);
+  assert.throws(() => fence.hostWrite(-1), (error) => error.code === "E_STALE_WRITE");
+});

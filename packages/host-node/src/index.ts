@@ -20,6 +20,19 @@ export {
   type HostServerOptions,
 } from "./server.js";
 export {
+  BUFFER_DEFAULT_LIMIT,
+  BUFFER_DOCUMENT_CSS,
+  BUFFER_MAX_LIMIT,
+  BUFFER_PAGE_ROWS,
+  buildBufferLayout,
+  clampBufferLimit,
+  renderBufferDocument,
+  sliceBuffer,
+  truncationNotice,
+  type BufferDocumentInput,
+  type BufferSlice,
+} from "./buffer-export.js";
+export {
   applyTermUpdate,
   checkTermUpdate,
   downloadTermUpdate,
@@ -50,6 +63,15 @@ export {
   type TermStoreOptions,
 } from "./store.js";
 export { Vault } from "./vault.js";
+export {
+  ApprovalStore,
+  APPROVAL_DEFAULT_TTL_MS,
+  APPROVAL_MAX_PENDING,
+  type ApprovalExecution,
+  type ApprovalInput,
+  type ApprovalStoreOptions,
+  type ApprovalSummary,
+} from "./approvals.js";
 export {
   TermAuth,
   createTermAuth,

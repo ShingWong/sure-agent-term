@@ -14,6 +14,14 @@ import { createLoopbackHost } from "@shing.wong/sure-wasm-helper/loopback-host";
 import type { LoopbackHostHandle } from "@shing.wong/sure-wasm-helper/loopback-host";
 
 import { TermAuth, type AuthSession } from "./auth.js";
+import { ApprovalStore } from "./approvals.js";
+import {
+  BUFFER_DEFAULT_LIMIT,
+  BUFFER_MAX_LIMIT,
+  clampBufferLimit,
+  renderBufferDocument,
+  sliceBuffer,
+} from "./buffer-export.js";
 import { CoreBridge, type CoreWasmSource } from "./core-bridge.js";
 import { TermError } from "./errors.js";
 import { WriteFence } from "./fencing.js";
@@ -28,6 +36,7 @@ import {
   type TermUpdateOptions,
 } from "./update.js";
 import { Vault } from "./vault.js";
+import { TERM_VERSION, currentBuild } from "./version.js";
 
 const COOKIE_NAME = "sure_term_session";
 const DEFAULT_UI_PORT = 8798;
@@ -36,6 +45,7 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_PENDING_LINE_BYTES = 1024 * 1024;
 const MAX_PANES = 255;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const SCRIPTLET_MODES = new Set(["semi-auto", "auto"]);
 
 /** The host is loopback-only by contract; a remote bind needs a separate decision. */
 function requireLoopbackHost(host: string): string {
@@ -69,6 +79,8 @@ export interface HostServerOptions {
   coreWasm?: CoreWasmSource;
   /** Self-update boundary. Omit to keep the default `SURE_TERM_UPDATE_URL`. */
   update?: TermUpdateOptions;
+  /** Pending scriptlet approvals. Tests inject a deterministic clock. */
+  approvals?: ApprovalStore;
   maxFrameBytes?: number;
   log?: (message: string) => void;
 }
@@ -90,7 +102,7 @@ interface PaneRecord {
   readonly pty?: PtyHandle;
   readonly ssh?: SshSession;
   readonly detach: Array<() => void>;
-  readonly sends: Set<Send>;
+  readonly sends: Set<string>;
   createdBy?: string;
   pending: Buffer;
   bufferFull: boolean;
@@ -99,7 +111,7 @@ interface PaneRecord {
 
 interface SocketState {
   readonly id: string;
-  readonly sends: Set<Send>;
+  send: Send | null;
   readonly panes: Set<number>;
   greeted: boolean;
 }
@@ -124,6 +136,7 @@ const STATUS_BY_CODE = new Map<string, number>([
   ["E_SSH_CLOSED", 409],
   ["E_BRAIN_INVALID", 400],
   ["E_BUFFER_LIMIT", 507],
+  ["E_BUFFER_RANGE", 416],
   ["E_FRAME_INVALID", 400],
   ["E_OSC_INVALID", 400],
   ["E_CORE_CLOSED", 500],
@@ -132,6 +145,10 @@ const STATUS_BY_CODE = new Map<string, number>([
   ["E_PANE_KIND", 400],
   ["E_PANE_LIMIT", 409],
   ["E_HOST_NOT_FOUND", 404],
+  ["E_SCRIPTLET_NOT_FOUND", 404],
+  ["E_SCRIPTLET_MODE", 400],
+  ["E_APPROVAL_NOT_FOUND", 409],
+  ["E_APPROVAL_LIMIT", 429],
   ["E_HTTP_BODY", 400],
   ["E_HTTP_FORBIDDEN", 403],
   ["E_HTTP_NOT_FOUND", 404],
@@ -155,6 +172,23 @@ function json(res: ServerResponse, status: number, body: unknown): void {
     "x-content-type-options": "nosniff",
   });
   res.end(text);
+}
+
+function text(
+  res: ServerResponse,
+  status: number,
+  body: string,
+  contentType: string,
+  headers: Record<string, string> = {},
+): void {
+  res.writeHead(status, {
+    "content-type": contentType,
+    "content-length": Buffer.byteLength(body),
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    ...headers,
+  });
+  res.end(body);
 }
 
 function errorBody(error: TermError): Record<string, unknown> {
@@ -246,6 +280,34 @@ function integer(value: unknown, field: string, min = 0, max = Number.MAX_SAFE_I
   return value;
 }
 
+/**
+ * Read a non-negative integer from the query string. The caller supplies the
+ * default and the ceiling; a value above the ceiling is clamped (the contract
+ * calls 2000 a ceiling, not a request the host can exceed).
+ */
+function queryInteger(
+  url: URL,
+  name: string,
+  fallback: number,
+  minimum: number,
+  ceiling: number,
+): number {
+  const raw = url.searchParams.get(name);
+  if (raw === null) return fallback;
+  if (!/^\d+$/.test(raw)) {
+    throw new TermError("E_HTTP_BODY", `${name} must be a non-negative integer`, {
+      status: 400,
+    });
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < minimum) {
+    throw new TermError("E_HTTP_BODY", `${name} must be an integer in ${minimum}..${ceiling}`, {
+      status: 400,
+    });
+  }
+  return Math.min(value, ceiling);
+}
+
 function nonEmpty(value: unknown, field: string): string {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new TermError("E_HTTP_BODY", `${field} must be a non-empty string`, { status: 400 });
@@ -301,6 +363,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   const ssh = options.ssh ?? createSshPort();
   const auth = options.auth ?? (await TermAuth.create());
   const fence = new WriteFence();
+  const approvals = options.approvals ?? new ApprovalStore();
   const panes = new Map<number, PaneRecord>();
   const sockets = new Map<string, SocketState>();
   const allowedOrigins = new Set<string>();
@@ -334,6 +397,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         code: "E_AUTH_DENIED",
         status: 401,
         message: "authentication required",
+        details: { adminConfigured: auth.adminConfigured },
       });
       return null;
     }
@@ -341,14 +405,12 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   };
 
   const broadcast = (buffer: Buffer | string): void => {
-    for (const socket of sockets.values()) {
-      for (const send of socket.sends) send(buffer);
-    }
+    for (const socket of sockets.values()) socket.send?.(buffer);
   };
 
   const sendToPane = (pane: PaneRecord, buffer: Buffer | string): void => {
     if (pane.sends.size > 0) {
-      for (const send of pane.sends) send(buffer);
+      for (const socketId of pane.sends) sockets.get(socketId)?.send?.(buffer);
       return;
     }
     broadcast(buffer);
@@ -375,7 +437,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
 
   const bindPane = (pane: PaneRecord, socket: SocketState): void => {
     socket.panes.add(pane.id);
-    for (const send of socket.sends) pane.sends.add(send);
+    pane.sends.add(socket.id);
     if (pane.createdBy === undefined) pane.createdBy = socket.id;
   };
 
@@ -411,6 +473,47 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       throw new TermError("E_PANE_NOT_FOUND", `pane ${id} does not exist`, { status: 404 });
     }
     return pane;
+  };
+
+  /**
+   * Write a scriptlet body once through the pane's PTY/SSH session. The write
+   * consumes a host sequence in the same fence the relay uses, then tells every
+   * attached socket what the next client sequence is. The body is not logged,
+   * returned, or included in a status message.
+   */
+  const writePaneBody = (pane: PaneRecord, body: string): void => {
+    if (pane.closed) {
+      throw new TermError("E_PTY_CLOSED", "the pane is closed", { status: 409 });
+    }
+    const bytes = Buffer.from(body, "utf8");
+    fence.hostWrite(pane.id);
+    let failure: unknown = null;
+    try {
+      if (pane.pty) pane.pty.write(bytes);
+      else if (pane.ssh) pane.ssh.write(bytes);
+      else throw new TermError("E_PTY_UNAVAILABLE", "the pane has no PTY or SSH session", {
+        status: 501,
+      });
+    } catch (error) {
+      failure = error;
+    }
+    // Even a failed write consumed the host sequence; resynchronise clients.
+    sendToPane(
+      pane,
+      JSON.stringify({
+        type: "status",
+        pane: pane.id,
+        state: "fence",
+        expected: fence.last(pane.id) + 1,
+      }),
+    );
+    if (failure !== null) {
+      if (failure instanceof TermError) throw failure;
+      throw new TermError("E_PTY_CLOSED", "the pane could not accept the scriptlet body", {
+        status: 409,
+        cause: failure,
+      });
+    }
   };
 
   const addPane = async (
@@ -470,7 +573,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
                   pane.bufferFull = true;
                   sendToPane(
                     pane,
-                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507 }),
+                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507, pane: pane.id }),
                   );
                   break;
                 }
@@ -522,7 +625,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
                   pane.bufferFull = true;
                   sendToPane(
                     pane,
-                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507 }),
+                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507, pane: pane.id }),
                   );
                   break;
                 }
@@ -626,7 +729,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     const pathname = url.pathname;
     const method = req.method ?? "GET";
 
-    // The status page and its assets are public static files served by the
+    // The console shell and its assets are public static files served by the
     // loopback helper; only the API and the update boundary are behind auth.
     if (!pathname.startsWith("/api/") && !pathname.startsWith("/__")) return false;
 
@@ -634,7 +737,27 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       const body = await readJson(req);
       const email = nonEmpty(body.email, "email");
       const password = requireString(body.password, "password");
-      const session = await auth.login(email, password);
+      let session: AuthSession;
+      try {
+        session = await auth.login(email, password);
+      } catch (error) {
+        if (error instanceof TermError && error.code === "E_AUTH_DENIED") {
+          // The browser needs to tell "wrong password" from "no local admin
+          // was bootstrapped"; the boolean is not a credential and the form
+          // otherwise looks broken on a fresh host.
+          throw new TermError(
+            "E_AUTH_DENIED",
+            auth.adminConfigured
+              ? "authentication denied"
+              : "no local admin is configured; set SURE_TERM_ADMIN_EMAIL and SURE_TERM_ADMIN_PASSWORD",
+            {
+              status: 401,
+              details: { adminConfigured: auth.adminConfigured },
+            },
+          );
+        }
+        throw error;
+      }
       const maxAge = Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000));
       res.setHeader("set-cookie", sessionCookie(session.token, maxAge));
       json(res, 200, { identity: session.identity });
@@ -664,6 +787,18 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
 
     if (method === "GET" && pathname === "/api/auth/session") {
       json(res, 200, { identity: session.identity, expiresAt: session.expiresAt });
+      return true;
+    }
+
+    if (method === "GET" && pathname === "/api/config") {
+      const bridge = await codecBridge();
+      json(res, 200, {
+        uiUrl: host.uiUrl,
+        relayUrl: host.relayUrl,
+        version: TERM_VERSION,
+        build: currentBuild(),
+        coreAbi: bridge.abiVersion,
+      });
       return true;
     }
 
@@ -732,10 +867,16 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
     if (method === "POST" && pathname === "/api/scriptlets") {
       const body = await readJson(req);
+      const mode = nonEmpty(body.mode, "mode");
+      if (!SCRIPTLET_MODES.has(mode)) {
+        throw new TermError("E_SCRIPTLET_MODE", "mode must be 'semi-auto' or 'auto'", {
+          status: 400,
+        });
+      }
       json(res, 201, {
         scriptlet: store.scriptlets.add({
           name: nonEmpty(body.name, "name"),
-          mode: nonEmpty(body.mode, "mode"),
+          mode,
           body: requireString(body.body, "body"),
         }),
       });
@@ -745,9 +886,65 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     if (method === "DELETE" && scriptletDelete) {
       const id = Number(scriptletDelete[1]);
       if (!store.scriptlets.remove(id)) {
-        throw new TermError("E_STORE_INVALID", `scriptlet ${id} does not exist`, { status: 404 });
+        throw new TermError("E_SCRIPTLET_NOT_FOUND", `scriptlet ${id} does not exist`, {
+          status: 404,
+        });
       }
       json(res, 200, { ok: true });
+      return true;
+    }
+    const scriptletRun = /^\/api\/scriptlets\/(\d+)\/run$/.exec(pathname);
+    if (method === "POST" && scriptletRun) {
+      const id = Number(scriptletRun[1]);
+      const scriptlet = store.scriptlets.get(id);
+      if (scriptlet === null) {
+        throw new TermError("E_SCRIPTLET_NOT_FOUND", `scriptlet ${id} does not exist`, {
+          status: 404,
+        });
+      }
+      const request = await readJson(req);
+      const pane = paneById(request.pane);
+      if (scriptlet.mode === "auto") {
+        writePaneBody(pane, scriptlet.body);
+        json(res, 200, { ran: true });
+        return true;
+      }
+      const approval = approvals.create({
+        scriptletId: scriptlet.id,
+        pane: pane.id,
+        name: scriptlet.name,
+        body: scriptlet.body,
+      });
+      json(res, 202, {
+        pending: true,
+        approvalId: approval.id,
+        code: "E_CONFIRM",
+      });
+      return true;
+    }
+
+    if (method === "GET" && pathname === "/api/approvals") {
+      json(res, 200, { approvals: approvals.list() });
+      return true;
+    }
+    const approvalAction = /^\/api\/approvals\/([^/]+)\/(approve|deny)$/.exec(pathname);
+    if (method === "POST" && approvalAction) {
+      const approvalId = decodeURIComponent(approvalAction[1]);
+      if (approvalAction[2] === "deny") {
+        const denied = approvals.deny(approvalId);
+        json(res, 200, { ok: true, denied: true, approvalId: denied.id });
+        return true;
+      }
+      const approval = approvals.take(approvalId);
+      const pane = paneById(approval.pane);
+      writePaneBody(pane, approval.body);
+      json(res, 200, {
+        ok: true,
+        ran: true,
+        approvalId: approval.id,
+        scriptletId: approval.scriptletId,
+        pane: approval.pane,
+      });
       return true;
     }
 
@@ -842,10 +1039,74 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       return true;
     }
 
+    /**
+     * A pane owns a live CoreBridge buffer. `offset` selects a window, `limit`
+     * defaults to 500 and is clamped to 2000. `truncated` is true when the
+     * window omits either earlier lines (offset > 0) or later lines.
+     */
+    const bufferWindow = (pane: PaneRecord): ReturnType<typeof sliceBuffer> => {
+      const all = pane.bridge.bufferLines().map((line) => line.toString("utf8"));
+      const offset = queryInteger(url, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
+      const limit = queryInteger(url, "limit", BUFFER_DEFAULT_LIMIT, 1, BUFFER_MAX_LIMIT);
+      if (offset > all.length) {
+        throw new TermError(
+          "E_BUFFER_RANGE",
+          `offset ${offset} is past the end of ${all.length} buffered line(s)`,
+          { status: 416, details: { total: all.length, offset } },
+        );
+      }
+      return sliceBuffer(pane.id, all, offset, clampBufferLimit(limit));
+    };
+
     if (method === "GET" && pathname === "/api/buffer") {
       const pane = paneById(url.searchParams.get("pane"));
-      const lines = pane.bridge.bufferLines().map((line) => line.toString("utf8"));
-      json(res, 200, { pane: pane.id, lines });
+      const slice = bufferWindow(pane);
+      json(res, 200, {
+        pane: pane.id,
+        lines: slice.lines,
+        total: slice.total,
+        truncated: slice.truncated,
+      });
+      return true;
+    }
+    if (method === "GET" && pathname === "/api/buffer/export") {
+      const pane = paneById(url.searchParams.get("pane"));
+      const slice = bufferWindow(pane);
+      const format = url.searchParams.get("format") ?? "txt";
+      if (format !== "txt" && format !== "json" && format !== "html") {
+        throw new TermError("E_HTTP_BODY", "format must be txt, json or html", { status: 400 });
+      }
+      const metadata = {
+        "x-sure-term-total": String(slice.total),
+        "x-sure-term-lines": String(slice.lines.length),
+        "x-sure-term-offset": String(slice.offset),
+        "x-sure-term-truncated": String(slice.truncated),
+      };
+      if (format === "json") {
+        text(
+          res,
+          200,
+          JSON.stringify({
+            pane: pane.id,
+            lines: slice.lines,
+            total: slice.total,
+            truncated: slice.truncated,
+          }),
+          "application/json; charset=utf-8",
+          metadata,
+        );
+        return true;
+      }
+      if (format === "html") {
+        const html = renderBufferDocument(slice);
+        text(res, 200, html, "text/html; charset=utf-8", metadata);
+        return true;
+      }
+      const notice = slice.truncated
+        ? `\n@truncated_notice: showing ${slice.lines.length} of ${slice.total} line(s) from offset ${slice.offset}.\n`
+        : "";
+      const body = `${slice.lines.length === 0 ? "" : `${slice.lines.join("\n")}\n`}${notice}`;
+      text(res, 200, body, "text/plain; charset=utf-8", metadata);
       return true;
     }
     if (method === "POST" && pathname === "/api/buffer/clear") {
@@ -912,7 +1173,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         }
         const socket: SocketState = {
           id: randomSocketId(),
-          sends: new Set(),
+          send: null,
           panes: new Set(),
           greeted: false,
         };
@@ -922,7 +1183,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       onWsMessage: async ({ data, isBinary, context, send }) => {
         const socket = context as SocketState;
         if (socket === undefined || !sockets.has(socket.id)) return;
-        socket.sends.add(send);
+        socket.send = send;
         if (isBinary) {
           send({ type: "error", code: "invalid", status: 400, message: "binary client frames are not supported" });
           return;
@@ -947,6 +1208,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
           send({ type: "status", socket: socket.id });
         }
 
+        if (message.type === "hello") return;
+
         if (message.type === "write") {
           let pane: PaneRecord;
           try {
@@ -963,6 +1226,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
                 type: "error",
                 code: "stale",
                 status: 409,
+                pane: pane.id,
                 expected: error.expected,
                 got: error.got,
               });
@@ -1034,9 +1298,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
             if (decoded.kind !== "group" || decoded.pane !== group) {
               throw new TermError("E_FRAME_INVALID", "group did not round-trip", { status: 400 });
             }
-            for (const target of sockets.values()) {
-              for (const targetSend of target.sends) targetSend(frame);
-            }
+            for (const target of sockets.values()) target.send?.(frame);
           } catch {
             send({ type: "error", code: "invalid", status: 400, message: "group failed" });
           }

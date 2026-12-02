@@ -4,7 +4,8 @@
 
 The M2 command line for `sure-agent-term`. It opens the local SQLite store,
 drives the loopback host server and is the entry point bundled into the
-single-file SEA build.
+single-file SEA build. `serve --ui` now serves the M3a console shell from
+`ui/dist`.
 
 ```bash
 sure-agent-term --version
@@ -29,12 +30,16 @@ The vault passphrase comes from `SURE_TERM_VAULT_PASSPHRASE` or
 file. No passphrase, key value or token is accepted as a normal argv flag,
 printed or logged; `key list` returns names and a mask only.
 
-## M2 boundary
+## M2/M3a boundary
 
-`serve --ui` serves the static M2 status page in `ui/` and the binary relay.
-The CRT console (xterm) is M3; the page says so instead of pretending to be a
-terminal. `node-pty` is optional: the packaged SEA falls back to the POSIX
-`script` PTY and reports `E_PTY_UNAVAILABLE` when neither exists.
+`serve --ui` serves the M3a console shell from `ui/dist` and the binary relay.
+The shell supports local-admin login, authenticated `GET /api/config`, one relay
+socket and 1/2/4 xterm panes with themes and bounded reconnect. M3b-1 adds the
+live buffer, dual clipboard and print/export; CRUD drawers, scriptlet approval
+and the updater UI are M3b-2; the full Playwright matrix is M3c. The shell does
+not claim those features.
+`node-pty` is optional: the packaged SEA falls back to the POSIX `script` PTY
+and reports `E_PTY_UNAVAILABLE` when neither exists.
 
 The packed binary is produced by `npm run package` (`sure-pack.json`), and
 `npm run bench:cold` measures it. The shared updater helper owns the swap;

@@ -467,6 +467,14 @@ export class TermStore {
       return rows.map(asScriptlet);
     },
 
+    get: (id: number): ScriptletRecord | null => {
+      if (!Number.isInteger(id)) {
+        throw new TermError("E_STORE_INVALID", "scriptlet id must be an integer");
+      }
+      const row = this.#live().prepare("SELECT * FROM scriptlets WHERE id = ?").get(id);
+      return row ? asScriptlet(row) : null;
+    },
+
     remove: (id: number): boolean => {
       if (!Number.isInteger(id)) {
         throw new TermError("E_STORE_INVALID", "scriptlet id must be an integer");

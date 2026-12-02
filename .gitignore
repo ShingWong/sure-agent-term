@@ -1,5 +1,6 @@
 node_modules/
 dist/
+ui/dist/
 *.tsbuildinfo
 .DS_Store
 *.log
@@ -9,3 +10,9 @@ dist/
 
 # Local Positronic brain (per-checkout memory)
 .positronic/
+
+# Build-time generated client components (sure-factor)
+ui/src/generated/
+
+# Python bytecode from the M3c browser matrix
+e2e/__pycache__/

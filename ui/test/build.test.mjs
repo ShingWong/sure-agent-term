@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+// Build-output contract for ui/dist. `npm run build` (or build:ui) must run
+// before this suite, like the host and CLI suites that import dist.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const DIST = join(ROOT, "dist");
+const THEMES = [
+  "positronic",
+  "nord",
+  "forest",
+  "dracula",
+  "dark",
+  "vision-system",
+  "vision-atkinson",
+];
+
+test("build:ui emits the HTML, JS, CSS and every theme stylesheet", () => {
+  for (const file of ["index.html", "app.js", "app.css"]) {
+    const path = join(DIST, file);
+    assert.equal(existsSync(path), true, `missing ${path}; run npm run build:ui`);
+    assert.ok(statSync(path).size > 0, `${file} is empty`);
+  }
+  const index = readFileSync(join(DIST, "index.html"), "utf8");
+  assert.match(index, /sure-console/);
+  assert.match(index, /\.\/app\.js/);
+  assert.match(index, /\.\/app\.css/);
+  assert.match(index, /id="theme-link"/);
+  assert.ok(Buffer.byteLength(index) > 1024, "the cold gate needs a body over 1 KiB");
+
+  const themes = readdirSync(join(DIST, "themes")).filter((name) => name.endsWith(".css"));
+  assert.deepEqual(themes.sort(), THEMES.map((theme) => `${theme}.css`).sort());
+  for (const theme of THEMES) {
+    const css = readFileSync(join(DIST, "themes", `${theme}.css`), "utf8");
+    assert.match(css, /sure-console/, `${theme}.css is missing the console layer`);
+    assert.match(css, /--bg:/, `${theme}.css is missing theme tokens`);
+  }
+
+  const app = readFileSync(join(DIST, "app.js"), "utf8");
+  assert.match(app, /WebSocket/);
+  assert.match(app, /SureAgentAddon|sure-agent/);
+  // The CRUD forms/tables and settings drawer come from the generated
+  // sure-factor modules and the catalog class contract.
+  assert.match(app, /sure-form__field/);
+  assert.match(app, /sure-form__error/);
+  assert.match(app, /sure-table__cell/);
+  assert.match(app, /sure-settings__tab/);
+  assert.match(app, /sure-menu__badge/);
+  assert.match(index, /sure-search__input/);
+  assert.match(index, /id="settings-overlay"/);
+  assert.match(index, /sure-settings__panel/);
+  assert.match(index, /id="approval-modal"/);
+  assert.match(index, /id="update-confirm"/);
+  const appCss = readFileSync(join(DIST, "app.css"), "utf8");
+  assert.match(appCss, /\.xterm/);
+  assert.match(appCss, /sure-settings__layout/);
+  assert.match(
+    appCss,
+    /dialog\.sure-dialog:not\(\[open\]\)\s*\{[^}]*display:\s*none/,
+    "closed native dialogs must not render in flow",
+  );
+});

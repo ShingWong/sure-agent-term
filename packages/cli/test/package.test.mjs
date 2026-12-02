@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // SEA packaging smoke: build the real single-file CLI once with sure-pack,
 // copy it outside the checkout (no node_modules), and prove --version/doctor,
-// the status page, the /__update auth gate and the cold-start budget.
+// the console shell, the /__update auth gate and the cold-start budget.
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -59,7 +59,7 @@ function envFor(extra = {}) {
 test("the standalone binary answers --version without a checkout", () => {
   const result = spawnSync(binary, ["--version"], { cwd: isolated, encoding: "utf8", env: envFor() });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout.trim(), /^0\.2\.0/);
+  assert.match(result.stdout.trim(), /^0\.3\.0/);
 });
 
 test("the standalone binary runs doctor with the script PTY fallback", () => {
@@ -70,7 +70,7 @@ test("the standalone binary runs doctor with the script PTY fallback", () => {
   assert.doesNotMatch(result.stdout, /FAIL/);
 });
 
-test("a flag-only launch serves the status page and protects /__update", async (t) => {
+test("a flag-only launch serves the console shell and protects /__update", async (t) => {
   const env = envFor();
   const child = spawn(binary, ["--no-open", "--port", "0", "--relay-port", "0"], {
     cwd: isolated,
@@ -111,8 +111,8 @@ test("a flag-only launch serves the status page and protects /__update", async (
   const page = await fetch(`${url}/`);
   const body = await page.text();
   assert.equal(page.status, 200);
-  assert.ok(Buffer.byteLength(body) > 1024, `status page was ${Buffer.byteLength(body)} bytes`);
-  assert.match(body, /M2 host is running/);
+  assert.ok(Buffer.byteLength(body) > 1024, `console page was ${Buffer.byteLength(body)} bytes`);
+  assert.match(body, /sure-console/);
 
   const health = await fetch(`${url}/api/health`);
   assert.equal(health.status, 200);

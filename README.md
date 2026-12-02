@@ -4,35 +4,55 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 (v0.2.0).** The repository foundation, gates, docs, the
-zero-I/O core with A1 tests, the host-side security/port foundation (SQLite
-store, encrypted vault, local auth, write fencing, PTY, SSH and a deterministic
-fake brain), the loopback host server (HTTP API, cookie/Origin auth, core
-bridge, binary WebSocket relay), the full CLI, the `/__update` boundary and the
-single-file SEA package are implemented and tested. The CRT console UI is M3
-(v0.3.0); real federation and Playwright E2E are M4 (v0.4.0).
+**Status: M0 + M1 + M2 + M3 (version 0.3.0).**
+The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
+host-side security/port foundation (SQLite store, encrypted vault, local auth,
+write fencing, PTY, SSH and a deterministic fake brain), the loopback host
+server (HTTP API, cookie/Origin auth, core bridge, binary WebSocket relay), the
+full CLI, the `/__update` boundary and the single-file SEA package are
+implemented and tested. M3a adds the browser shell: local-admin login,
+authenticated `GET /api/config`, one relay socket, 1/2/4 xterm panes, FIT
+resize, OSC 133/52 forwarding, themes and bounded reconnect. M3b-1 adds the
+live-pane buffer API, dual-buffer clipboard (PRIMARY/CLIPBOARD, OSC 52, smart
+Ctrl+C, middle-click, multi-line confirmation), toolbar Copy/Clear/Export/Print,
+sure-document printable HTML and status routing. M3b-2 adds the settings drawer
+and CRUD forms, the real scriptlet approval API/UI and the updater panel. M3c
+adds the committed Playwright matrix in `e2e/` and the 0.3.0 release candidate:
+login, panes, clipboard, print/export, approvals, updates, reconnect and
+shutdown against the real host. Real federation and the SSH UX are M4.
 
 ## Packages
 
 | Package | Status | Purpose |
 | --- | --- | --- |
 | `@shing.wong/sure-agent-term-core` | M1 | AssemblyScript core: frame codec, OSC 133/52, bounded output buffer, scriptlet FSM, `sure_*` ABI v1 |
-| `@shing.wong/sure-agent-term-host-node` | M2 | `TermStore`, `Vault`, `TermAuth`, `WriteFence`, `createPtyPort`, `createSshPort`, `FakeBrain`, `CoreBridge`, `startHostServer` and the self-update boundary |
+| `@shing.wong/sure-agent-term-host-node` | M2 | `TermStore`, `Vault`, `TermAuth`, `WriteFence`, `createPtyPort`, `createSshPort`, `FakeBrain`, `CoreBridge`, `ApprovalStore`, `startHostServer` and the self-update boundary |
 | `@shing.wong/sure-agent-term-cli` | M2 | `serve`, `doctor`, hosts/groups, vault keys, scriptlets, the bounded buffer, the `--agent` JSON envelope and `apply-update` |
 
-`ui/index.html` is the M2 status page: it explains that the host is running,
-links `/api/health` and carries the CRT class names as placeholders. It is not
-a terminal; xterm and the pane tree arrive in M3.
+`ui/` is the M3a/M3b browser shell. `ui/index.html` is the source template;
+the build writes `ui/dist/index.html`, `ui/dist/app.js`, `ui/dist/app.css` and
+seven theme stylesheets from Sure UI's `compose({ theme, console: true })`. Each
+pane is a real xterm 6 instance with the FIT addon and the local
+`SureAgentAddon` (OSC 133/52 forwarding). The shell logs in against
+`/api/auth/login`, fetches `/api/config`, opens the binary relay and creates
+local panes through `POST /api/panes`. M3b-1 wires the live buffer, dual-buffer
+clipboard, exports and print. M3b-2 adds one settings drawer (Theme, Clipboard,
+Scriptlets/approvals, Hosts/Groups, Keys/Vault, Updates), generated
+`sure-form__*`/`sure-table__*` CRUD panels, the scriptlet approve/deny modal and
+the updater panel. The CRUD forms and tables are generated at build time by
+`generateClientComponent` from a small synthetic schema; `ui/src/generated` is
+produced by `npm run build:ui` and is not committed. Key values are write-only
+and masked; the vault passphrase stays in the form input and is cleared.
 
 `dist/sure-agent-term` is the packaged single-file CLI (`npm run package`). It
-embeds the core and UI, serves the status page and the relay, and carries the
+embeds the core and `ui/dist`, serves the shell and the relay, and carries the
 same verbs as the source CLI.
 
 ## Quick start
 
 ```bash
 npm install
-npm run build
+npm run build          # includes npm run build:ui -> ui/dist
 npm test
 npm run verify:docs
 npm run package
@@ -55,8 +75,8 @@ with `--no-open --port 0 --relay-port 0`, requires a first response body over
 ## Packaging and updates
 
 `sure-pack.json` fixes the app name, entry (`packages/cli/src/index.ts`), UI
-directory, core wasm, output path and environment names. `node-pty` is
-deliberately **external**: the guarded dynamic import falls back to the POSIX
+directory (`ui/dist`), core wasm, output path and environment names. `node-pty`
+is deliberately **external**: the guarded dynamic import falls back to the POSIX
 `script` PTY inside the SEA, so a missing native addon never breaks startup.
 A truly bundled native `node-pty` remains a follow-up; the standalone binary
 reports `script fallback (…)` in `doctor`.
@@ -69,20 +89,29 @@ checkout (execPath is `node`) may check and download but `apply` refuses with
 
 ## Gates
 
-- `npm run verify` — build every workspace in dependency order, run the core,
-  host and CLI suites, check docs.
+- `npm run verify` — build every workspace in dependency order plus `build:ui`,
+  run the core, host, CLI and UI helper suites, check docs.
 - `npm test` — `node --test` over `packages/core/test`,
-  `packages/host-node/test` and `packages/cli/test` (run `npm run build` first:
-  the suites import `dist`). The CLI suite includes a real SEA package and a
+  `packages/host-node/test`, `packages/cli/test` and `ui/test` (run
+  `npm run build` first: the host/CLI suites import `dist` and the UI build
+  test reads `ui/dist`). The CLI suite includes a real SEA package and a
   standalone smoke from a directory without the checkout.
+- `npm run build:ui` — esbuild bundle, HTML copy and seven generated themes in
+  `ui/dist` (gitignored; CI builds it).
 - `npm run verify:docs` — orphan docs plus `--base <ref>` currency mapping.
 - `npm run package` — `sure-pack` produces `dist/sure-agent-term`.
 - `npm run bench:cold` — packages and measures the real binary.
 - `.github/workflows/ci-gate.yml` — pinned reusable structural and full-history
   security gate. The private filter list is supplied by
   `SURE_SECURITY_TOKEN`; without it, only public rules run.
-- `.github/workflows/ci.yml` — Node 22, `npm ci`, `npm run verify` and
-  `npm run bench:cold`.
+- `python3 e2e/run_tests.py` — the committed browser matrix. It starts the real
+  CLI host with a temporary home and a loopback mock update manifest, drives
+  Chromium through `sure-web-testing`'s `BrowserManager` and always stops the
+  host, browser and manifest server. See [`e2e/README.md`](e2e/README.md).
+- `.github/workflows/ci.yml` — the existing Node 22 verify/bench job plus an
+  `e2e` job: Node 22, Python 3.12, Playwright Chromium, a pinned
+  `sure-web-testing` commit, `npm ci && npm run build`, then
+  `python3 e2e/run_tests.py`.
 
 There is intentionally **no** `security:scan` npm script and no vendored copy
 of the AGPL scanner. Run the external gate locally exactly as documented in
@@ -96,7 +125,10 @@ Start at [`docs/index.md`](docs/index.md). The contract documents are
 `docs/abi.md` (exports and frame format), `docs/errors.md` (every `E_*` code),
 `docs/keybindings.md` and `docs/plan-agent-term.md` (M0–M4 roadmap). The CLI,
 packaging and update decisions are ADR-021…ADR-024 in `docs/design.md`; the
-server and relay are ADR-016…ADR-020.
+server and relay are ADR-016…ADR-020; the M3a UI build, shell and WebSocket
+client are ADR-025…ADR-026; the M3b-1 live buffer, clipboard and print are
+ADR-027; the M3b-2 approval API, generated CRUD/settings UI and updater panel
+are ADR-028…ADR-030; the M3c browser matrix and release evidence are ADR-031.
 
 ## Licence
 

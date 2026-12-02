@@ -2,47 +2,152 @@
 
 # UI
 
-`index.html` is the M2 status page (v0.2.0). It is served by `serve --ui` and
-used by the cold-start gate: it explains that the host is running, links
-`/api/health`, and carries the CRT class names (`.crt-console`, `.crt-pane`,
-`.crt-status`, `.crt-meta`) as placeholders. It is **not** a terminal and owns
-no session. M3 replaces it with the real console.
+`ui/` is the M3a/M3b/M3c browser shell (version 0.3.0). It is a real terminal
+surface, not the old M2 status page: login, authenticated config, a single relay
+socket, 1/2/4 xterm panes, the live buffer/clipboard/print work and the M3b-2
+settings/CRUD drawer. `ui/index.html` is the source template; `ui/dist` is the
+built output embedded by `sure-pack`.
 
-## Target (M3)
+## Build
 
-- **Terminal surface:** `@xterm/xterm` 6 with `@xterm/addon-fit` 0.11 per pane.
-- **Addon:** `SureAgentAddon` lives in this repository. It renders agent
-  metadata, command status and OSC 133 boundaries on top of xterm. It does not
-  fork xterm or add product logic to a generic package.
-- **Console layer:** a CRT-styled console around the pane tree, built from
-  `@shing.wong/sure-ui` primitives plus `sure-state`, `sure-store`,
-  `sure-factor`, `sure-gentic` and `sure-document`.
-- **Panes:** a tree of terminal panes with focus, split, resize and close.
-  Keyboard behaviour is the contract in `../docs/keybindings.md`; implement it
-  rather than inventing bindings.
-- **Document components:** `document-keyvalue`, `document-table` and
-  `document-totals` come from
-  `@shing.wong/sure-store/components/document-*.yaml` and are passed to
-  sure-factor via `GenerateOptions.componentDefinition`. They are not in
-  sure-factor's catalog.
-- **Toolbar shortcuts:** use sure-factor 0.6.3 `horizontal-icon-menu`.
-- **State:** sure-state 0.1.10's event bus is the closed union
-  `action | error | slow | sync | push`; auth denial is `error` with
-  `kind: "auth:denied"`. Buffer and command notifications are `ActionRecord`
-  payloads.
-- **Updates:** the UI triggers `/__update`; the host owns `createSelfUpdater`
-  and the `.old` swap. The UI never renames a binary.
+```bash
+npm run build:ui   # or npm run build
+```
 
-## Non-goals for M3
+`scripts/build-ui.mjs` uses the root esbuild to produce:
 
-- No PTY implementation in the browser. The host owns processes.
-- No SSH or vault UI before their host ports are real.
-- No real brain adapter. The deterministic `FakeBrainPort` is enough for UI
-  development.
-- No product logic in `sure-ui`, `sure-store`, `sure-factor` or xterm.
+- `ui/dist/index.html` (copied from `ui/index.html`)
+- `ui/dist/app.js` (xterm 6, FIT 0.11, the shell and the Sure UI notification
+  runtime)
+- `ui/dist/app.css` (xterm CSS plus the unlayered shell CSS)
+- `ui/dist/themes/{positronic,nord,forest,dracula,dark,vision-system,vision-atkinson}.css`
+  from `@shing.wong/sure-ui/compose` with `console: true`
 
-## Gate for M3
+`ui/dist` is gitignored. The CLI default is `ui/dist`; `--ui-dir` and
+`SURE_TERM_UI_DIR` still override it.
 
-Playwright E2E (M4) covers launch, split, type, resize, copy/paste, approve/deny,
-reconnect and shutdown. The cold-start gate continues to use the real packaged
-CLI and keeps the 350 ms median budget.
+## M3a shell
+
+- **Login:** `POST /api/auth/login`, HttpOnly cookie. A 401 whose
+  `details.adminConfigured` is false tells the user to set
+  `SURE_TERM_ADMIN_EMAIL`/`SURE_TERM_ADMIN_PASSWORD`; a wrong password stays a
+  plain denial.
+- **Config:** authenticated `GET /api/config` returns `uiUrl`, `relayUrl`,
+  `version`, `build` and `coreAbi`.
+- **Transport:** one WebSocket to the relay on the UI hostname. The shell sends
+  `{type:"hello"}`, reads `{type:"status", socket}`, then creates local panes
+  with `POST /api/panes {kind:"local", cols, rows, socketId}`.
+- **Frames:** binary `0x00 <pane> <bytes>` writes to the matching xterm;
+  `0x01`/`0x02` are decoded and reported. Input is base64 `write` with a
+  per-pane sequence starting at 1; `stale` resyncs and retries once.
+- **Panes:** `.sure-pane-grid[data-layout="1x1|2x1|2x2"]`; 1, 2 and 4 panes are
+  real, with FIT resize and focus.
+- **Toolbar:** `.sure-menu__item` buttons follow the sure-factor 0.6.3
+  `"<Description> (<Shortcut>)"` contract. Copy Whole, Clear, Export, Print
+  Screen, Print Buffer, theme switching, layout and Logout are real handlers.
+- **Addon:** `SureAgentAddon` implements `ITerminalAddon` and forwards OSC
+  133/52 events. It does not fork xterm and has no runtime dependency.
+
+## M3b-1 clipboard, buffer and print
+
+- **Live buffer:** `GET /api/buffer?pane=&offset=&limit=` returns
+  `{pane,lines,total,truncated}` (default 500, ceiling 2000);
+  `POST /api/buffer/clear {pane}` clears one pane;
+  `GET /api/buffer/export?pane=&format=txt|json|html` returns a bounded window.
+  An offset past the end is `E_BUFFER_RANGE` (416).
+- **Dual clipboard:** `ClipboardState` keeps PRIMARY and CLIPBOARD independent.
+  Selection and OSC 52 `p` update PRIMARY; smart Ctrl+C (selection -> copy,
+  no selection -> `\x03`), Ctrl+Shift+C and OSC 52 `c` update CLIPBOARD.
+  Middle-click pastes PRIMARY; Ctrl+Shift+V/Shift+Insert paste CLIPBOARD. The
+  toolbar "PuTTY" checkbox sets `syncPrimaryToClipboard`.
+- **Paste safety:** multi-line paste requires confirmation
+  (`E_PASTE_MULTILINE`) unless remembered for the session. When
+  `navigator.clipboard` is unavailable (LAN HTTP) or denied, a `<textarea>`
+  dialog accepts the paste manually. Copy uses the Clipboard API, then a hidden
+  textarea/`execCommand` fallback. No `alert()`, `innerHTML` or HTML sink is
+  used for clipboard data.
+- **Print/export:** `ui/src/print.ts` builds a sure-document layout (Letter,
+  50 rows per sheet, `@truncated_notice` when bounded) and `renderDocument`
+  produces printable HTML. Print Screen uses the visible xterm viewport; Print
+  Buffer fetches the host live-buffer HTML (default 500, ceiling 2000). The
+  document is written to an iframe `srcdoc` and `contentWindow.print()` is
+  called. Downloads use Blob/object URLs and revoke them.
+- **Status routing:** WS link states update `.sure-console__status` and the
+  sure-ui `statusBar`; OSC 133 `D;0` is a 4-second success toast; `D;1+` is a
+  sticky `sidePanel` item with pane/exit code and an explicit brain-recall
+  placeholder; `E_BUFFER_LIMIT`/507, stale resync and malformed OSC 52 use
+  toasts or the inline status.
+
+## M3b-2 settings, CRUD, approvals and updater
+
+- **Build-time generation:** `scripts/generate-client-components.mjs` declares a
+  small synthetic host/group/key/scriptlet schema and calls sure-factor 0.6.3
+  `generateClientComponent` for the catalog `form` and `data-table` entries.
+  `scripts/build-ui.mjs` runs it before esbuild; `ui/src/generated/` is
+  gitignored. The generated form supplies `sure-form__*` labels, controls,
+  help/error rows and inline errors; the table supplies `sure-table__*` cells.
+- **Drawer:** the `settings` catalog classes (`sure-dialog-overlay`,
+  `sure-dialog`, `sure-settings__nav`, `sure-settings__panel`) with a
+  `sure-menu` tab list and six sections: Theme, Clipboard,
+  Scriptlets/approvals, Hosts & Groups, Keys/Vault, Updates. sure-ui 0.3.9 has
+  no `sure-settings__*` layout rules, so `app.css` adds only the drawer grid,
+  search row and action spacing around those catalog names.
+- **Resources:** hosts add/list/remove; groups add/list/add-host/remove-host;
+  keys list masked names, set via the vault passphrase prompt plus
+  `PUT /api/keys/:name`, and remove; scriptlets add/list/remove/Run. The lists
+  use the generated tables plus the catalog `search-filter`
+  (`sure-search__*`) input.
+- **Approval UI:** the toolbar Approvals item carries a `sure-menu__badge`
+  count and the `"<Description> (<Shortcut>)"` title/aria-label. A semi-auto
+  run opens a name/pane-only modal whose Approve/Deny calls the host API; an
+  `auto` run writes immediately and shows a toast. `E_CONFIRM` is a pending
+  approval, never an error. The scriptlet body is dropped by the UI parser and
+  never appears in state, logs or toasts.
+- **Vault:** the passphrase is used for `POST /api/vault/unlock`, cleared from
+  the input in `finally`, never stored or logged, and the vault is locked on
+  logout. Key values are write-only; only masked names are listed.
+- **Updates:** Settings → Updates calls authenticated `GET /__update`, shows
+  current/latest/available plus configured/unconfigured state, and posts
+  download/apply with `x-sure-term: 1`. Apply always opens an explicit
+  confirmation first. A source-run refusal is an explanatory message, not a
+  crash. No update URL is hardcoded or kept in UI state.
+
+## Browser permission limits
+
+The Clipboard API is only available in a secure context (HTTPS or
+`localhost`/`127.0.0.1`). A LAN HTTP origin may see `navigator.clipboard` as
+undefined or reject reads/writes; the shell then uses the textarea fallback and
+reports the limitation rather than silently dropping data. Browsers do not
+expose the X11 PRIMARY selection through the Clipboard API, so PRIMARY is
+maintained in shell state and mirrored to the system clipboard only in PuTTY
+mode (where the browser permits it). `Shift`+drag selection bypasses remote
+mouse capture where xterm 6 supports it; the terminal remains the source of
+truth.
+
+## M3c browser proof
+
+- `e2e/` runs the real host and drives this UI through Chromium via
+  `sure-web-testing`'s `BrowserManager` (ADR-031). It covers login, 1/2/4 panes,
+  focus, FIT resize, selection/copy, paste and the fallback, print/export,
+  approvals, updates, reconnect and logout.
+- The matrix caught the Print Screen viewport bug: xterm 6 keeps the viewport
+  height on `Terminal.rows`, not on `IBuffer`. `visibleBufferLines` now takes
+  that value explicitly.
+
+## Non-goals in M3
+
+- No scrollback search or fully keyboard-only management flow in the committed
+  v0.3.0 matrix; both are recorded as post-M3 follow-ups, not claimed.
+- No PTY implementation in the browser; the host owns processes.
+- No product logic in `sure-ui`, `sure-factor` or xterm.
+- No scriptlet body display, key value display or passphrase persistence.
+- No automatic update apply; the source-run refusal is never bypassed.
+
+## Tests
+
+`ui/test/*.test.mjs` covers frame decoding, base64, sequences/resync, pane
+layout, menu labels, the relay URL, clipboard/print actions, the CRUD form
+state, the settings/approval/updater state and the Print Screen viewport shape;
+`build.test.mjs` checks the
+emitted artifacts, the generated sure-form/sure-table/settings markup and the
+closed-dialog rule. They run under `node --test` without a browser.

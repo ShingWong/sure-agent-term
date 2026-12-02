@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // sure-agent-term CLI: the Node host (packages/host-node) with a stable verb
-// surface for M2. It serves the M2 status page and the binary relay, manages
-// hosts/groups/keys/scriptlets in the local store, exports a bounded core
-// buffer and delegates `apply-update` to the shared updater helper.
+// surface for M2. It serves the M3a console shell and the binary relay,
+// manages hosts/groups/keys/scriptlets in the local store, exports a bounded
+// core buffer and delegates `apply-update` to the shared updater helper.
 //
 // Secrets never travel through argv: vault passphrases come from
 // SURE_TERM_VAULT_PASSPHRASE or --passphrase-stdin, and key/scriptlet bodies
@@ -45,7 +45,7 @@ commands:
                                            vault and update configuration
   serve --ui [--port <n>] [--relay-port <n>] [--host <addr>]
              [--ui-dir <path>] [--no-open]
-                                           serve the M2 status page and the
+                                           serve the M3a console shell and the
                                            binary WebSocket relay (loopback)
   host add <name> [--kind local|ssh] [--address <addr>]
                   [--port <n>] [--username <user>]
@@ -418,10 +418,10 @@ function printDoctor(result: { checks: DoctorCheck[]; failures: number }): void 
 
 function candidateUiDirs(env: NodeJS.ProcessEnv): string[] {
   const dirs: string[] = [];
-  dirs.push(resolve(process.cwd(), "ui"));
+  dirs.push(resolve(process.cwd(), "ui", "dist"));
   const here = dirname(fileURLToPath(import.meta.url));
   // packages/cli/src or packages/cli/dist -> repository root.
-  dirs.push(resolve(here, "..", "..", "..", "ui"));
+  dirs.push(resolve(here, "..", "..", "..", "ui", "dist"));
   const configured = env.SURE_TERM_UI_DIR;
   if (typeof configured === "string" && configured.length > 0) dirs.push(resolve(configured));
   return dirs;
@@ -435,7 +435,7 @@ function resolveUiDir(flags: Flags, env: NodeJS.ProcessEnv): string {
   for (const candidate of candidateUiDirs(env)) {
     if (existsSync(join(candidate, "index.html"))) return candidate;
   }
-  return resolve(process.cwd(), "ui");
+  return resolve(process.cwd(), "ui", "dist");
 }
 
 function updateOptions(env: NodeJS.ProcessEnv): TermUpdateOptions {
@@ -457,7 +457,7 @@ async function serve(flags: Flags, ctx: Context): Promise<void> {
       2,
     );
   }
-  if (!bool(flags, "ui")) failUsage("serve needs --ui (the M2 status page and relay)");
+  if (!bool(flags, "ui")) failUsage("serve needs --ui (the M3a console shell and relay)");
   const port = portOf(flags, "port", 8798);
   const relayPort = portOf(flags, "relay-port", 8797);
   const host = str(flags, "host") ?? "127.0.0.1";
@@ -465,7 +465,7 @@ async function serve(flags: Flags, ctx: Context): Promise<void> {
   if (!existsSync(join(uiDir, "index.html"))) {
     throw new CliError(
       "E_CLI_UI",
-      `no ui/index.html at ${uiDir}; pass --ui-dir <path> or set SURE_TERM_UI_DIR`,
+      `no ui/dist/index.html at ${uiDir}; run npm run build:ui, pass --ui-dir <path> or set SURE_TERM_UI_DIR`,
     );
   }
 
@@ -731,11 +731,15 @@ async function scriptletAdd(flags: Flags, ctx: Context): Promise<unknown> {
   const name = flags.positional[0];
   if (name === undefined) failUsage("scriptlet add needs a name");
   const body = await scriptletBody(flags, ctx);
+  const mode = str(flags, "mode") ?? "semi-auto";
+  if (mode !== "semi-auto" && mode !== "auto") {
+    failUsage("scriptlet --mode must be 'semi-auto' or 'auto'");
+  }
   const store = openStore(ctx.env);
   try {
     const scriptlet = store.scriptlets.add({
       name,
-      mode: str(flags, "mode") ?? "manual",
+      mode,
       body,
     });
     if (!ctx.json) console.log(`added scriptlet ${scriptlet.id}: ${scriptlet.name} (${scriptlet.mode})`);

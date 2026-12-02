@@ -123,6 +123,11 @@ export class TermAuth {
     return new TermAuth(adapter, adminEmail);
   }
 
+  /** True when SURE_TERM_ADMIN_EMAIL was set at bootstrap time. */
+  get adminConfigured(): boolean {
+    return this.#adminEmail !== null;
+  }
+
   /** True when the identity is the bootstrapped local admin. */
   #isAdmin(identity: Identity | null): boolean {
     if (identity === null || this.#adminEmail === null) return false;

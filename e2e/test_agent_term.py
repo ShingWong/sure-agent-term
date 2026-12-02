@@ -1,0 +1,607 @@
+# SPDX-License-Identifier: MIT
+"""Committed, deterministic browser matrix for sure-agent-term (M3c).
+
+The runner owns process startup/teardown; this module only drives the UI once
+through ``sure-web-testing``'s ``BrowserManager``. The same login is reused for
+every step because the host's simple-auth adapter rate-limits repeated logins.
+
+No external network is used: the host, relay, release manifest, payload and
+download directory all live under the runner's temporary tree.
+"""
+
+from __future__ import annotations
+
+import glob
+import json
+import os
+import time
+
+UI_URL = os.environ["SURE_TERM_E2E_UI_URL"]
+ADMIN_EMAIL = os.environ["SURE_TERM_E2E_ADMIN_EMAIL"]
+ADMIN_PASSWORD = os.environ["SURE_TERM_E2E_ADMIN_PASSWORD"]
+UPDATE_URL = os.environ["SURE_TERM_E2E_UPDATE_URL"]
+UPDATE_SHA = os.environ["SURE_TERM_E2E_UPDATE_SHA"]
+UPDATE_BUILD = os.environ["SURE_TERM_E2E_UPDATE_BUILD"]
+DOWNLOADS = os.environ["SURE_TERM_E2E_DOWNLOADS"]
+
+CLIPBOARD_INIT = """
+window.__clipboard = { text: "", writes: [], reads: 0 };
+Object.defineProperty(navigator, "clipboard", {
+  configurable: true,
+  value: {
+    writeText: async (text) => {
+      window.__clipboard.text = text;
+      window.__clipboard.writes.push(text);
+    },
+    readText: async () => {
+      window.__clipboard.reads += 1;
+      return window.__clipboard.text;
+    },
+  },
+});
+"""
+
+PRINT_INIT = """
+window.__printCalls = [];
+window.addEventListener("message", (event) => {
+  if (event.data && event.data.__surePrint) window.__printCalls.push(event.data);
+});
+window.print = function () {
+  try { window.parent.postMessage({ __surePrint: true }, "*"); } catch (error) {}
+};
+"""
+
+SOCKET_INIT = """
+window.__sockets = [];
+const OriginalWebSocket = window.WebSocket;
+class CapturedWebSocket extends OriginalWebSocket {
+  constructor(...args) {
+    super(...args);
+    window.__sockets.push(this);
+  }
+}
+window.WebSocket = CapturedWebSocket;
+"""
+
+TOOLBAR_LABELS = {
+    "copy-whole": "Copy Whole (Ctrl+Shift+A)",
+    "clear": "Clear (Ctrl+Shift+L)",
+    "export": "Export Buffer (Ctrl+Shift+E)",
+    "print-screen": "Print Screen (Ctrl+Shift+P)",
+    "print-buffer": "Print Buffer (Ctrl+Alt+P)",
+}
+
+
+def _ok(result: dict, what: str) -> dict:
+    if result.get("status") != "ok":
+        raise AssertionError(f"{what}: {result.get('error', result)}")
+    return result
+
+
+def _ev(mgr, script: str):
+    return _ok(mgr.evaluate(script), "evaluate")["data"]["result"]
+
+
+def _poll(fn, predicate=bool, timeout: float = 10.0, interval: float = 0.1, message: str = ""):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        try:
+            last = fn()
+        except Exception as error:  # noqa: BLE001 - retry transient DOM/timeout states
+            last = error
+        if predicate(last):
+            return last
+        time.sleep(interval)
+    raise AssertionError(f"{message or 'condition not met'} (last={last!r})")
+
+
+def _body_text(mgr) -> str:
+    return _ev(mgr, "document.body.innerText")
+
+
+def _wait_body(mgr, needle: str, timeout: float = 10.0) -> str:
+    return _poll(
+        lambda: _body_text(mgr),
+        lambda text: needle in text,
+        timeout=timeout,
+        message=f"body never contained {needle!r}",
+    )
+
+
+def _api(mgr, path: str):
+    return _ev(mgr, f"fetch({json.dumps(path)}, {{credentials: 'same-origin'}}).then(r => r.json())")
+
+
+def _buffer_lines(mgr, pane_id: int):
+    body = _api(mgr, f"/api/buffer?pane={pane_id}&limit=2000")
+    return body.get("lines", [])
+
+
+def _panes(mgr):
+    return _api(mgr, "/api/panes").get("panes", [])
+
+
+def _type(mgr, page, command: str) -> None:
+    page.locator(".sure-pane.is-active .sure-pane__terminal").click()
+    page.keyboard.type(command + "\n")
+
+
+def _install_realistic_clipboard(mgr) -> None:
+    _ev(
+        mgr,
+        """
+        window.__clipboard = { text: "", writes: [], reads: 0 };
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (text) => {
+              window.__clipboard.text = text;
+              window.__clipboard.writes.push(text);
+            },
+            readText: async () => {
+              window.__clipboard.reads += 1;
+              return window.__clipboard.text;
+            },
+          },
+        });
+        true;
+        """,
+    )
+
+
+def run_all_tests(mgr) -> list[tuple[str, str, str]]:
+    results: list[tuple[str, str, str]] = []
+
+    def step(name: str, fn) -> None:
+        print(f"\n  -- {name} --")
+        try:
+            detail = fn()
+            results.append((name, "PASS", "" if detail is None else str(detail)))
+            print(f"  PASS {name}")
+        except Exception as error:  # noqa: BLE001 - report every step
+            results.append((name, "FAIL", str(error)))
+            print(f"  FAIL {name}: {error}")
+
+    page = None
+
+    def launch():
+        nonlocal page
+        _ok(mgr.launch(headless=True, viewport={"width": 1280, "height": 900}), "launch")
+        page = mgr.get_page()
+        page.add_init_script(CLIPBOARD_INIT)
+        page.add_init_script(PRINT_INIT)
+        page.add_init_script(SOCKET_INIT)
+        return "chromium headless, 1280x900"
+
+    step("launch browser", launch)
+
+    def load_login():
+        _ok(mgr.goto(UI_URL), "goto")
+        _ok(mgr.wait_for("#login-email"), "login form")
+        assert mgr.get_attribute("#login-view", "hidden")["data"]["value"] is None
+        assert _ev(mgr, "document.querySelector('#login-view').offsetParent !== null")
+        return UI_URL
+
+    step("load login view", load_login)
+
+    def sign_in():
+        _ok(mgr.fill("#login-email", ADMIN_EMAIL), "email")
+        _ok(mgr.fill("#login-password", ADMIN_PASSWORD), "password")
+        _ok(mgr.click("#login-submit"), "submit")
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#console-view').hidden === false"),
+            timeout=20,
+            message="console never opened",
+        )
+        _wait_body(mgr, "Relay connected", timeout=15)
+        assert mgr.get_attribute("#pane-grid", "data-layout")["data"]["value"] == "1x1"
+        return "one relay socket, one pane"
+
+    step("sign in", sign_in)
+
+    def toolbar_labels():
+        buttons = _ev(
+            mgr,
+            "Object.fromEntries([...document.querySelectorAll('#console-actions [data-action]')]"
+            ".map(b => [b.dataset.action, {title: b.title, aria: b.getAttribute('aria-label')}]))",
+        )
+        assert buttons["approvals"]["title"] == "Approvals (Ctrl+Shift+R)"
+        assert buttons["approvals"]["aria"] == "Approvals (Ctrl+Shift+R)"
+        for action, expected in TOOLBAR_LABELS.items():
+            assert buttons[action]["title"] == expected, (action, buttons[action])
+            assert buttons[action]["aria"] == expected, (action, buttons[action])
+        return f"{len(TOOLBAR_LABELS)} exact shortcut labels"
+
+    step("toolbar title/aria-label contract", toolbar_labels)
+
+    def pane_matrix():
+        assert len(_panes(mgr)) == 1
+        _ok(mgr.click('[data-action="panes-2"]'), "two panes")
+        _poll(lambda: len(_panes(mgr)) == 2 and len(_ev(mgr, "document.querySelectorAll('.sure-pane')")) == 2, timeout=10)
+        assert mgr.get_attribute("#pane-grid", "data-layout")["data"]["value"] == "2x1"
+        assert mgr.get_attribute("#pane-grid", "aria-label")["data"]["value"] == "2 terminal panes"
+        ids_two = [pane["id"] for pane in _panes(mgr)]
+
+        page.locator(".sure-pane").nth(1).locator(".sure-pane__terminal").click()
+        active = _ev(
+            mgr,
+            "[...document.querySelectorAll('.sure-pane')].findIndex(e => e.classList.contains('is-active'))",
+        )
+        assert active == 1, active
+        assert _ev(mgr, "document.activeElement.classList.contains('xterm-helper-textarea')")
+
+        _ok(mgr.click('[data-action="panes-4"]'), "four panes")
+        _poll(lambda: len(_panes(mgr)) == 4 and len(_ev(mgr, "document.querySelectorAll('.sure-pane')")) == 4, timeout=10)
+        assert mgr.get_attribute("#pane-grid", "data-layout")["data"]["value"] == "2x2"
+        assert mgr.get_attribute("#pane-grid", "aria-label")["data"]["value"] == "4 terminal panes"
+        ids_four = [pane["id"] for pane in _panes(mgr)]
+        assert len(set(ids_four)) == 4 and set(ids_two).issubset(ids_four)
+
+        before = {pane["id"]: (pane["cols"], pane["rows"]) for pane in _panes(mgr)}
+        page.set_viewport_size({"width": 1600, "height": 1000})
+        after = _poll(
+            lambda: {pane["id"]: (pane["cols"], pane["rows"]) for pane in _panes(mgr)},
+            lambda state: any(state[key] != before[key] for key in before),
+            timeout=10,
+            message="no pane resized",
+        )
+        statuses = _ev(mgr, "[...document.querySelectorAll('.sure-pane__status')].map(e => e.innerText)")
+        assert all(status.startswith("running ") and "×" in status for status in statuses), statuses
+
+        _ok(mgr.click('[data-action="panes-1"]'), "one pane")
+        _poll(lambda: len(_panes(mgr)) == 1 and len(_ev(mgr, "document.querySelectorAll('.sure-pane')")) == 1, timeout=10)
+        assert mgr.get_attribute("#pane-grid", "data-layout")["data"]["value"] == "1x1"
+        assert _panes(mgr)[0]["id"] == ids_four[0]
+        return f"ids 1/2/4 {ids_two}->{ids_four}, resize {before[ids_four[0]]}->{after[ids_four[0]]}"
+
+    step("1/2/4 pane creation, focus, layout and resize", pane_matrix)
+
+    def baseline_output():
+        _type(mgr, page, "printf 'EXPORT_ALPHA\\nEXPORT_BETA\\n'")
+        _poll(lambda: "EXPORT_BETA" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(), timeout=8)
+        pane_id = _panes(mgr)[0]["id"]
+        _poll(lambda: "EXPORT_ALPHA" in "\n".join(_buffer_lines(mgr, pane_id)), timeout=8)
+        return f"pane {pane_id}"
+
+    step("terminal output reaches the live buffer", baseline_output)
+
+    def clipboard_copy():
+        rows = page.locator(".sure-pane.is-active .xterm-rows > div").filter(has_text="EXPORT_ALPHA")
+        assert rows.count() >= 1
+        row = rows.last
+        box = row.bounding_box()
+        assert box is not None
+        page.mouse.move(box["x"] + 1, box["y"] + box["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * 0.6, box["y"] + box["height"] / 2, steps=10)
+        page.mouse.up()
+        page.keyboard.press("Control+Shift+C")
+        selected = _poll(
+            lambda: _ev(mgr, "window.__clipboard.text"),
+            lambda text: "PORT_ALPHA" in text or "EXPORT_ALPHA" in text,
+            message="selection was not copied",
+        )
+
+        page.locator('[data-action="copy-whole"]').click()
+        whole = _poll(
+            lambda: _ev(mgr, "window.__clipboard.text"),
+            lambda text: "EXPORT_ALPHA" in text and "EXPORT_BETA" in text,
+            message="copy whole did not capture both lines",
+        )
+        assert _ev(mgr, "window.__clipboard.writes.length") >= 2
+        return f"selection {selected[:24]!r}, whole {len(whole)} chars"
+
+    step("selection copy and Copy Whole", clipboard_copy)
+
+    def clipboard_paste():
+        _install_realistic_clipboard(mgr)
+        _ev(mgr, r"""window.__clipboard.text = "printf 'PASTED_MARKER\\n'";""")
+        page.locator(".sure-pane.is-active .sure-pane__terminal").click()
+        page.keyboard.press("Control+Shift+V")
+        page.keyboard.press("Enter")
+        _poll(lambda: "PASTED_MARKER" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(), timeout=8)
+
+        _ev(mgr, r"""window.__clipboard.text = "printf 'MULTI_A\\n'\nprintf 'MULTI_B\\n'";""")
+        page.keyboard.press("Control+Shift+V")
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#paste-confirm').open"),
+            timeout=6,
+            message="multi-line confirmation did not open",
+        )
+        assert "MULTI_A" in _ev(mgr, "document.querySelector('#paste-confirm-preview').textContent")
+        page.locator("#paste-confirm-accept").click()
+        _poll(lambda: "MULTI_B" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(), timeout=8)
+
+        _ev(
+            mgr,
+            "Object.defineProperty(navigator, 'clipboard', {configurable: true, value: undefined}); true;",
+        )
+        page.locator(".sure-pane.is-active .sure-pane__terminal").click()
+        page.keyboard.press("Control+Shift+V")
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#paste-fallback').open"),
+            timeout=6,
+            message="textarea fallback did not open",
+        )
+        page.locator("#paste-fallback-text").fill("printf 'FALLBACK_MARKER\\n'")
+        page.locator("#paste-fallback-send").click()
+        page.keyboard.press("Enter")
+        _poll(lambda: "FALLBACK_MARKER" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(), timeout=8)
+        _install_realistic_clipboard(mgr)
+        return "single, multi-line confirmation, textarea fallback"
+
+    step("clipboard paste, multi-line confirm and textarea fallback", clipboard_paste)
+
+    def relay_reconnect():
+        before = len(_panes(mgr))
+        assert before == 1
+        _ev(
+            mgr,
+            "(() => {"
+            "  const status = document.querySelector('#console-status');"
+            "  window.__statusHistory = [];"
+            "  const observer = new MutationObserver(() => window.__statusHistory.push(status.textContent));"
+            "  observer.observe(status, {childList: true, subtree: true, characterData: true});"
+            "  window.__statusObserver = observer;"
+            "  return true;"
+            "})()",
+        )
+        _ev(mgr, "window.__sockets.filter(s => s.readyState === 1).pop().close()")
+        _poll(
+            lambda: _ev(mgr, "window.__statusHistory"),
+            lambda history: any(
+                "disconnected" in text or "reconnecting" in text for text in history
+            ),
+            timeout=5,
+            message="disconnect was not shown",
+        )
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#console-status').textContent"),
+            lambda text: text == "Relay connected",
+            timeout=15,
+            message="relay did not reconnect",
+        )
+        _poll(lambda: len(_panes(mgr)) == 1, timeout=10, message="pane was not reallocated")
+        assert len(_ev(mgr, "window.__sockets")) >= 2
+        _ev(mgr, "window.__statusObserver.disconnect(); true;")
+        return "client close -> reconnecting -> connected, pane reallocated"
+
+    step("relay disconnect and reconnect", relay_reconnect)
+
+    def status_routing():
+        # Sticky command-failure sidePanel through a real OSC 133 D;1 sequence.
+        _type(mgr, page, "printf '\\033]133;D;1\\a'")
+        side = _poll(
+            lambda: _ev(mgr, "[...document.querySelectorAll('.side-panel__item')].map(e => e.innerText)"),
+            lambda items: any("Brain recall placeholder" in item for item in items),
+            timeout=8,
+            message="sticky sidePanel did not appear",
+        )
+        _ev(mgr, "document.querySelector('.side-panel')?.remove(); true;")
+
+        # A fresh pane has an empty write queue, so an injected out-of-order
+        # write exercises the host 409 stale response and the client toast.
+        _ok(mgr.click('[data-action="panes-2"]'), "second pane for stale")
+        _poll(lambda: len(_panes(mgr)) == 2, timeout=10)
+        pane_id = _panes(mgr)[-1]["id"]
+        _ev(
+            mgr,
+            "(() => { const socket = window.__sockets.filter(s => s.readyState === 1).pop(); "
+            f"socket.send(JSON.stringify({{type: 'write', pane: {pane_id}, seq: 42, b64: 'eA=='}})); "
+            "return true; })()",
+        )
+        _poll(
+            lambda: _body_text(mgr),
+            lambda text: "stale sequence" in text,
+            timeout=8,
+            message="stale toast did not appear",
+        )
+        _ok(mgr.click('[data-action="panes-1"]'), "back to one pane")
+        _poll(lambda: len(_panes(mgr)) == 1, timeout=10)
+        return f"sidePanel {side[0][:40]!r}, stale toast"
+
+    step("sticky failure sidePanel and stale toast", status_routing)
+
+    def buffer_limit():
+        _type(mgr, page, "seq 1 2100")
+        _poll(
+            lambda: _body_text(mgr),
+            lambda text: "E_BUFFER_LIMIT" in text,
+            timeout=15,
+            message="buffer-limit toast did not appear",
+        )
+        pane_id = _panes(mgr)[0]["id"]
+        body = _poll(
+            lambda: _api(mgr, f"/api/buffer?pane={pane_id}&limit=2000"),
+            lambda data: data.get("total") == 2000,
+            timeout=10,
+            message="buffer did not stop at 2000 lines",
+        )
+        page.locator('[data-action="clear"]').click()
+        _poll(
+            lambda: _api(mgr, f"/api/buffer?pane={pane_id}&limit=2000").get("total"),
+            lambda total: total == 0,
+            timeout=8,
+            message="clear did not reset the host buffer",
+        )
+        return f"toast + retained total {body['total']}"
+
+    step("buffer_limit toast and bounded scrollback", buffer_limit)
+
+    def export_and_print():
+        _type(mgr, page, "printf 'EXPORT_ALPHA\\nEXPORT_BETA\\n'")
+        _poll(lambda: "EXPORT_BETA" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(), timeout=8)
+
+        print_before = _ev(mgr, "window.__printCalls.length")
+        page.locator('[data-action="print-screen"]').click()
+        _poll(lambda: _ev(mgr, "window.__printCalls.length"), lambda n: n > print_before, timeout=8, message="Print Screen did not invoke print")
+        screen = _ev(
+            mgr,
+            "[...document.querySelectorAll('iframe.sure-print-frame')].filter(f => f.title === 'Print screen').pop().srcdoc",
+        )
+        assert "EXPORT_ALPHA" in screen and "EXPORT_BETA" in screen
+        assert "@truncated_notice" not in screen
+
+        exported = {}
+        for fmt in ("txt", "json", "html"):
+            with page.expect_download(timeout=15000) as download:
+                page.locator('[data-action="export"]').click()
+                page.locator(f'#export-menu [data-format="{fmt}"]').click()
+            item = download.value
+            text = open(item.path(), encoding="utf-8").read()
+            assert "EXPORT_ALPHA" in text and "EXPORT_BETA" in text, fmt
+            if fmt == "json":
+                parsed = json.loads(text)
+                assert parsed["truncated"] is False and parsed["total"] >= 2
+            if fmt == "html":
+                assert "<table" in text
+            exported[fmt] = len(text)
+
+        _type(mgr, page, "seq 1 620")
+        _poll(lambda: "619" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(), timeout=10)
+        print_before = _ev(mgr, "window.__printCalls.length")
+        page.locator('[data-action="print-buffer"]').click()
+        _poll(lambda: _ev(mgr, "window.__printCalls.length"), lambda n: n > print_before, timeout=10, message="Print Buffer did not invoke print")
+        buffer_doc = _ev(
+            mgr,
+            "[...document.querySelectorAll('iframe.sure-print-frame')].filter(f => f.title === 'Print buffer').pop().srcdoc",
+        )
+        assert "EXPORT_ALPHA" in buffer_doc
+        assert "@truncated_notice: showing lines 1-500" in buffer_doc
+        return f"txt/json/html {exported}, Print Screen + truncated Print Buffer"
+
+    step("live buffer export, Print Screen and Print Buffer", export_and_print)
+
+    def scriptlet_approvals():
+        page.locator('[data-action="clear"]').click()
+        page.locator('[data-action="settings"]').click()
+        page.locator("#settings-tab-scriptlets").click()
+        page.locator("#scriptlet-add").click()
+        _poll(lambda: _ev(mgr, "document.querySelector('#form-modal').open"), timeout=6)
+        page.locator("#field-name").fill("Approval check")
+        page.locator("#field-mode").select_option("semi-auto")
+        page.locator("#field-body").fill("printf 'APPROVED_MARKER\\n'\n")
+        page.locator('#form-modal button[type="submit"]').click()
+        _poll(lambda: "Approval check" in page.locator("#scriptlets-list").inner_text(), timeout=8)
+
+        page.locator("#scriptlets-list button", has_text="Run").first.click()
+        _poll(lambda: _ev(mgr, "document.querySelector('#approval-modal').open"), timeout=8)
+        summary = page.locator("#approval-summary").inner_text()
+        assert "Approval check" in summary and "pane" in summary
+        assert "APPROVED_MARKER" not in page.locator("#approval-modal").inner_text()
+        badge = _poll(
+            lambda: _ev(mgr, "document.querySelector('[data-action=approvals] .sure-menu__badge')?.innerText ?? ''"),
+            lambda value: value == "1",
+            message="approval badge did not reach 1",
+        )
+        page.locator("#approval-approve").click()
+        pane_id = _panes(mgr)[0]["id"]
+        approved = _poll(
+            lambda: [line for line in _buffer_lines(mgr, pane_id) if line == "APPROVED_MARKER"],
+            lambda lines: len(lines) == 1,
+            timeout=10,
+            message="approved body did not arrive exactly once",
+        )
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('[data-action=approvals] .sure-menu__badge')?.innerText ?? ''"),
+            lambda value: value == "",
+            message="badge did not clear after approval",
+        )
+
+        page.locator("#scriptlet-add").click()
+        _poll(lambda: _ev(mgr, "document.querySelector('#form-modal').open"), timeout=6)
+        page.locator("#field-name").fill("Deny check")
+        page.locator("#field-mode").select_option("semi-auto")
+        page.locator("#field-body").fill("printf 'DENIED_MARKER\\n'\n")
+        page.locator('#form-modal button[type="submit"]').click()
+        _poll(lambda: "Deny check" in page.locator("#scriptlets-list").inner_text(), timeout=8)
+        page.locator("#scriptlets-list button", has_text="Run").nth(1).click()
+        _poll(lambda: _ev(mgr, "document.querySelector('#approval-modal').open"), timeout=8)
+        denied_badge = _poll(
+            lambda: _ev(mgr, "document.querySelector('[data-action=approvals] .sure-menu__badge')?.innerText ?? ''"),
+            lambda value: value == "1",
+            message="deny badge did not reach 1",
+        )
+        page.locator("#approval-deny").click()
+        time.sleep(0.6)
+        assert [line for line in _buffer_lines(mgr, pane_id) if line == "DENIED_MARKER"] == []
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('[data-action=approvals] .sure-menu__badge')?.innerText ?? ''"),
+            lambda value: value == "",
+            message="badge did not clear after denial",
+        )
+        page.locator("#settings-close").click()
+        return f"approve {approved}, deny none, badge {badge}->{denied_badge}"
+
+    step("scriptlet semi-auto approve/deny and badge", scriptlet_approvals)
+
+    def updates():
+        page.locator('[data-action="settings"]').click()
+        page.locator("#settings-tab-updates").click()
+        _poll(
+            lambda: page.locator("#update-latest").inner_text(),
+            lambda latest: latest == UPDATE_BUILD,
+            timeout=12,
+            message="mock manifest was not checked",
+        )
+        summary = page.locator("#update-summary").inner_text()
+        assert UPDATE_BUILD in summary and "available" in summary
+        assert page.locator("#update-available").inner_text() == "Yes"
+        assert page.locator("#update-configured").inner_text() == "Configured"
+
+        page.locator("#update-download").click()
+        _poll(
+            lambda: page.locator("#update-result").inner_text(),
+            lambda text: "downloaded" in text,
+            timeout=15,
+            message="download did not complete",
+        )
+        downloaded = glob.glob(os.path.join(DOWNLOADS, "*"))
+        assert downloaded, "download file was not written inside the isolated HOME"
+
+        page.locator("#update-apply").click()
+        _poll(lambda: _ev(mgr, "document.querySelector('#update-confirm').open"), timeout=6)
+        page.locator("#update-confirm-apply").click()
+        _poll(
+            lambda: page.locator("#update-result").inner_text(),
+            lambda text: "started from source" in text or "cannot replace itself" in text,
+            timeout=10,
+            message="source-run apply refusal was not shown",
+        )
+        assert _ev(mgr, "fetch('/api/health').then(r => r.status)") == 200
+
+        text = _body_text(mgr)
+        storage = _ev(mgr, "JSON.stringify({...localStorage}) + ' ' + JSON.stringify({...sessionStorage})")
+        assert UPDATE_URL not in text and UPDATE_URL not in storage
+        assert UPDATE_SHA not in text and UPDATE_SHA not in storage
+        assert "Downloads" not in text and "Downloads" not in storage
+        page.locator("#settings-close").click()
+        return f"check/download {UPDATE_BUILD}, apply refused, no URL/sha/path in state"
+
+    step("Settings -> Updates with a local mock manifest", updates)
+
+    def logout():
+        page.locator('[data-action="logout"]').click()
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#login-view').hidden === false"),
+            timeout=10,
+            message="logout did not return to login",
+        )
+        assert _ev(mgr, "fetch('/api/auth/session').then(r => r.status)") == 401
+        return "session cleared"
+
+    step("logout", logout)
+    return results
+
+
+def print_summary(results: list[tuple[str, str, str]]) -> bool:
+    passed = sum(1 for _, status, _ in results if status == "PASS")
+    failed = len(results) - passed
+    print("\n" + "=" * 64)
+    print(f"E2E summary: {passed} passed, {failed} failed, {len(results)} total")
+    for name, status, detail in results:
+        if status == "FAIL":
+            print(f"  FAIL {name}: {detail}")
+    print("=" * 64)
+    return failed == 0
