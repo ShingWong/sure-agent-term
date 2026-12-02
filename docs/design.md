@@ -1072,3 +1072,13 @@ re-reads only on a lost race, so two concurrent `accept-new` connections cannot
 overwrite each other. The print empty-window branch uses the computed `total`,
 and `parseExitCode` checks the 32-bit ceiling after every digit so a 20-digit
 input cannot wrap `i64`; `memoryBytes()` widens before multiplying.
+
+### v0.3.5 dependency consumption
+
+The product now resolves `@shing.wong/sure-factor@^0.6.4`, whose generated form
+renderer sets `select`/`textarea`/`input` values as properties and handles
+style objects; `syncRenderedForm` was reduced to the key textarea's secret
+class. `@shing.wong/sure-wasm-helper` remains `^0.1.3` because 0.1.4 is staged,
+not live; `sure-pack.json` already passes the explicit UI port. The unit matrix
+runs serially (`--test-concurrency=1`) to keep the cold-start package test from
+competing with parallel suites; the 350 ms budget is unchanged.

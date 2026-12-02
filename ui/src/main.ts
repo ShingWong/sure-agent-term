@@ -674,7 +674,7 @@ function renderResourceForm(): void {
     },
     onCancel: closeResourceForm,
   });
-  syncRenderedForm(form);
+  decorateResourceForm(form);
   formModalBody.append(form);
 }
 
@@ -684,24 +684,10 @@ function renderResourceForm(): void {
  * secret into outerHTML. Re-apply the live form state after the control tree
  * exists and keep secrets out of attributes.
  */
-function syncRenderedForm(form: HTMLElement): void {
-  if (formState === null) return;
-  for (const control of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
-    "input, select, textarea",
-  )) {
-    const value = formState.values[control.name] ?? "";
-    if (control instanceof HTMLSelectElement) {
-      control.value = value;
-      continue;
-    }
-    control.value = value;
-    if (formState.kind === "key" && control.name === "value") {
-      control.removeAttribute("value");
-      control.classList.add("sure-form__secret-input");
-    } else if (control instanceof HTMLInputElement && control.type === "password") {
-      control.removeAttribute("value");
-    }
-  }
+function decorateResourceForm(form: HTMLElement): void {
+  if (formState?.kind !== "key") return;
+  const value = form.querySelector<HTMLTextAreaElement>('textarea[name="value"]');
+  value?.classList.add("sure-form__secret-input");
 }
 
 function openResourceForm(

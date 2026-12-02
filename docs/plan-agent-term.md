@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.4).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.5).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -343,3 +343,15 @@ text, proxy-free E2E health checks, and dead-import cleanup from WO-21.
   end-of-window message.
 - **Exit-code ceiling is enforced per digit.** A 20-digit value cannot wrap the
   `i64` accumulator back into range; `memoryBytes()` widens before multiplying.
+
+### Upstream consumption and gate isolation 2026-12-02 (v0.3.5)
+
+- `@shing.wong/sure-factor@0.6.4` is now installed: generated forms set control
+  values as properties, apply style objects and keep secrets out of value
+  attributes. The local `syncRenderedForm` workaround was replaced by a small
+  secret-class decorator.
+- `@shing.wong/sure-wasm-helper` stays at `0.1.3`: 0.1.4 is staged in npm and
+  not yet live; the product already passes `--port 8798` explicitly.
+- `npm test` runs with `--test-concurrency=1` so the standalone cold-start test
+  no longer competes with the parallel unit matrix. The 350 ms budget is
+  unchanged; on a loaded host `bench:cold` can still need a rerun.

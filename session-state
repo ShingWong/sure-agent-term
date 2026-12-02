@@ -637,3 +637,14 @@ three 19d61eb follow-ups: atomic host-key first use (`setIfAbsent` /
 `INSERT OR IGNORE`), print empty-buffer branch using computed `total`, and
 per-digit exit-code ceiling plus widened `memoryBytes()`. Tests: 175/175 unit,
 18/18 E2E, package 121.0 MB, cold gate, scans. Not merged.
+
+## v0.3.5 upstream consumption (2026-12-02)
+
+Branch `release/v0.3.5` from `aae5124`, version 0.3.5. Installs
+sure-factor 0.6.4 and replaces the local form value workaround with the key
+textarea secret decorator. sure-wasm-helper stays 0.1.3 (0.1.4 is staged in npm,
+not live); the product already passes `--port 8798`. Unit tests run with
+`--test-concurrency=1` to isolate the cold-start package test.
+
+Evidence: 175/175 unit (64 s serial), 18/18 E2E, package 121.0 MB, cold
+212.7 ms after a loaded-host rerun, scans clean.
