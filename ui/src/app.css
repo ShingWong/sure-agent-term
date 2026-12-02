@@ -440,6 +440,23 @@ code {
   accent-color: var(--primary, #7c9cff);
 }
 
+
+/* Native <dialog> is display:none when closed. sure-ui's .sure-dialog sets
+   display:flex, which would otherwise render the closed paste dialogs in flow
+   on the login page and steal the terminal's height. */
+dialog.sure-dialog:not([open]) {
+  display: none;
+}
+
+dialog.sure-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+}
+
 .sure-dialog--paste {
   width: min(34rem, calc(100vw - 2rem));
   margin: auto;

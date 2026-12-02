@@ -341,3 +341,20 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 - The cold median is recorded in the final gate section; CI hardware may
   differ, but the 350 ms budget is not adjustable.
 - Nothing is merged or published; the master session owns release.
+
+## Bugfix — M3b-1 dialogs and duplicate output (2026-12-01)
+
+User-reported defects:
+
+1. The cut/paste dialog appeared on the login page and stayed there; the
+   terminal could not grow past it. Root cause: sure-ui `.sure-dialog` sets
+   `display:flex`, overriding native `dialog:not([open])`; the closed dialogs
+   rendered in flow. Fixed with a scoped `dialog.sure-dialog:not([open])`
+   rule and fixed, height-bounded open dialogs.
+2. Typing one character produced several. Root cause: `SocketState.sends`
+   accumulated the per-message `send` closure in a Set; PTY output was emitted
+   once per message. Fixed by storing one `send` per socket and binding panes
+   by socket id; regression test asserts one binary frame.
+
+Verified on `fix/m3b1-dialog-input`: 129/129 tests, package 120.2 MiB, cold
+181.8 ms, structural scan clean. M3b-2 must merge this branch before M3c.
