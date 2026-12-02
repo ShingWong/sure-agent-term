@@ -502,11 +502,13 @@ was run three times before the final version bump and once after it, all
 
 Security: structural scan over the staged tree with the private denylist
 passed (`Security check passed — no keys, credentials, PII, IPs, host paths or
-card numbers found.`). The final post-commit history scan result is recorded in
-the handoff; the repository adds no `/srv`, `/opt`, user-home or Windows
-profile path, no named password/secret literal and no internal host. Tests use
-temp directories, `example.com`, runtime-generated credentials and loopback
-URLs only.
+card numbers found.`). The post-commit history scan passed at 246 blob/path
+pairs, 0 skipped (`History check passed — no reachable blob or identity
+matches the gate.`); the printed identities were the normal GitHub noreply
+addresses plus the pre-existing maintainer identity. The repository adds no
+`/srv`, `/opt`, user-home or Windows profile path, no named password/secret
+literal and no internal host. Tests use temp directories, `example.com`,
+runtime-generated credentials and loopback URLs only.
 
 Caveats: PRIMARY is shell state because browsers do not expose X11 PRIMARY; a
 headless print dialog is stubbed while the iframe document and the
