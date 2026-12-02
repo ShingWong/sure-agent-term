@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.2).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.3).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -312,3 +312,23 @@ WO-22 is fixed on upstream branches: sure-factor
 objects) and sure-wasm-helper `fix/packager-default-port` (`e5112b4`,
 configurable `defaultUiPort`); they are not published, so the product keeps its
 local post-sync and explicit `--port` mitigation.
+
+### Verification regressions 2026-12-02 (v0.3.3)
+
+The independent verification of v0.3.2 found five newly introduced regressions;
+all are closed in v0.3.3:
+
+- CI docs currency now checks out full history (`fetch-depth: 0`) and treats an
+  all-zero `github.event.before` as "use the default branch".
+- `parseExitCode` accumulates in `i64`, so `-21474836480` is rejected instead of
+  wrapping to a successful `0`.
+- `--agent null` (and other non-object JSON) is `E_CLI_AGENT`, not a TypeError.
+- `addPane` releases its reserved pane id when `CoreBridge.open` fails.
+- the host package depends on core `^0.3.3` (not `^0.3.1`).
+
+Also hardened: permanent no-op `stdin`/SSH client error listeners, host-key
+first-use recheck, `u64` core bounds, header-after-copy frame encoding, buffer
+OOB error stickiness, CoreBridge scratch re-anchor and full `at_*` export
+validation, sanitized updater errors on every path, malformed key/approval ids
+as 400s, `X_OK`+`isFile` executable checks, print doctype/footer/empty-window
+text, proxy-free E2E health checks, and dead-import cleanup from WO-21.

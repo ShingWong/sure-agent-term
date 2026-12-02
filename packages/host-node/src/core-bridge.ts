@@ -134,16 +134,30 @@ export class CoreBridge {
     }
     for (const name of [
       "at_frame_decode",
+      "at_frame_pane",
+      "at_frame_cols",
+      "at_frame_rows",
+      "at_frame_payload_ptr",
+      "at_frame_payload_len",
       "at_frame_encode_data",
       "at_frame_encode_resize",
       "at_frame_encode_group",
       "at_out_ptr",
       "at_out_len",
       "at_osc_parse",
+      "at_osc_exit_code",
+      "at_osc_payload_ptr",
+      "at_osc_payload_len",
+      "at_clipboard_ptr",
+      "at_clipboard_len",
+      "at_primary_ptr",
+      "at_primary_len",
       "at_buf_append",
       "at_buf_lines",
       "at_buf_line_ptr",
       "at_buf_line_len",
+      "at_buf_clear",
+      "at_buf_error",
     ]) {
       if (typeof (this.#exports as unknown as Record<string, unknown>)[name] !== "function") {
         throw new TermError("E_ABI_MISMATCH", `core is missing export ${name}`);
@@ -189,7 +203,7 @@ export class CoreBridge {
     const currentSize = memory.buffer.byteLength;
     // Re-anchor only if something else grew memory; otherwise extend the
     // existing scratch by the delta instead of abandoning whole page runs.
-    if (this.#scratchPtr === 0 || this.#scratchPtr + this.#scratchCapacity > currentSize) {
+    if (this.#scratchPtr === 0 || this.#scratchMemorySize !== currentSize) {
       this.#scratchPtr = currentSize;
       this.#scratchCapacity = 0;
     }

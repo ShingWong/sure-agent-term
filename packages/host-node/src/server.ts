@@ -595,6 +595,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         } catch (error) {
           if (error instanceof TermError && error.code === "E_BUFFER_LIMIT") {
             pane.bufferFull = true;
+            pane.pending = Buffer.alloc(0);
             sendToPane(
               pane,
               JSON.stringify({ type: "error", code: "buffer_limit", status: 507, pane: pane.id }),
@@ -628,7 +629,13 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     const sizeRows = integer(rows, "rows", 1, 65535);
     // Reserve synchronously so concurrent addPane calls cannot collide.
     const id = allocatePaneId();
-    const bridge = await CoreBridge.open(coreOptions);
+    let bridge: CoreBridge;
+    try {
+      bridge = await CoreBridge.open(coreOptions);
+    } catch (error) {
+      usedPaneIds.delete(id);
+      throw error;
+    }
     const pane: PaneRecord = {
       id,
       kind,
@@ -1089,7 +1096,12 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
     const approvalAction = /^\/api\/approvals\/([^/]+)\/(approve|deny)$/.exec(pathname);
     if (method === "POST" && approvalAction) {
-      const approvalId = decodeURIComponent(approvalAction[1]);
+      let approvalId: string;
+      try {
+        approvalId = decodeURIComponent(approvalAction[1]);
+      } catch {
+        throw new TermError("E_HTTP_BODY", "approval id is malformed", { status: 400 });
+      }
       if (approvalAction[2] === "deny") {
         const denied = approvals.deny(approvalId);
         json(res, 200, { ok: true, denied: true, approvalId: denied.id });
@@ -1145,7 +1157,12 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
     const keyPath = /^\/api\/keys\/(.+)$/.exec(pathname);
     if (keyPath) {
-      const name = decodeURIComponent(keyPath[1]);
+      let name: string;
+      try {
+        name = decodeURIComponent(keyPath[1]);
+      } catch {
+        throw new TermError("E_HTTP_BODY", "key name is malformed", { status: 400 });
+      }
       if (method === "PUT") {
         const body = await readJson(req);
         await vault.set(name, Buffer.from(requireString(body.value, "value"), "utf8"));
@@ -1479,8 +1496,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
             pane.rows = rows;
             send({ type: "status", pane: pane.id, state: "resized", cols, rows });
           } catch (error) {
-            const code = error instanceof TermError ? error.code : "E_PANE_NOT_FOUND";
-            send({ type: "error", code, status: error instanceof TermError ? statusOf(error) : 404, message: "resize failed" });
+            const code = error instanceof TermError ? error.code : "E_HOST_INTERNAL";
+            send({ type: "error", code, status: error instanceof TermError ? statusOf(error) : 500, message: "resize failed" });
           }
           return;
         }

@@ -8,7 +8,7 @@
 // command and arguments as separate argv entries and nothing is re-quoted.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 import { TermError } from "./errors.js";
@@ -86,7 +86,7 @@ function findExecutable(name: string): string | null {
     const candidate = join(dir, name);
     try {
       accessSync(candidate, constants.X_OK);
-      return candidate;
+      if (statSync(candidate).isFile()) return candidate;
     } catch {
       // Keep looking.
     }
@@ -281,8 +281,10 @@ class ScriptHandle implements PtyHandle {
     child.on("error", onError);
     child.on("close", onClose);
     // Writing to a child that is exiting emits EPIPE on stdin; without a
-    // listener that is an uncaught event and takes down the host.
+    // listener that is an uncaught event and takes down the host. Keep a
+    // permanent no-op after cleanup as well.
     child.stdin.on("error", onError);
+    child.stdin.on("error", () => {});
 
     this.#cleanup = (): void => {
       if (this.#cleaned) return;

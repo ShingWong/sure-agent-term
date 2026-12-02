@@ -150,6 +150,9 @@ test("core rejects overflow, embedded ESC and keeps buffer overflow sticky", asy
   const overflow = host.write("\x1b]133;D;4294967296\x07");
   assert.equal(instance.exports.at_osc_parse(overflow.ptr, overflow.len), 4);
   assert.equal(instance.exports.at_osc_exit_code(), -1);
+  const negative = host.write("\x1b]133;D;-21474836480\x07");
+  assert.equal(instance.exports.at_osc_parse(negative.ptr, negative.len), 4);
+  assert.equal(instance.exports.at_osc_exit_code(), -1);
 
   const embedded = host.write("\x1b]133;B;a\x1bb\x07");
   assert.equal(instance.exports.at_osc_parse(embedded.ptr, embedded.len), 0);

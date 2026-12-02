@@ -13,7 +13,6 @@ import {
   scriptletPendingMessage,
   scriptletRanMessage,
   scriptletRunState,
-  type ApprovalSummary,
   type KeySummary,
   type ScriptletSummary,
 } from "./settings";

@@ -101,3 +101,7 @@ invent a client-only failure namespace. The matrix decision is ADR-031.
 | `E_CLI_FAILED` | CLI (M2) | A delegated helper verb (for example `apply-update`) returned non-zero. | Keep the current build; read the helper's own message. |
 | `E_PACKAGE_INPUT` | `sure-pack` (M2) | An entry/UI/core input is missing, the UI has no `index.html`, or a config field is invalid. | Run `npm run build` first and fix the path. |
 | `E_PACKAGE_BUILD` | `sure-pack` (M2) | The esbuild bundle, SEA blob or postject injection failed. | Fix the build error; never ship a partial executable. |
+
+OSC 133 exit codes outside the signed 32-bit range are reported as `-1`
+(`E_OSC_INVALID` is reserved for malformed OSC 52 payloads; an out-of-range exit
+code is not a crash).

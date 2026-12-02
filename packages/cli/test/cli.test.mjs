@@ -46,7 +46,7 @@ test("version and help match the manifest version", (t) => {
   assert.equal(manifest.version, TERM_VERSION);
   const version = run(t, ["--version"]);
   assert.equal(version.code, 0);
-  assert.equal(version.stdout.trim(), "0.3.2");
+  assert.equal(version.stdout.trim(), "0.3.3");
   const help = run(t, ["--help"]);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /serve --ui/);
@@ -344,6 +344,10 @@ test("--agent - reads secrets from stdin and rejects secrets in argv", (t) => {
   );
   assert.equal(argSecret.code, 2);
   assert.equal(JSON.parse(argSecret.stdout).code, "E_CLI_AGENT");
+
+  const nullEnvelope = run(t, ["--agent", "null"]);
+  assert.equal(nullEnvelope.code, 2);
+  assert.equal(JSON.parse(nullEnvelope.stdout).code, "E_CLI_AGENT");
 });
 
 test("apply-update without a pid is a usage error and changes nothing", (t) => {

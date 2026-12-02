@@ -1053,3 +1053,14 @@ fixed upstream on sure-factor `fix/client-form-value-style` (`5725a8b`) and
 sure-wasm-helper `fix/packager-default-port` (`e5112b4`) but those packages are
 not published; the product therefore keeps the local post-sync and explicit
 `--port` mitigation. The committed E2E matrix is now 18 steps.
+
+### Verification follow-up (v0.3.3)
+
+The v0.3.2 verification report's five regressions are closed: CI fetches full
+history and handles the all-zero `before` SHA; exit-code parsing accumulates in
+`i64`; `--agent null` is `E_CLI_AGENT`; `addPane` releases its reserved id if
+`CoreBridge.open` throws; and the host depends on core `^0.3.3`. The same pass
+added permanent PTY-stdin/SSH-client error fallbacks, a host-key first-use
+recheck, `u64` core bounds, pre-header frame copies, CoreBridge scratch/export
+validation, sanitized updater errors, safer path decoding, print doctype/footer
+fixes, proxy-free E2E health checks and dead-import cleanup.

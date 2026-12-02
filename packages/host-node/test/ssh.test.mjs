@@ -130,8 +130,9 @@ test("accept-new stores the key and wires the shell, data, resize and close", as
   session.onExit((reason) => exits.push(reason));
   client.stream.emit("close", 0);
   assert.deepEqual(exits, ["exit:0"]);
-  // The permanent no-op error listener stays attached to absorb late teardown errors.
-  assert.equal(client.listenerCount("error"), 1);
+  // Two permanent no-op error listeners stay attached: one from the port's
+  // teardown guard and one from the session wrapper.
+  assert.equal(client.listenerCount("error"), 2);
   assert.equal(client.listenerCount("close"), 0);
 
   await session.close();

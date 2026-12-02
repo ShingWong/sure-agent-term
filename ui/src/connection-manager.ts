@@ -7,7 +7,6 @@ import { byId, element } from "./dom";
 import { api, errorMessage } from "./http";
 import { normalisePaneCount } from "./protocol";
 import {
-  connectionErrorMessage,
   credentialKey,
   parseGroups,
   parseHosts,

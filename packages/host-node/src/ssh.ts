@@ -282,6 +282,9 @@ class HostSshPort implements SshPort {
       if (error instanceof TermError) throw error;
       throw new TermError("E_SSH_UNAVAILABLE", "ssh2 is not available", { cause: error });
     }
+    // A failed connect removes the stateful listeners then calls end(); keep
+    // a permanent no-op so a late socket error is not uncaught.
+    client.on("error", () => {});
 
     let pendingFingerprint: string | null = null;
     // Pin the first accepted key for the whole connection, including a rekey.
@@ -370,6 +373,24 @@ class HostSshPort implements SshPort {
             await this.#store.set(options.host, port, pendingFingerprint);
           } catch {
             fail("E_SSH_HOST_KEY", "the SSH host key could not be recorded", {
+              host: options.host,
+              port,
+              reason: "store-failed",
+            });
+            return;
+          }
+          try {
+            const stored = await this.#store.get(options.host, port);
+            if (stored !== null && stored !== pendingFingerprint) {
+              fail("E_SSH_HOST_KEY", "the SSH host key changed during first use", {
+                host: options.host,
+                port,
+                reason: "race",
+              });
+              return;
+            }
+          } catch {
+            fail("E_SSH_HOST_KEY", "the SSH host key could not be verified", {
               host: options.host,
               port,
               reason: "store-failed",

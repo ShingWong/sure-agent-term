@@ -1288,6 +1288,9 @@ async function main(argv: string[]): Promise<number> {
         } catch (error) {
           throw new CliError("E_CLI_AGENT", `--agent is not valid JSON: ${messageOf(error)}`, 2);
         }
+        if (typeof probe !== "object" || probe === null || Array.isArray(probe)) {
+          throw new CliError("E_CLI_AGENT", "--agent must be a JSON object", 2);
+        }
         const argsProbe =
           typeof probe.args === "object" && probe.args !== null && !Array.isArray(probe.args)
             ? (probe.args as Record<string, unknown>)

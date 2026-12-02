@@ -23,12 +23,7 @@ import {
   missingAdminMessage,
   type HttpError,
 } from "./http";
-import {
-  NOTIFICATION_DURATION_MS,
-  notify,
-  setLinkStatus,
-  setStatus,
-} from "./status";
+import { notify, setLinkStatus, setStatus } from "./status";
 import {
   CONSOLE_ACTIONS,
   EXPORT_FORMATS,
@@ -38,14 +33,9 @@ import {
 } from "./actions";
 import {
   ClipboardState,
-  clipboardReadStrategy,
-  clipboardWriteStrategy,
   consoleKeyAction,
   decodeOsc52Payload,
   middlePasteText,
-  needsPasteConfirmation,
-  pasteSummary,
-  sanitisePaste,
 } from "./clipboard";
 import {
   PRINT_DEFAULT_LIMIT,
@@ -77,24 +67,7 @@ import {
 import {
   EMPTY_UPDATE_VIEW,
   SETTINGS_SECTIONS,
-  UPDATE_HEADERS,
-  approvalBadge,
-  approvalLabel,
   connectionErrorMessage,
-  credentialKey,
-  parseApprovals,
-  parseGroups,
-  parseHosts,
-  parseKeys,
-  parsePanes,
-  parseScriptlets,
-  targetForHost,
-  scriptletPendingMessage,
-  scriptletRanMessage,
-  scriptletRunState,
-  updateActionView,
-  updateSummary,
-  updateView,
   type ApprovalSummary,
   type ConnectionTarget,
   type GroupSummary,
@@ -117,10 +90,6 @@ import {
   renderForm as renderScriptletForm,
   GENERATED_FIELDS as SCRIPTLET_FIELDS,
 } from "./generated/form-scriptlet";
-import { renderTable as renderHostTable, type ColumnSpec as TableColumn } from "./generated/table-host";
-import { renderTable as renderGroupTable } from "./generated/table-group";
-import { renderTable as renderKeyTable } from "./generated/table-key";
-import { renderTable as renderScriptletTable } from "./generated/table-scriptlet";
 import "./app.css";
 
 const DEFAULT_THEME = "positronic";
@@ -188,12 +157,6 @@ export interface ShellState {
   activeTheme: string;
 }
 
-interface PendingApproval {
-  readonly id: string;
-  readonly name: string;
-  readonly pane: number;
-}
-
 interface ResourceFormState {
   readonly kind: ResourceKind;
   readonly title: string;
@@ -236,7 +199,6 @@ const state: ShellState = {
 const clipboard = new ClipboardState();
 let exportMenuOpen = false;
 let approvalRefreshTimer: ReturnType<typeof setInterval> | null = null;
-let pendingApproval: PendingApproval | null = null;
 let formState: ResourceFormState | null = null;
 let settingsFocusBeforeOpen: HTMLElement | null = null;
 
@@ -256,7 +218,6 @@ const settingsState: SettingsState = {
 };
 
 const consoleView = byId<HTMLElement>("console-view");
-const consoleStatus = byId<HTMLElement>("console-status");
 const actionsHost = byId<HTMLElement>("console-actions");
 const viewport = byId<HTMLElement>("console-viewport");
 const paneGrid = byId<HTMLElement>("pane-grid");
@@ -631,11 +592,6 @@ function loadSettingsSection(section: SettingsSection): Promise<void> {
   if (section === "keys") return settingsUi.refreshKeys();
   if (section === "updates") return updatePanel.loadCheck();
   return Promise.resolve();
-}
-
-function settingsNotice(element: HTMLElement, text: string, level: "info" | "error" | "success"): void {
-  element.textContent = text;
-  element.dataset.level = level;
 }
 
 function formFieldsFor(kind: ResourceKind): FieldSpec[] {
@@ -1599,7 +1555,6 @@ function stopConsole(): void {
     approvalRefreshTimer = null;
   }
   if (settingsState.open) closeSettings();
-  pendingApproval = null;
   if (formState !== null) closeResourceForm();
   settingsUi.stop();
   clipboardUi.closeDialogs();

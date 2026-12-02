@@ -25,7 +25,6 @@ const downloadButton = byId<HTMLButtonElement>("update-download");
 const applyButton = byId<HTMLButtonElement>("update-apply");
 const confirmDialog = byId<HTMLDialogElement>("update-confirm");
 const confirmCancel = byId<HTMLButtonElement>("update-confirm-cancel");
-const confirmApply = byId<HTMLButtonElement>("update-confirm-apply");
 
 export interface UpdatePanel {
   loadCheck(): Promise<void>;

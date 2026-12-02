@@ -137,12 +137,15 @@ def _wait_for_urls(log_path: Path, process: subprocess.Popen, timeout: float = 2
     raise RuntimeError("host did not print the UI and relay URLs within the timeout")
 
 
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _wait_for_health(ui_url: str, timeout: float = 20.0) -> None:
     deadline = time.time() + timeout
     target = f"{ui_url}/api/health"
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(target, timeout=1.0) as response:
+            with _NO_PROXY.open(target, timeout=1.0) as response:
                 if response.status == 200:
                     return
         except (urllib.error.URLError, TimeoutError, ConnectionError):

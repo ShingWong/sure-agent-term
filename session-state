@@ -616,3 +616,16 @@ WO-21 split the shell into `dom`, `http`, `status`, `table`, `auth-ui`,
 root. WO-23 added unit coverage (CoreBridge validation, Unicode brain tokens,
 buffer footer/empty window) and real E2E steps for theme, PuTTY, middle-click,
 OSC 52, mouse badge, vault/key CRUD, connections/groups and form re-render.
+
+## v0.3.3 verification regressions (2026-12-02)
+
+Branch `fix/verification-regressions` from `b5e4f45`, version 0.3.3. Closes the
+five v0.3.2 verification regressions: CI shallow/all-zero base, i32 negative
+exit-code overflow, `--agent null`, `addPane` id leak on bridge-open failure and
+the core `^0.3.1` pin. Also hardened no-op PTY/SSH error fallbacks, host-key
+race recheck, u64 bounds/pre-header copies, CoreBridge scratch/export
+validation, updater sanitization, malformed path ids, executable checks, print
+doctype/footer/empty-window text, proxy-free E2E health and dead imports.
+
+Evidence: 174/174 unit tests, 18/18 E2E, docs, package 121.0 MB, cold median
+201.2 ms, scans clean. Not merged.

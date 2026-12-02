@@ -87,7 +87,7 @@ export function buildBufferLayout(input: BufferDocumentInput): {
         w: 540,
         h: 14,
         size: 9,
-        text: "(the buffer is empty)",
+        text: input.total === 0 ? "(the buffer is empty)" : "(no lines in this window)",
       });
     } else {
       elements.push({
@@ -128,7 +128,7 @@ export function buildBufferLayout(input: BufferDocumentInput): {
               kind: "footer",
               zones: {
                 left: notice === null ? "complete" : "bounded print",
-                right: `offset ${offset}`,
+                center: `offset ${offset}`,
               },
               rule: true,
             },
@@ -169,7 +169,7 @@ html,body{margin:0;background:#fff;color:var(--text)}
 export function renderBufferDocument(input: BufferDocumentInput): string {
   const { layout, data } = buildBufferLayout(input);
   const result = renderDocument({ layout, data });
-  return `${PRINT_CSS}\n${result.html}`;
+  return `<!doctype html>\n<meta charset="utf-8">\n${PRINT_CSS}\n${result.html}`;
 }
 
 /**

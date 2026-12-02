@@ -76,10 +76,8 @@ function memoryBytes(): u32 {
 @inline
 function inBounds(ptr: i32, len: i32): bool {
   if (ptr < 0 || len < 0) return false;
-  const start: u32 = <u32>ptr;
-  const end: u32 = start + <u32>len;
-  if (end < start) return false;
-  return end <= memoryBytes();
+  const start: u64 = <u64>ptr;
+  return start + <u64>len <= <u64>memoryBytes();
 }
 
 @inline
@@ -139,9 +137,9 @@ export function at_frame_payload_len(): i32 {
 
 export function at_frame_encode_data(pane: i32, ptr: i32, len: i32): i32 {
   if (pane < 0 || pane > 255 || len < 0 || len > MAX_OUT - 2 || !inBounds(ptr, len)) return -1;
+  copyIntoOut(2, ptr, len);
   out[0] = <u8>FRAME_DATA;
   out[1] = <u8>pane;
-  copyIntoOut(2, ptr, len);
   outLen = len + 2;
   return 0;
 }
@@ -162,9 +160,9 @@ export function at_frame_encode_resize(pane: i32, cols: i32, rows: i32): i32 {
 
 export function at_frame_encode_group(group: i32, ptr: i32, len: i32): i32 {
   if (group < 0 || group > 255 || len < 0 || len > MAX_OUT - 2 || !inBounds(ptr, len)) return -1;
+  copyIntoOut(2, ptr, len);
   out[0] = <u8>FRAME_GROUP;
   out[1] = <u8>group;
-  copyIntoOut(2, ptr, len);
   outLen = len + 2;
   return 0;
 }
@@ -204,21 +202,23 @@ function parseExitCode(ptr: i32, len: i32): i32 {
     index = 1;
   }
   if (index >= len) return -1;
-  let value: i32 = 0;
+  let value: i64 = 0;
   let digits: i32 = 0;
   while (index < len) {
     const byte: i32 = load<u8>(ptr + index);
     if (byte == 0x3b) break;
     if (byte < 0x30 || byte > 0x39) return -1;
-    const digit: i32 = byte - 0x30;
-    const limit: i32 = sign == 1 ? 214748364 : 214748364;
-    if (value > limit || (value == limit && digit > (sign == 1 ? 7 : 8))) return -1;
-    value = value * 10 + digit;
+    value = value * 10 + <i64>(byte - 0x30);
     digits += 1;
     index += 1;
   }
   if (digits == 0) return -1;
-  return value * sign;
+  if (sign == 1) {
+    if (value > 2147483647) return -1;
+    return <i32>value;
+  }
+  if (value > 2147483648) return -1;
+  return <i32>(0 - value);
 }
 
 function parseOsc133(): i32 {
@@ -396,10 +396,7 @@ export function at_primary_len(): i32 {
 // ---------------------------------------------------------------------------
 
 export function at_buf_append(ptr: i32, len: i32): i32 {
-  if (!inBounds(ptr, len)) {
-    bufError = 1;
-    return -1;
-  }
+  if (!inBounds(ptr, len)) return -1;
   let length: i32 = len;
   if (length > 0 && load<u8>(ptr + length - 1) == 0x0a) {
     length -= 1;

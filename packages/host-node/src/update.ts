@@ -214,7 +214,7 @@ export async function downloadTermUpdate(
       name: basename(result.path),
     };
   } catch (error) {
-    return { ok: false, code: "E_UPDATE_DOWNLOAD", error: messageOf(error) };
+    return { ok: false, code: "E_UPDATE_DOWNLOAD", error: sanitizeUpdateError(messageOf(error)) };
   }
 }
 
@@ -263,6 +263,6 @@ export async function applyTermUpdate(
       build: result.build,
     };
   } catch (error) {
-    return { ok: false, code: "E_UPDATE_APPLY", error: messageOf(error) };
+    return { ok: false, code: "E_UPDATE_APPLY", error: sanitizeUpdateError(messageOf(error)) };
   }
 }
