@@ -20,6 +20,19 @@ export {
   type HostServerOptions,
 } from "./server.js";
 export {
+  BUFFER_DEFAULT_LIMIT,
+  BUFFER_DOCUMENT_CSS,
+  BUFFER_MAX_LIMIT,
+  BUFFER_PAGE_ROWS,
+  buildBufferLayout,
+  clampBufferLimit,
+  renderBufferDocument,
+  sliceBuffer,
+  truncationNotice,
+  type BufferDocumentInput,
+  type BufferSlice,
+} from "./buffer-export.js";
+export {
   applyTermUpdate,
   checkTermUpdate,
   downloadTermUpdate,

@@ -3,9 +3,10 @@
 **Delivery status (0.2.0 + M3a).** M0, M1 and M2 are implemented and green. M2
 is complete: security/port foundation, loopback server and relay, the CLI, the
 update boundary and the SEA package all ship in v0.2.0. M3a adds the browser
-shell at the same 0.2.0 version; M3b (clipboard/print/CRUD/update UI) and M3c
-(the full Playwright matrix) are planned, as is M4 (v0.4.0). Nothing in those
-sections is implemented in this tree.
+shell at the same 0.2.0 version; M3b-1 adds the live buffer, clipboard and
+print/export at the same version. M3b-2 (CRUD drawers, scriptlet approval,
+updater UI) and M3c (the full Playwright matrix) are planned, as is M4
+(v0.4.0). Nothing in those sections is implemented in this tree.
 
 The original work order described a terminal with a full host, CRT UI and brain
 federation. This delivery is deliberately re-scoped: the zero-I/O core and its
@@ -131,15 +132,38 @@ Delivered:
 - `SureAgentAddon` implements `ITerminalAddon` and forwards OSC 133/52 without
   forking xterm.
 - `GET /api/config` host test, UI pure-helper tests and a build-output test.
-- Copy/Export/Print are labelled placeholders; no clipboard or print work is
-  claimed.
+- M3a left Copy/Export/Print as labelled placeholders; M3b-1 replaced them
+  with real handlers (see below). No clipboard or print work was claimed in
+  the M3a commit itself.
 
-### M3b — clipboard, print and management UI (planned)
+### M3b — clipboard, print and management UI
 
-Planned:
+#### M3b-1 — live buffer, clipboard and print (done at 0.2.0)
 
-- Dual-buffer clipboard writes (browser gesture only) and OSC 52 mirroring.
-- Print/export of the transcript and scrollback.
+Delivered:
+
+- Live-pane buffer endpoints: `GET /api/buffer?pane=&offset=&limit=`
+  (`{pane,lines,total,truncated}`, default 500, ceiling 2000,
+  `E_BUFFER_RANGE` 416 for an offset past the end), `POST /api/buffer/clear`
+  and `GET /api/buffer/export?pane=&format=txt|json|html` with bounded
+  `@truncated_notice` output and sure-document HTML.
+- `ClipboardState` keeps PRIMARY and CLIPBOARD independent: selection/OSC 52
+  `p` to PRIMARY; smart Ctrl+C, Ctrl+Shift+C and OSC 52 `c` to CLIPBOARD;
+  middle-click pastes PRIMARY; Ctrl+Shift+V/Shift+Insert paste CLIPBOARD;
+  standard/PuTTY mode (`syncPrimaryToClipboard`) toggle.
+- Multi-line paste confirmation (`E_PASTE_MULTILINE`), a `<textarea>` fallback
+  for LAN HTTP/navigator.clipboard denial, no `alert()` and no HTML sinks.
+- Toolbar Copy Whole/Clear/Export (.txt/.json/.html)/Print Screen/Print
+  Buffer with real handlers and exact `"<Description> (<Shortcut>)"` labels.
+- `renderDocument` printable HTML in a print iframe (`srcdoc`, `print()`),
+  Blob/object-URL exports with revocation, visible-viewport Print Screen and
+  host live-buffer Print Buffer (default 500, ceiling 2000).
+- WS link states to `.sure-console__status` plus sure-ui `statusBar`; OSC 133
+  `D;0` success toast; `D;1+` sticky sidePanel error with a brain-recall
+  placeholder; `E_BUFFER_LIMIT`/507, stale and malformed OSC 52 feedback.
+
+#### M3b-2 — management UI (planned)
+
 - CRUD drawers for hosts, groups, keys and scriptlets; scriptlet approval.
 - Settings and the updater UI (`/__update` remains host-owned).
 

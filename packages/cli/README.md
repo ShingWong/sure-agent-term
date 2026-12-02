@@ -34,9 +34,10 @@ printed or logged; `key list` returns names and a mask only.
 
 `serve --ui` serves the M3a console shell from `ui/dist` and the binary relay.
 The shell supports local-admin login, authenticated `GET /api/config`, one relay
-socket and 1/2/4 xterm panes with themes and bounded reconnect. Clipboard,
-print/export, CRUD drawers, scriptlet approval and the updater UI are M3b; the
-full Playwright matrix is M3c. The shell does not claim those features.
+socket and 1/2/4 xterm panes with themes and bounded reconnect. M3b-1 adds the
+live buffer, dual clipboard and print/export; CRUD drawers, scriptlet approval
+and the updater UI are M3b-2; the full Playwright matrix is M3c. The shell does
+not claim those features.
 `node-pty` is optional: the packaged SEA falls back to the POSIX `script` PTY
 and reports `E_PTY_UNAVAILABLE` when neither exists.
 

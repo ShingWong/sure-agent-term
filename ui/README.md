@@ -42,15 +42,57 @@ npm run build:ui   # or npm run build
 - **Panes:** `.sure-pane-grid[data-layout="1x1|2x1|2x2"]`; 1, 2 and 4 panes are
   real, with FIT resize and focus.
 - **Toolbar:** `.sure-menu__item` buttons follow the sure-factor 0.6.3
-  `"<Description> (<Shortcut>)"` contract. Copy/Export/Print are M3b
-  placeholders; Clear, theme switching, layout and Logout are real.
+  `"<Description> (<Shortcut>)"` contract. Copy Whole, Clear, Export, Print
+  Screen, Print Buffer, theme switching, layout and Logout are real handlers.
 - **Addon:** `SureAgentAddon` implements `ITerminalAddon` and forwards OSC
   133/52 events. It does not fork xterm and has no runtime dependency.
 
-## Non-goals in M3a
+## M3b-1 clipboard, buffer and print
 
-- No clipboard writes, print/export, CRUD drawers, scriptlet approval or updater
-  UI (M3b).
+- **Live buffer:** `GET /api/buffer?pane=&offset=&limit=` returns
+  `{pane,lines,total,truncated}` (default 500, ceiling 2000);
+  `POST /api/buffer/clear {pane}` clears one pane;
+  `GET /api/buffer/export?pane=&format=txt|json|html` returns a bounded window.
+  An offset past the end is `E_BUFFER_RANGE` (416).
+- **Dual clipboard:** `ClipboardState` keeps PRIMARY and CLIPBOARD independent.
+  Selection and OSC 52 `p` update PRIMARY; smart Ctrl+C (selection -> copy,
+  no selection -> `\x03`), Ctrl+Shift+C and OSC 52 `c` update CLIPBOARD.
+  Middle-click pastes PRIMARY; Ctrl+Shift+V/Shift+Insert paste CLIPBOARD. The
+  toolbar "PuTTY" checkbox sets `syncPrimaryToClipboard`.
+- **Paste safety:** multi-line paste requires confirmation
+  (`E_PASTE_MULTILINE`) unless remembered for the session. When
+  `navigator.clipboard` is unavailable (LAN HTTP) or denied, a `<textarea>`
+  dialog accepts the paste manually. Copy uses the Clipboard API, then a hidden
+  textarea/`execCommand` fallback. No `alert()`, `innerHTML` or HTML sink is
+  used for clipboard data.
+- **Print/export:** `ui/src/print.ts` builds a sure-document layout (Letter,
+  50 rows per sheet, `@truncated_notice` when bounded) and `renderDocument`
+  produces printable HTML. Print Screen uses the visible xterm viewport; Print
+  Buffer fetches the host live-buffer HTML (default 500, ceiling 2000). The
+  document is written to an iframe `srcdoc` and `contentWindow.print()` is
+  called. Downloads use Blob/object URLs and revoke them.
+- **Status routing:** WS link states update `.sure-console__status` and the
+  sure-ui `statusBar`; OSC 133 `D;0` is a 4-second success toast; `D;1+` is a
+  sticky `sidePanel` item with pane/exit code and an explicit brain-recall
+  placeholder; `E_BUFFER_LIMIT`/507, stale resync and malformed OSC 52 use
+  toasts or the inline status.
+
+## Browser permission limits
+
+The Clipboard API is only available in a secure context (HTTPS or
+`localhost`/`127.0.0.1`). A LAN HTTP origin may see `navigator.clipboard` as
+undefined or reject reads/writes; the shell then uses the textarea fallback and
+reports the limitation rather than silently dropping data. Browsers do not
+expose the X11 PRIMARY selection through the Clipboard API, so PRIMARY is
+maintained in shell state and mirrored to the system clipboard only in PuTTY
+mode (where the browser permits it). `Shift`+drag selection bypasses remote
+mouse capture where xterm 6 supports it; the terminal remains the source of
+truth.
+
+## Non-goals in M3b-1
+
+- No CRUD drawers, host/group/key/scriptlet forms, scriptlet approval or updater
+  UI (M3b-2).
 - No full Playwright matrix (M3c).
 - No PTY implementation in the browser; the host owns processes.
 - No product logic in `sure-ui`, `sure-factor` or xterm.

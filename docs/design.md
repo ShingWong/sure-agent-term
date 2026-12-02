@@ -10,9 +10,9 @@ the same commit.
 A1 tests (M1) and the complete M2 host: security and port foundation (M2a), the
 loopback server and binary relay (M2b-1), and the CLI, update boundary and SEA
 packaging (M2b-2). M3a (v0.2.0, no version bump yet) adds the browser shell;
-the rest of M3 is M3b (clipboard/print/CRUD/update UI) and M3c (the full
-Playwright matrix). Federation and Playwright E2E completion are M4
-(v0.4.0).
+M3b-1 adds the live buffer, clipboard and print/export. The rest of M3 is
+M3b-2 (CRUD drawers/forms/scriptlet approval/update UI) and M3c (the full
+Playwright matrix). Federation and Playwright E2E completion are M4 (v0.4.0).
 
 **Consequences.**
 
@@ -23,13 +23,14 @@ Playwright matrix). Federation and Playwright E2E completion are M4
 - `packages/cli` is the real M2 CLI: `doctor`, `serve --ui`, hosts, groups,
   vault keys, scriptlets, the bounded buffer, the `--agent` envelope and
   `apply-update`.
-- `ui/` is the M3a source shell: login, `GET /api/config`, xterm panes and the
-  binary relay client. `ui/dist` is the built output and `sure-pack.json`
-  embeds it. Clipboard, print/export, CRUD drawers, scriptlet approval and the
-  updater UI are M3b and are not claimed here.
+- `ui/` is the M3a/M3b-1 source shell: login, `GET /api/config`, xterm panes,
+  the binary relay client, the live buffer, dual-buffer clipboard and
+  print/export. `ui/dist` is the built output and `sure-pack.json` embeds it.
+  CRUD drawers, scriptlet approval and the updater UI are M3b-2 and are not
+  claimed here.
 - `dist/sure-agent-term` is the single-file SEA build; the cold gate measures
   it instead of the M0 fixture.
-- No document, badge or package description claims M3b/M3c/M4 work.
+- No document, badge or package description claims M3b-2/M3c/M4 work.
 
 ## ADR-002 — The core is AssemblyScript with raw bindings
 
@@ -584,9 +585,9 @@ M3a actually creates/closes 1, 2 or 4 panes, each with its own xterm, FIT addon
 and `SureAgentAddon`. The toolbar is hand-written but follows the sure-factor
 0.6.3 menu contract: `.sure-menu__item` buttons carry `title` and `aria-label`
 equal to `"<Description> (<Shortcut>)"` when a documented shortcut exists. The
-toolbar exposes Copy/Export/Print placeholders (M3b), real Clear, the theme
-selector, pane layout controls and Logout. Clipboard writing, print/export,
-CRUD drawers and the updater UI are explicitly M3b.
+toolbar exposes real Copy Whole/Clear/Export/Print actions (M3b-1), the theme
+selector, pane layout controls, the PuTTY clipboard toggle and Logout. CRUD
+drawers, scriptlet approval and the updater UI are explicitly M3b-2.
 
 **Addon.** `SureAgentAddon` implements `ITerminalAddon`, registers OSC 133 and
 OSC 52 handlers with `terminal.parser.registerOscHandler`, and forwards typed
@@ -598,6 +599,63 @@ import and does not fork the terminal.
 `SURE_TERM_ADMIN_EMAIL` and `SURE_TERM_ADMIN_PASSWORD` instead of implying the
 password was merely wrong. The WebSocket still requires the session cookie and
 an allow-listed Origin; this adds no unauthenticated surface.
+
+## ADR-027 — M3b-1 live buffer, dual clipboard and printable output
+
+**Decision.** M3b-1 adds the host live-buffer endpoints, the browser dual-buffer
+clipboard and print/export, without starting the M3b-2 management surface.
+
+**Live buffer.** A running pane owns a `CoreBridge`. `GET /api/buffer` returns
+`{pane, lines, total, truncated}` from `pane.bridge.bufferLines()`; `offset`
+selects a window, `limit` defaults to 500 and is clamped to the 2000-line
+ceiling. An offset past `total` is `E_BUFFER_RANGE` (416), not an empty success.
+`POST /api/buffer/clear` clears one named pane (the existing all-panes form stays
+for compatibility). `GET /api/buffer/export` emits the same window as `txt`,
+`json` (`{pane, lines, total, truncated}`) or `html`; every response carries
+`x-sure-term-total`, `-lines`, `-offset` and `-truncated`, and a bounded `txt`
+or `html` document carries an `@truncated_notice` line. The CLI capture-file
+buffer is unchanged.
+
+**Clipboard.** The shell keeps PRIMARY and CLIPBOARD as independent strings in
+`ClipboardState`. A mouse/selection change and OSC 52 `p` update PRIMARY; smart
+`Ctrl+C` (selection -> copy, no selection -> send `\x03`), `Ctrl+Shift+C` and
+OSC 52 `c` update CLIPBOARD. A middle click pastes PRIMARY; `Ctrl+Shift+V` and
+`Shift+Insert` paste CLIPBOARD. A "PuTTY" toolbar checkbox sets
+`syncPrimaryToClipboard`: selections then also become the clipboard value. The
+default is standard mode. `SureAgentAddon` forwards OSC 52 payloads; the shell
+decodes them with `atob`/`TextDecoder` and never writes markup.
+
+**Paste safety.** A paste containing a newline raises the browser-only
+`E_PASTE_MULTILINE` condition and opens a `<dialog>` with a textContent preview;
+the user may confirm once or remember multi-line pastes for the session. No
+`alert()` is used. When `navigator.clipboard.readText` is missing (a LAN HTTP
+origin is not a secure context) or denied, a `<textarea>` fallback dialog asks
+the user to paste manually. Copy writes through the Clipboard API when
+available, then a hidden textarea plus `document.execCommand("copy")`; it never
+inserts HTML. Browser permission prompts and the secure-context restriction are
+documented limits, not silently bypassed.
+
+**Print and export.** `renderBufferDocument` (in `ui/src/print.ts` and the host
+buffer module) builds a declarative sure-document layout: Letter portrait,
+50 rows per sheet, one table per sheet, a running header/footer/page number and
+the optional `@truncated_notice` expression. `renderDocument` produces the
+printable HTML. Print Screen uses only the visible xterm viewport rows; Print
+Buffer fetches the host's live-buffer HTML with the default 500-line window
+(ceiling 2000). The shell writes the trusted generated document to an iframe
+`srcdoc` and calls `contentWindow.print()`; it does not use `document.write`,
+`innerHTML` with server data or `eval`. Exports are Blob/object-URL downloads
+and the URL is revoked. A missing frame/print API is reported, never faked.
+
+**Status routing.** WebSocket states (`connecting`, `open`, `reconnecting`,
+`closed`) update `.sure-console__status` and the sure-ui `statusBar`. OSC 133
+`D;0` is a 4-second success toast; `D;1+` is a sticky `sidePanel` item naming
+the pane and exit code, with an explicit brain-recall placeholder because no
+brain adapter exists in M3b-1. `E_BUFFER_LIMIT`/507, `E_PASTE_MULTILINE`,
+stale resync and malformed OSC 52 use toasts or the inline status. The shell
+uses `showNotification` and never builds its own notification markup.
+
+**Boundary.** CRUD drawers, host/group/key/scriptlet forms, scriptlet approval
+and the updater UI remain M3b-2. The version stays 0.2.0.
 
 ## M2 boundary
 
@@ -617,12 +675,16 @@ Clear/theme/layout/logout and the `.sure-console*` / `.sure-pane-grid` markup.
 The relay now includes `pane` on stale and buffer-limit errors and accepts a
 `hello` message that only triggers the socket greeting.
 
-Not implemented (M3b): dual-buffer clipboard writes, print/export, CRUD
-drawers, scriptlet approval, and the updater UI. Copy/Export/Print toolbar
-buttons are placeholders that say so. Not implemented (M3c/M4): the full
-Playwright matrix, real brain federation and bundled native `node-pty`.
-Sessions, SSH host keys and pane ownership stay in memory; the server
-documents that a restart signs clients out and forgets host keys.
+M3b-1 (also in this tree) implements the live-pane buffer endpoints, the
+dual-buffer clipboard (PRIMARY/CLIPBOARD with OSC 52 routing, smart Ctrl+C,
+middle-click, multi-line confirmation and the LAN-HTTP fallback), the toolbar
+Copy/Clear/Export/Print actions, printable `renderDocument` output in an iframe,
+and the WS/OSC 133/507 status routing. Not implemented (M3b-2): CRUD drawers,
+host/group/key/scriptlet forms, scriptlet approval, and the updater UI. Not
+implemented (M3c/M4): the full Playwright matrix, real brain federation and
+bundled native `node-pty`. Sessions, SSH host keys and pane ownership stay in
+memory; the server documents that a restart signs clients out and forgets host
+keys.
 
 ## Dependency floors (M0/M1)
 

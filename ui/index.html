@@ -79,9 +79,46 @@
             </noscript>
           </div>
         </div>
-        <!-- Reserved for M3b: a readable transcript/export surface. -->
+        <!-- Reserved for M3b-2: a readable transcript/export surface. -->
         <div id="console-transcript" class="sure-console__transcript" aria-label="Transcript" hidden></div>
       </section>
+
+      <dialog id="paste-confirm" class="sure-dialog sure-dialog--paste" aria-labelledby="paste-confirm-title">
+        <form method="dialog" class="sure-dialog__form">
+          <h2 id="paste-confirm-title" class="sure-dialog__title">Paste multiple lines?</h2>
+          <p id="paste-confirm-summary" class="sure-dialog__hint"></p>
+          <pre id="paste-confirm-preview" class="sure-dialog__preview" aria-label="Paste preview"></pre>
+          <label class="sure-dialog__check">
+            <input id="paste-confirm-remember" type="checkbox" />
+            Allow multi-line pastes for this session
+          </label>
+          <div class="sure-dialog__actions">
+            <button id="paste-confirm-cancel" class="sure-dialog__button" type="button">Cancel</button>
+            <button id="paste-confirm-accept" class="sure-dialog__button sure-dialog__button--primary" type="button">Paste</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="paste-fallback" class="sure-dialog sure-dialog--paste" aria-labelledby="paste-fallback-title">
+        <form method="dialog" class="sure-dialog__form">
+          <h2 id="paste-fallback-title" class="sure-dialog__title">Clipboard fallback</h2>
+          <p class="sure-dialog__hint">
+            The browser Clipboard API is unavailable or denied. Paste into this box, then
+            send it to the focused pane.
+          </p>
+          <textarea
+            id="paste-fallback-text"
+            class="sure-dialog__textarea"
+            rows="8"
+            spellcheck="false"
+            aria-label="Paste text for the terminal"
+          ></textarea>
+          <div class="sure-dialog__actions">
+            <button id="paste-fallback-cancel" class="sure-dialog__button" type="button">Cancel</button>
+            <button id="paste-fallback-send" class="sure-dialog__button sure-dialog__button--primary" type="button">Send</button>
+          </div>
+        </form>
+      </dialog>
     </main>
   </body>
 </html>

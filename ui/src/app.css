@@ -387,3 +387,166 @@ code {
     grid-template-rows: repeat(4, minmax(0, 1fr));
   }
 }
+
+/* M3b-1 clipboard, export and print -------------------------------- */
+
+.sure-menu {
+  position: relative;
+}
+
+.sure-menu__popover {
+  position: absolute;
+  top: 2.35rem;
+  right: 0;
+  z-index: 20;
+  display: grid;
+  min-width: 10rem;
+  padding: 0.3rem;
+  border: 1px solid var(--border, #646d84);
+  border-radius: 0.4rem;
+  background: var(--surface, #14171f);
+  box-shadow: 0 0.75rem 2rem rgba(0, 0, 0, 0.35);
+}
+
+.sure-menu__choice {
+  padding: 0.4rem 0.55rem;
+  border: 0;
+  border-radius: 0.3rem;
+  background: transparent;
+  color: var(--text, #e8eaf0);
+  font: inherit;
+  font-size: 0.78rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sure-menu__choice:hover,
+.sure-menu__choice:focus-visible {
+  background: var(--highlight, #1b1f2a);
+  outline: none;
+}
+
+.sure-console__mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-left: 0.35rem;
+  color: var(--muted, #9aa3b5);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.sure-console__mode-input {
+  accent-color: var(--primary, #7c9cff);
+}
+
+.sure-dialog--paste {
+  width: min(34rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border, #646d84);
+  border-radius: 0.6rem;
+  background: var(--surface, #14171f);
+  color: var(--text, #e8eaf0);
+  box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.45);
+}
+
+.sure-dialog--paste::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.sure-dialog__form {
+  display: grid;
+  gap: 0.7rem;
+  padding: 1rem 1.1rem 1.05rem;
+}
+
+.sure-dialog__title {
+  margin: 0;
+  font-size: 1rem;
+  letter-spacing: 0.02em;
+}
+
+.sure-dialog__hint {
+  margin: 0;
+  color: var(--muted, #9aa3b5);
+  font-size: 0.82rem;
+}
+
+.sure-dialog__preview {
+  max-height: 12rem;
+  margin: 0;
+  padding: 0.55rem 0.65rem;
+  overflow: auto;
+  border: 1px solid var(--border, #646d84);
+  border-radius: 0.35rem;
+  background: var(--bg, #0d0f14);
+  color: var(--text, #e8eaf0);
+  font-size: 0.76rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sure-dialog__textarea {
+  width: 100%;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--border, #646d84);
+  border-radius: 0.35rem;
+  background: var(--bg, #0d0f14);
+  color: var(--text, #e8eaf0);
+  font: inherit;
+  font-size: 0.8rem;
+  resize: vertical;
+}
+
+.sure-dialog__check {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--muted, #9aa3b5);
+  font-size: 0.8rem;
+}
+
+.sure-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.sure-dialog__button {
+  padding: 0.42rem 0.75rem;
+  border: 1px solid var(--border, #646d84);
+  border-radius: 0.35rem;
+  background: var(--bg, #0d0f14);
+  color: var(--text, #e8eaf0);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.sure-dialog__button--primary {
+  border-color: var(--primary, #7c9cff);
+  background: var(--primary, #7c9cff);
+  color: var(--primary-ink, #0d0f14);
+  font-weight: 600;
+}
+
+.sure-clipboard-fallback {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.sure-print-frame {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}

@@ -4,16 +4,19 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 + M3a shell (version 0.2.0).** The repository
-foundation, gates, docs, the zero-I/O core with A1 tests, the host-side
-security/port foundation (SQLite store, encrypted vault, local auth, write
-fencing, PTY, SSH and a deterministic fake brain), the loopback host server
-(HTTP API, cookie/Origin auth, core bridge, binary WebSocket relay), the full
-CLI, the `/__update` boundary and the single-file SEA package are implemented
-and tested. M3a adds the browser shell: local-admin login, authenticated
-`GET /api/config`, one relay socket, 1/2/4 xterm panes, FIT resize, OSC 133/52
-forwarding, themes and bounded reconnect. Clipboard, print/export, CRUD drawers,
-scriptlet approval and the updater UI are **M3b**; the full Playwright matrix is
+**Status: M0 + M1 + M2 + M3a shell + M3b-1 clipboard/print (version 0.2.0).**
+The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
+host-side security/port foundation (SQLite store, encrypted vault, local auth,
+write fencing, PTY, SSH and a deterministic fake brain), the loopback host
+server (HTTP API, cookie/Origin auth, core bridge, binary WebSocket relay), the
+full CLI, the `/__update` boundary and the single-file SEA package are
+implemented and tested. M3a adds the browser shell: local-admin login,
+authenticated `GET /api/config`, one relay socket, 1/2/4 xterm panes, FIT
+resize, OSC 133/52 forwarding, themes and bounded reconnect. M3b-1 adds the
+live-pane buffer API, dual-buffer clipboard (PRIMARY/CLIPBOARD, OSC 52, smart
+Ctrl+C, middle-click, multi-line confirmation), toolbar Copy/Clear/Export/Print,
+sure-document printable HTML and status routing. CRUD drawers, forms, scriptlet
+approval and the updater UI are **M3b-2**; the full Playwright matrix is
 **M3c**; real federation is M4. The version stays 0.2.0 until M3c.
 
 ## Packages
@@ -24,14 +27,15 @@ scriptlet approval and the updater UI are **M3b**; the full Playwright matrix is
 | `@shing.wong/sure-agent-term-host-node` | M2 | `TermStore`, `Vault`, `TermAuth`, `WriteFence`, `createPtyPort`, `createSshPort`, `FakeBrain`, `CoreBridge`, `startHostServer` and the self-update boundary |
 | `@shing.wong/sure-agent-term-cli` | M2 | `serve`, `doctor`, hosts/groups, vault keys, scriptlets, the bounded buffer, the `--agent` JSON envelope and `apply-update` |
 
-`ui/` is the M3a browser shell. `ui/index.html` is the source template; the
-build writes `ui/dist/index.html`, `ui/dist/app.js`, `ui/dist/app.css` and seven
-theme stylesheets from Sure UI's `compose({ theme, console: true })`. Each pane
-is a real xterm 6 instance with the FIT addon and the local `SureAgentAddon`
-(OSC 133/52 forwarding). The shell logs in against `/api/auth/login`, fetches
-`/api/config`, opens the binary relay and creates local panes through
-`POST /api/panes`. Clipboard, print/export, CRUD drawers and the updater UI are
-M3b and are not implemented here.
+`ui/` is the M3a/M3b-1 browser shell. `ui/index.html` is the source template;
+the build writes `ui/dist/index.html`, `ui/dist/app.js`, `ui/dist/app.css` and
+seven theme stylesheets from Sure UI's `compose({ theme, console: true })`. Each
+pane is a real xterm 6 instance with the FIT addon and the local
+`SureAgentAddon` (OSC 133/52 forwarding). The shell logs in against
+`/api/auth/login`, fetches `/api/config`, opens the binary relay and creates
+local panes through `POST /api/panes`. M3b-1 wires the live buffer, dual-buffer
+clipboard, exports and print. CRUD drawers, forms, scriptlet approval and the
+updater UI are M3b-2 and are not implemented here.
 
 `dist/sure-agent-term` is the packaged single-file CLI (`npm run package`). It
 embeds the core and `ui/dist`, serves the shell and the relay, and carries the
@@ -109,7 +113,8 @@ Start at [`docs/index.md`](docs/index.md). The contract documents are
 `docs/keybindings.md` and `docs/plan-agent-term.md` (M0–M4 roadmap). The CLI,
 packaging and update decisions are ADR-021…ADR-024 in `docs/design.md`; the
 server and relay are ADR-016…ADR-020; the M3a UI build, shell and WebSocket
-client are ADR-025…ADR-026.
+client are ADR-025…ADR-026; the M3b-1 live buffer, clipboard and print are
+ADR-027.
 
 ## Licence
 

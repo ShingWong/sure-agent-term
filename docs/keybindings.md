@@ -40,18 +40,27 @@ not the same as typing an uppercase `C`.
 
 | Binding | Action |
 | --- | --- |
-| `Ctrl+Shift+C` | Copy selection |
-| `Ctrl+Shift+V` | Paste clipboard |
-| `Ctrl+Shift+A` | Select all in the focused pane |
-| `Ctrl+Shift+F` | Search scrollback |
-| `Ctrl+Shift+K` | Clear the focused scrollback |
+| `Ctrl+C` | Smart copy: selection -> CLIPBOARD; no selection -> send `\x03` |
+| `Ctrl+Shift+C` | Copy selection to CLIPBOARD |
+| `Ctrl+Shift+V` | Paste CLIPBOARD |
+| `Shift+Insert` | Paste CLIPBOARD |
+| Middle click | Paste PRIMARY |
+| `Ctrl+Shift+A` | Copy Whole (the focused pane's scrollback) |
+| `Ctrl+Shift+L` | Clear the focused scrollback (xterm and the host buffer) |
+| `Ctrl+Shift+E` | Open the Export menu (.txt/.json/.html) |
+| `Ctrl+Shift+P` | Print Screen (visible xterm viewport) |
+| `Ctrl+Alt+P` | Print Buffer (host live buffer, default 500, ceiling 2000) |
+| `Ctrl+Shift+F` | Search scrollback (M3c) |
 | `Shift+PageUp/PageDown` | Scroll one page |
 | `Shift+Home/End` | Scroll to top/bottom |
 | `Ctrl+Shift+Home` | Scroll to the oldest retained line |
 | `Ctrl+L` | Send the terminal's clear sequence (not a UI clear) |
 
-`Ctrl+C`, `Ctrl+D`, `Ctrl+Z`, `Ctrl+\` and every other unmodified control key
-are sent to the PTY. The UI never intercepts a plain control key.
+`Ctrl+C` is the only plain control key the M3b-1 shell interprets: with a
+selection it copies, and with no selection it sends `\x03` exactly as before.
+`Ctrl+D`, `Ctrl+Z`, `Ctrl+\` and every other unmodified control key are sent to
+the PTY untouched. Multi-line pastes first raise `E_PASTE_MULTILINE`; the
+confirmation dialog may remember the choice for the session.
 
 ## Agent and scriptlet controls
 
@@ -74,8 +83,12 @@ the state is `awaiting-approval`. `Ctrl+Shift+X` maps to `reset`.
    function-key prefix is written to the PTY exactly as received, including
    `Escape` when no overlay is open.
 2. **Copy/paste uses the browser clipboard.** The host never reads the OS
-   clipboard directly. OSC 52 updates the core buffer; M3 may mirror it into
-   the browser clipboard only after a user gesture.
+   clipboard directly. OSC 52 `c` updates CLIPBOARD and `p` updates PRIMARY in
+   the shell; the shell writes the browser clipboard only after a user gesture
+   or an explicit OSC 52 event. The "PuTTY" toggle (`syncPrimaryToClipboard`)
+   mirrors selections to CLIPBOARD. On a non-secure LAN HTTP origin the shell
+   falls back to a `<textarea>` paste box instead of assuming Clipboard API
+   access.
 3. **No destructive binding is unconfirmed.** Closing a pane with a live child,
    quitting with running panes and resetting an active scriptlet require a
    confirmation unless the user enabled "don't ask again".

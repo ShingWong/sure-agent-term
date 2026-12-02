@@ -632,6 +632,8 @@ test("authenticated writes are fenced, resize/group round-trip and output is bin
   const buffer = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
   assert.equal(buffer.status, 200);
   assert.deepEqual(buffer.json.lines, ["hello", "world"]);
+  assert.equal(buffer.json.total, 2);
+  assert.equal(buffer.json.truncated, false);
 
   const cleared = await api(server, "/api/buffer/clear", {
     method: "POST",
@@ -677,8 +679,10 @@ test("buffer stops at 2000 lines, reports 507 and clears", async (t) => {
   const limited = await client.json((message) => message.code === "buffer_limit");
   assert.equal(limited.status, 507);
 
-  const buffer = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
+  const buffer = await api(server, `/api/buffer?pane=${paneId}&limit=2000`, { cookie });
   assert.equal(buffer.json.lines.length, 2000);
+  assert.equal(buffer.json.total, 2000);
+  assert.equal(buffer.json.truncated, false);
   assert.equal(buffer.json.lines[1999], "line 1999");
 
   const cleared = await api(server, "/api/buffer/clear", {
@@ -689,4 +693,133 @@ test("buffer stops at 2000 lines, reports 507 and clears", async (t) => {
   assert.equal(cleared.status, 200);
   const empty = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
   assert.deepEqual(empty.json.lines, []);
+});
+
+test("live-buffer windows are bounded, truncated honestly and export three formats", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const origin = `http://127.0.0.1:${server.uiPort}`;
+  const client = await openClient(server, cookie, origin);
+  t.after(() => client.ws.terminate());
+
+  const created = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  const paneId = created.json.pane.id;
+  const handle = parts.pty.handles[0];
+  client.ws.send(JSON.stringify({ type: "write", pane: paneId, seq: 1, b64: "" }));
+  await client.json((message) => message.type === "status" && typeof message.socket === "string");
+
+  const lines = Array.from({ length: 600 }, (_, index) => `line ${index}`);
+  handle.emitData(`${lines.join("\r\n")}\r\n`);
+
+  const anonymous = await api(server, `/api/buffer?pane=${paneId}`);
+  assert.equal(anonymous.status, 401);
+  assert.equal(anonymous.json.code, "E_AUTH_DENIED");
+  const anonymousExport = await api(server, `/api/buffer/export?pane=${paneId}&format=txt`);
+  assert.equal(anonymousExport.status, 401);
+
+  const missing = await api(server, "/api/buffer?pane=99", { cookie });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.json.code, "E_PANE_NOT_FOUND");
+
+  const first = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
+  assert.equal(first.status, 200);
+  assert.equal(first.json.total, 600);
+  assert.equal(first.json.lines.length, 500);
+  assert.equal(first.json.truncated, true);
+  assert.equal(first.json.lines[0], "line 0");
+  assert.equal(first.json.lines[499], "line 499");
+
+  const later = await api(server, `/api/buffer?pane=${paneId}&offset=500&limit=500`, { cookie });
+  assert.equal(later.status, 200);
+  assert.equal(later.json.lines.length, 100);
+  assert.equal(later.json.truncated, true);
+  assert.equal(later.json.lines[0], "line 500");
+  assert.equal(later.json.lines[99], "line 599");
+
+  const end = await api(server, `/api/buffer?pane=${paneId}&offset=600`, { cookie });
+  assert.equal(end.status, 200);
+  assert.deepEqual(end.json.lines, []);
+  assert.equal(end.json.truncated, true);
+
+  const ceiling = await api(server, `/api/buffer?pane=${paneId}&limit=9999`, { cookie });
+  assert.equal(ceiling.status, 200);
+  assert.equal(ceiling.json.lines.length, 600);
+  assert.equal(ceiling.json.truncated, false);
+
+  const past = await api(server, `/api/buffer?pane=${paneId}&offset=601`, { cookie });
+  assert.equal(past.status, 416);
+  assert.equal(past.json.code, "E_BUFFER_RANGE");
+
+  const negative = await api(server, `/api/buffer?pane=${paneId}&offset=-1`, { cookie });
+  assert.equal(negative.status, 400);
+  assert.equal(negative.json.code, "E_HTTP_BODY");
+
+  const zeroLimit = await api(server, `/api/buffer?pane=${paneId}&limit=0`, { cookie });
+  assert.equal(zeroLimit.status, 400);
+  assert.equal(zeroLimit.json.code, "E_HTTP_BODY");
+
+  const txt = await api(server, `/api/buffer/export?pane=${paneId}&format=txt&limit=10`, {
+    cookie,
+  });
+  assert.equal(txt.status, 200);
+  assert.match(txt.headers.get("content-type"), /^text\/plain/);
+  assert.equal(txt.headers.get("x-sure-term-truncated"), "true");
+  assert.equal(txt.headers.get("x-sure-term-total"), "600");
+  assert.match(txt.text, /^line 0\n/);
+  assert.match(txt.text, /@truncated_notice: showing 10 of 600/);
+
+  const json = await api(
+    server,
+    `/api/buffer/export?pane=${paneId}&format=json&offset=595&limit=10`,
+    { cookie },
+  );
+  assert.equal(json.status, 200);
+  assert.match(json.headers.get("content-type"), /^application\/json/);
+  assert.deepEqual(Object.keys(json.json).sort(), ["lines", "pane", "total", "truncated"]);
+  assert.equal(json.json.pane, paneId);
+  assert.equal(json.json.total, 600);
+  assert.equal(json.json.lines.length, 5);
+  assert.equal(json.json.lines[0], "line 595");
+  assert.equal(json.json.truncated, true);
+
+  const html = await api(server, `/api/buffer/export?pane=${paneId}&format=html&limit=5`, {
+    cookie,
+  });
+  assert.equal(html.status, 200);
+  assert.match(html.headers.get("content-type"), /^text\/html/);
+  assert.match(html.text, /@page/);
+  assert.match(html.text, /sure-document__sheet/);
+  assert.match(html.text, /line 0/);
+  assert.match(html.text, /@truncated_notice|showing lines/);
+
+  const badFormat = await api(server, `/api/buffer/export?pane=${paneId}&format=pdf`, {
+    cookie,
+  });
+  assert.equal(badFormat.status, 400);
+  assert.equal(badFormat.json.code, "E_HTTP_BODY");
+
+  const clearedMissing = await api(server, "/api/buffer/clear", {
+    method: "POST",
+    cookie,
+    body: { pane: 99 },
+  });
+  assert.equal(clearedMissing.status, 404);
+  assert.equal(clearedMissing.json.code, "E_PANE_NOT_FOUND");
+
+  const cleared = await api(server, "/api/buffer/clear", {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.json.cleared, 1);
+  const empty = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
+  assert.deepEqual(empty.json.lines, []);
+  assert.equal(empty.json.total, 0);
+  assert.equal(empty.json.truncated, false);
 });

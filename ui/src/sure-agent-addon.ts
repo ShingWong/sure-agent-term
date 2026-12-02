@@ -40,8 +40,9 @@ function parseExitCode(value: string): number | undefined {
 
 /**
  * Implement `ITerminalAddon` and consume OSC 133/52 so xterm does not apply
- * clipboard policy on its own. The shell decides what a copy event means; M3a
- * only reports it and leaves the real clipboard work to M3b.
+ * clipboard policy on its own. The shell decides what a copy event means; the
+ * addon only reports the selector and payload, and M3b-1 performs the clipboard
+ * routing.
  */
 export class SureAgentAddon implements ITerminalAddon {
   readonly #options: SureAgentAddonOptions;

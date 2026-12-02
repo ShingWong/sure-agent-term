@@ -22,6 +22,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@shing.wong/sure-document": "^0.1.0",
     "@shing.wong/sure-state": "^0.1.10",
     "@shing.wong/sure-wasm-helper": "^0.1.3",
     "node-pty": "^1.1.0",

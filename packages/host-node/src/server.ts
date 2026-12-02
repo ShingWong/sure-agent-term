@@ -14,6 +14,13 @@ import { createLoopbackHost } from "@shing.wong/sure-wasm-helper/loopback-host";
 import type { LoopbackHostHandle } from "@shing.wong/sure-wasm-helper/loopback-host";
 
 import { TermAuth, type AuthSession } from "./auth.js";
+import {
+  BUFFER_DEFAULT_LIMIT,
+  BUFFER_MAX_LIMIT,
+  clampBufferLimit,
+  renderBufferDocument,
+  sliceBuffer,
+} from "./buffer-export.js";
 import { CoreBridge, type CoreWasmSource } from "./core-bridge.js";
 import { TermError } from "./errors.js";
 import { WriteFence } from "./fencing.js";
@@ -125,6 +132,7 @@ const STATUS_BY_CODE = new Map<string, number>([
   ["E_SSH_CLOSED", 409],
   ["E_BRAIN_INVALID", 400],
   ["E_BUFFER_LIMIT", 507],
+  ["E_BUFFER_RANGE", 416],
   ["E_FRAME_INVALID", 400],
   ["E_OSC_INVALID", 400],
   ["E_CORE_CLOSED", 500],
@@ -156,6 +164,23 @@ function json(res: ServerResponse, status: number, body: unknown): void {
     "x-content-type-options": "nosniff",
   });
   res.end(text);
+}
+
+function text(
+  res: ServerResponse,
+  status: number,
+  body: string,
+  contentType: string,
+  headers: Record<string, string> = {},
+): void {
+  res.writeHead(status, {
+    "content-type": contentType,
+    "content-length": Buffer.byteLength(body),
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    ...headers,
+  });
+  res.end(body);
 }
 
 function errorBody(error: TermError): Record<string, unknown> {
@@ -245,6 +270,34 @@ function integer(value: unknown, field: string, min = 0, max = Number.MAX_SAFE_I
     });
   }
   return value;
+}
+
+/**
+ * Read a non-negative integer from the query string. The caller supplies the
+ * default and the ceiling; a value above the ceiling is clamped (the contract
+ * calls 2000 a ceiling, not a request the host can exceed).
+ */
+function queryInteger(
+  url: URL,
+  name: string,
+  fallback: number,
+  minimum: number,
+  ceiling: number,
+): number {
+  const raw = url.searchParams.get(name);
+  if (raw === null) return fallback;
+  if (!/^\d+$/.test(raw)) {
+    throw new TermError("E_HTTP_BODY", `${name} must be a non-negative integer`, {
+      status: 400,
+    });
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < minimum) {
+    throw new TermError("E_HTTP_BODY", `${name} must be an integer in ${minimum}..${ceiling}`, {
+      status: 400,
+    });
+  }
+  return Math.min(value, ceiling);
 }
 
 function nonEmpty(value: unknown, field: string): string {
@@ -876,10 +929,74 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       return true;
     }
 
+    /**
+     * A pane owns a live CoreBridge buffer. `offset` selects a window, `limit`
+     * defaults to 500 and is clamped to 2000. `truncated` is true when the
+     * window omits either earlier lines (offset > 0) or later lines.
+     */
+    const bufferWindow = (pane: PaneRecord): ReturnType<typeof sliceBuffer> => {
+      const all = pane.bridge.bufferLines().map((line) => line.toString("utf8"));
+      const offset = queryInteger(url, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
+      const limit = queryInteger(url, "limit", BUFFER_DEFAULT_LIMIT, 1, BUFFER_MAX_LIMIT);
+      if (offset > all.length) {
+        throw new TermError(
+          "E_BUFFER_RANGE",
+          `offset ${offset} is past the end of ${all.length} buffered line(s)`,
+          { status: 416, details: { total: all.length, offset } },
+        );
+      }
+      return sliceBuffer(pane.id, all, offset, clampBufferLimit(limit));
+    };
+
     if (method === "GET" && pathname === "/api/buffer") {
       const pane = paneById(url.searchParams.get("pane"));
-      const lines = pane.bridge.bufferLines().map((line) => line.toString("utf8"));
-      json(res, 200, { pane: pane.id, lines });
+      const slice = bufferWindow(pane);
+      json(res, 200, {
+        pane: pane.id,
+        lines: slice.lines,
+        total: slice.total,
+        truncated: slice.truncated,
+      });
+      return true;
+    }
+    if (method === "GET" && pathname === "/api/buffer/export") {
+      const pane = paneById(url.searchParams.get("pane"));
+      const slice = bufferWindow(pane);
+      const format = url.searchParams.get("format") ?? "txt";
+      if (format !== "txt" && format !== "json" && format !== "html") {
+        throw new TermError("E_HTTP_BODY", "format must be txt, json or html", { status: 400 });
+      }
+      const metadata = {
+        "x-sure-term-total": String(slice.total),
+        "x-sure-term-lines": String(slice.lines.length),
+        "x-sure-term-offset": String(slice.offset),
+        "x-sure-term-truncated": String(slice.truncated),
+      };
+      if (format === "json") {
+        text(
+          res,
+          200,
+          JSON.stringify({
+            pane: pane.id,
+            lines: slice.lines,
+            total: slice.total,
+            truncated: slice.truncated,
+          }),
+          "application/json; charset=utf-8",
+          metadata,
+        );
+        return true;
+      }
+      if (format === "html") {
+        const html = renderBufferDocument(slice);
+        text(res, 200, html, "text/html; charset=utf-8", metadata);
+        return true;
+      }
+      const notice = slice.truncated
+        ? `\n@truncated_notice: showing ${slice.lines.length} of ${slice.total} line(s) from offset ${slice.offset}.\n`
+        : "";
+      const body = `${slice.lines.length === 0 ? "" : `${slice.lines.join("\n")}\n`}${notice}`;
+      text(res, 200, body, "text/plain; charset=utf-8", metadata);
       return true;
     }
     if (method === "POST" && pathname === "/api/buffer/clear") {

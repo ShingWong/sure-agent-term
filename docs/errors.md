@@ -18,9 +18,15 @@ M3a adds no new `E_` code. The browser shell reuses `E_AUTH_DENIED` (including
 existing `stale`/`buffer_limit` relay codes as described below. It does not
 reuse the host `E_` namespace for client-only UI errors.
 
+M3b-1 adds `E_BUFFER_RANGE` for a live-buffer offset past the retained window,
+and the browser-only `E_PASTE_MULTILINE` confirmation code. The clipboard,
+print and live-buffer decisions are recorded in ADR-027.
+
 | Code | Owner | Meaning | Recovery |
 | --- | --- | --- | --- |
-| `E_BUFFER_LIMIT` | core (`at_buf_error() == 1`) / host (M2b-1, status 507) | The 2000-line or 1 MiB scrollback budget is exhausted; the relay reports `{type:"error",code:"buffer_limit",status:507,pane}`. | Read and clear the buffer, then append again. |
+| `E_BUFFER_LIMIT` | core (`at_buf_error() == 1`) / host (M2b-1, status 507) | The 2000-line or 1 MiB scrollback budget is exhausted; the relay reports `{type:"error",code:"buffer_limit",status:507,pane}` and the M3b-1 shell shows an error toast. | Read and clear the buffer, then append again. |
+| `E_BUFFER_RANGE` | host (M3b-1, status 416) | `/api/buffer` or `/api/buffer/export` was given an `offset` beyond the retained line count. | Request `offset=0` or an offset at or below `total`; do not guess a window. |
+| `E_PASTE_MULTILINE` | browser shell (M3b-1, no HTTP status) | A clipboard or PRIMARY paste contains at least one newline and has not been confirmed for this session. | Confirm the paste dialog (optionally remember it), or paste line by line. The shell never uses `alert()`. |
 | `E_CORE_CLOSED` | host (M2b-1, status 500) | A `CoreBridge` call ran after `close()`. | Open a new bridge; never reuse a closed one. |
 | `E_CORE_MEMORY` | host (M2b-1, status 500) | The core's linear memory could not grow, or an export returned an out-of-bounds range. | Restart the host; treat the core as failed. |
 | `E_PANE_NOT_FOUND` | host (M2b-1, status 404) | The requested pane id is not live on this host. | List `/api/panes`; do not reuse a closed pane id. |

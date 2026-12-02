@@ -1,15 +1,19 @@
 # Session state
 
-Phase: M3a browser shell implemented on `feat/m3a-ui-shell`, based on `main`
-at `19eca74` (v0.2.0 green). The version is deliberately still 0.2.0 until
-M3c. All M3a deliverables are in the tree; the final gate results are recorded
-below after the run. Nothing is merged or published.
+Phase: M3b-1 live buffer, dual clipboard and print implemented on
+`feat/m3b-clipboard-print`, branched from `feat/m3a-ui-shell` at `cb460e3`
+(v0.2.0 green, 110 tests). The version is deliberately still 0.2.0 until M3c.
+All M3b-1 deliverables are in the tree; the final gate results are recorded
+below. Nothing is merged or published.
 
-M3a is **shell only**: login, authenticated config, one relay socket, 1/2/4
-xterm panes, FIT resize, OSC 133/52 forwarding, themes and bounded reconnect.
-Dual-buffer clipboard, print/export, CRUD drawers, scriptlet approval and the
-updater UI are M3b. The full Playwright matrix is M3c. No document claims
-those features.
+M3b-1 is **clipboard, live buffer and print only**: the authenticated
+`/api/buffer` window/export/clear endpoints, the PRIMARY/CLIPBOARD shell state
+with OSC 52 routing, smart Ctrl+C, middle-click, multi-line confirmation and
+the LAN-HTTP fallback, the toolbar Copy/Clear/Export/Print actions,
+sure-document printable HTML in an iframe, and WS/OSC 133/507 status routing.
+CRUD drawers, host/group/key/scriptlet forms, scriptlet approval and the updater
+UI are **M3b-2**. The full Playwright matrix is M3c. No document claims those
+features.
 
 ## Milestones
 
@@ -28,9 +32,41 @@ those features.
 - [x] M2b-2 CLI, `/__update`, SEA packaging and the real cold gate (v0.2.0).
 - [x] M3a browser shell: UI build, themes, login/config, relay client, 1/2/4
       xterm panes, FIT resize, addon, stale resync, reconnect and tests.
-- [ ] M3b clipboard/print/CRUD/scriptlet approval/updater UI (plan only).
+- [x] M3b-1 live buffer, dual clipboard and print: host buffer windows/exports,
+      `ClipboardState`, smart Ctrl+C, multi-line confirmation, LAN-HTTP
+      fallback, toolbar actions, the print iframe and status routing.
+- [ ] M3b-2 CRUD drawers, forms, scriptlet approval and updater UI (plan only).
 - [ ] M3c full Playwright matrix (plan only).
 - [ ] M4 federation, real brain adapter and remaining E2E (plan only).
+
+## M3b-1 deliverables
+
+- `packages/host-node/src/buffer-export.ts` — pure bounded slice (default 500,
+  ceiling 2000, `E_BUFFER_RANGE` 416), `@truncated_notice` text, and a
+  sure-document layout rendered to printable HTML. Exported from the host index.
+- `packages/host-node/src/server.ts` — `GET /api/buffer?pane=&offset=&limit=`
+  (`{pane,lines,total,truncated}`), `POST /api/buffer/clear {pane}`,
+  `GET /api/buffer/export?pane=&format=txt|json|html` with
+  `x-sure-term-*` metadata; unknown panes are 404 and anonymous requests 401.
+- `ui/src/clipboard.ts` — PRIMARY/CLIPBOARD state, OSC 52 base64 decode,
+  standard/PuTTY mode, multi-line/sanitise helpers, the key contract and pure
+  Clipboard API/textarea strategy decisions.
+- `ui/src/print.ts` — pure sure-document layout (Letter, 50 rows per sheet,
+  header/footer/page number, `@truncated_notice`), `renderDocument` HTML,
+  visible-viewport extraction and the 500/2000 print limits.
+- `ui/src/actions.ts` — the exact `"<Description> (<Shortcut>)"` toolbar labels
+  and export MIME/filename helpers.
+- `ui/src/main.ts` + `ui/index.html` + `ui/src/app.css` — smart Ctrl+C,
+  Ctrl+Shift+C/V/A/L/E/P, Ctrl+Alt+P, Shift+Insert, middle-click PRIMARY,
+  selection/PuTTY mirroring, paste confirmation and fallback dialogs, export
+  menu, Blob downloads, print iframe (`srcdoc`/`print()`), and WS/OSC status
+  routing.
+- Tests: `packages/host-node/test/buffer-export.test.mjs`,
+  `packages/host-node/test/server.test.mjs` (bounds, truncation, clear, unknown
+  pane, auth, three export formats) and `ui/test/clipboard.test.mjs`,
+  `ui/test/print.test.mjs`, `ui/test/actions.test.mjs`.
+- Docs: ADR-027, `E_BUFFER_RANGE`/`E_PASTE_MULTILINE`, README/plan/errors/
+  index/keybindings/UI README, this file.
 
 ## M3a deliverables
 
@@ -101,6 +137,37 @@ running, a viewport change reaching the host as a resize (155 → 106 columns),
 typed `printf` reaching the PTY buffer, 1→2→4→1 layouts, theme link switch to
 `nord`, Clear, forced socket close → reconnect → pane reallocation, and logout.
 It passed; the full matrix remains M3c.
+
+
+## Commands and results (M3b-1 tree)
+
+```text
+npm run verify          exit 0 — build + 129 tests + docs
+  core suite              9
+  host-node suite        78  (+5 buffer/export and live-window tests)
+  cli suite              15
+  ui suite               27  (+14 clipboard/print/action tests)
+npm run verify:docs     exit 0 — no orphan docs
+npm run verify:docs -- --base origin/feat/m3a-ui-shell
+                        exit 0 — currency mapping clean
+npm run package         exit 0 — 120.2 MB · 10 UI files · ui-876641753390c096
+npm run bench:cold      exit 0 — 5 runs · median 187.2 ms · budget 350 ms · PASS
+  runs                  5704.4, 188.2, 183.8, 187.2, 181.0 ms
+```
+
+`npm run build:ui` reports app.js 414,460 B and app.css 11,853 B; the
+M3b-1 bundle grows by the pure modules and `@shing.wong/sure-document`.
+
+Browser smoke (temporary, not a committed E2E gate): a Playwright session
+against `serve --ui` logged in, reached "Relay connected" with one running
+pane, opened the `.txt/.json/.html` export menu, exported `.txt` through
+`GET /api/buffer/export?pane=1&format=txt&limit=2000` (200), opened Print
+Screen and Print Buffer (the latter fetched
+`/api/buffer/export?pane=1&format=html&limit=500`, 200) and created the print
+iframe. Chrome headless `--print-to-pdf` on the generated buffer document wrote
+a 59,665-byte PDF, so the sure-document output is a real printable path. The
+Clipboard API permission path itself is exercised by the pure strategy tests;
+the browser smoke did not grant clipboard permissions.
 
 
 ## M2b-2 deliverables
@@ -225,6 +292,12 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 
 ## Decisions
 
+- ADR-027: live-pane buffer windows (default 500, ceiling 2000, 416 past the
+  end), independent PRIMARY/CLIPBOARD with OSC 52 routing, PuTTY mode,
+  multi-line paste confirmation (`E_PASTE_MULTILINE`) and the LAN-HTTP textarea
+  fallback, toolbar Copy/Clear/Export/Print, sure-document HTML in an iframe
+  `srcdoc` with `contentWindow.print()`, Blob/object-URL downloads and
+  sure-ui status/toast/sidePanel routing.
 - ADR-025: esbuild UI build into gitignored `ui/dist`, seven Sure UI theme CSS
   files from the static `compose` subpath, `sure-pack` embeds `ui/dist`.
 - ADR-026: one relay socket per shell, `hello` greeting, binary frame routing,
@@ -241,9 +314,16 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 
 ## Open gaps and risks
 
-- M3b is not started: clipboard writes, print/export, CRUD drawers, scriptlet
-  approval and the updater UI remain plans. Toolbar Copy/Export/Print only
-  state that they are M3b.
+- M3b-2 is not started: CRUD drawers, host/group/key/scriptlet forms,
+  scriptlet approval and the updater UI remain plans. M3b-1 clipboard, live
+  buffer and print are implemented and tested.
+- Browser clipboard permissions are a real limit: a LAN HTTP origin is not a
+  secure context, so the shell falls back to the textarea paste dialog and a
+  legacy copy; the browser may still refuse both. PRIMARY is shell state, not
+  the OS X11 selection.
+- The print iframe relies on `contentWindow.print()` being available; headless
+  or locked-down browsers may suppress the dialog. The shell reports a missing
+  frame/print API instead of pretending a print happened.
 - M3c is not started: the full Playwright matrix is planned. A temporary
   browser smoke covered login, input, 1/2/4 panes, theme, clear, reconnect and
   logout, but it is not a committed E2E gate.

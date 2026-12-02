@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-// M3a browser shell: login, authenticated config, one binary WebSocket relay
-// connection, and 1/2/4 local xterm panes. The shell owns no PTY: the host
-// spawns processes and this module only decodes relay frames and forwards
-// input/resize messages. Clipboard, print/export, CRUD drawers and the updater
-// UI are M3b; this file does not pretend they exist.
+// M3a/M3b-1 browser shell: login, authenticated config, one binary WebSocket
+// relay connection, 1/2/4 local xterm panes, the live buffer, dual-buffer
+// clipboard and print/export. The shell owns no PTY: the host spawns processes
+// and this module decodes relay frames and forwards input/resize messages.
+// CRUD drawers, scriptlet approval and the updater UI are M3b-2; this file does
+// not pretend they exist.
 
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
@@ -11,6 +12,31 @@ import { showNotification } from "@shing.wong/sure-ui";
 import "@xterm/xterm/css/xterm.css";
 
 import { SureAgentAddon, type AgentOscEvent } from "./sure-agent-addon";
+import {
+  CONSOLE_ACTIONS,
+  EXPORT_FORMATS,
+  actionLabel,
+  exportFilename,
+  exportMime,
+  type ExportFormat,
+} from "./actions";
+import {
+  ClipboardState,
+  clipboardReadStrategy,
+  clipboardWriteStrategy,
+  consoleKeyAction,
+  decodeOsc52Payload,
+  needsPasteConfirmation,
+  pasteSummary,
+  sanitisePaste,
+} from "./clipboard";
+import {
+  PRINT_DEFAULT_LIMIT,
+  PRINT_MAX_LIMIT,
+  clampPrintLimit,
+  renderBufferDocument,
+  visibleBufferLines,
+} from "./print";
 import {
   base64ToBytes,
   decodeServerFrame,
@@ -37,6 +63,9 @@ const THEME_NAMES = [
 ] as const;
 const RECONNECT_DELAYS = [500, 1000, 2000, 4000, 8000];
 const THEME_STORAGE_KEY = "sure-agent-term.theme";
+const CLIPBOARD_MODE_STORAGE_KEY = "sure-agent-term.clipboard-mode";
+const BUFFER_EXPORT_LIMIT = clampPrintLimit(PRINT_MAX_LIMIT);
+const NOTIFICATION_DURATION_MS = 4000;
 
 interface AppConfig {
   readonly uiUrl: string;
@@ -103,6 +132,11 @@ const state: ShellState = {
   activeTheme: DEFAULT_THEME,
 };
 
+const clipboard = new ClipboardState();
+let pasteConfirmationRemembered = false;
+let notificationSequence = 0;
+let exportMenuOpen = false;
+
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
   if (element === null) throw new Error(`missing element #${id}`);
@@ -134,12 +168,36 @@ const viewport = byId<HTMLElement>("console-viewport");
 const paneGrid = byId<HTMLElement>("pane-grid");
 const transcript = byId<HTMLElement>("console-transcript");
 const themeLink = byId<HTMLLinkElement>("theme-link");
+const pasteDialog = byId<HTMLDialogElement>("paste-confirm");
+const pasteDialogSummary = byId<HTMLElement>("paste-confirm-summary");
+const pasteDialogPreview = byId<HTMLElement>("paste-confirm-preview");
+const pasteDialogRemember = byId<HTMLInputElement>("paste-confirm-remember");
+const pasteDialogAccept = byId<HTMLButtonElement>("paste-confirm-accept");
+const pasteDialogCancel = byId<HTMLButtonElement>("paste-confirm-cancel");
+const pasteFallbackDialog = byId<HTMLDialogElement>("paste-fallback");
+const pasteFallbackText = byId<HTMLTextAreaElement>("paste-fallback-text");
+const pasteFallbackSend = byId<HTMLButtonElement>("paste-fallback-send");
+const pasteFallbackCancel = byId<HTMLButtonElement>("paste-fallback-cancel");
 
 let recentOsc = new Map<string, number>();
 
-function notify(level: "info" | "success" | "error", message: string): void {
+type NotificationMode = "inline" | "toast" | "statusBar" | "sidePanel";
+
+function notify(
+  level: "info" | "success" | "error",
+  message: string,
+  mode: NotificationMode = level === "error" ? "toast" : "statusBar",
+  duration = NOTIFICATION_DURATION_MS,
+): void {
+  notificationSequence += 1;
   try {
-    showNotification({ mode: level === "error" ? "toast" : "statusBar", level, message });
+    showNotification({
+      id: `sure-agent-term-${notificationSequence}`,
+      mode,
+      level,
+      message,
+      duration,
+    });
   } catch {
     // Notifications are diagnostics; a missing DOM target must not break input.
   }
@@ -159,10 +217,9 @@ function setLinkStatus(link: "connecting" | "open" | "reconnecting" | "closed"):
         : link === "reconnecting"
           ? "Relay reconnecting…"
           : "Relay disconnected";
-  setStatus(label, link === "open" ? "success" : link === "closed" ? "error" : "info");
-  if (link === "open") notify("info", "Relay connected");
-  else if (link === "closed") notify("error", "Relay disconnected; retrying with backoff");
-  else if (link === "reconnecting") notify("info", "Reconnecting to the relay");
+  const level = link === "open" ? "success" : link === "closed" ? "error" : "info";
+  setStatus(label, level);
+  notify(level, label, "statusBar", NOTIFICATION_DURATION_MS);
 }
 
 function showLogin(message?: string): void {
@@ -366,18 +423,38 @@ function makeToolbar(): void {
     menu.append(element("div", "sure-menu__divider"));
   };
 
-  addButton("copy", "⧉", "Copy Output", "Ctrl+Shift+C", () => {
-    notify("info", "Copy Output is M3b; M3a never reads the clipboard.");
-  });
-  addButton("clear", "⌫", "Clear Scrollback", "Ctrl+Shift+K", () => {
-    void clearActivePane();
-  });
-  addButton("export", "⇩", "Export Transcript", null, () => {
-    notify("info", "Export Transcript is M3b.");
-  });
-  addButton("print", "⎙", "Print Transcript", null, () => {
-    notify("info", "Print Transcript is M3b.");
-  });
+  const runs: Record<string, () => void> = {
+    "copy-whole": () => {
+      void copyWholeActivePane();
+    },
+    clear: () => {
+      void clearActivePane();
+    },
+    export: () => {
+      setExportMenu(!exportMenuOpen);
+    },
+    "print-screen": () => {
+      void printScreen();
+    },
+    "print-buffer": () => {
+      void printBuffer();
+    },
+  };
+  for (const action of CONSOLE_ACTIONS) {
+    const button = addButton(
+      action.action,
+      action.icon,
+      action.description,
+      action.shortcut,
+      runs[action.action] ?? (() => {}),
+    );
+    if (action.action === "export") {
+      button.setAttribute("aria-haspopup", "menu");
+      button.setAttribute("aria-expanded", "false");
+      button.setAttribute("aria-controls", "export-menu");
+      menu.append(buildExportMenu());
+    }
+  }
 
   divider();
   addButton("panes-1", "▢", "Single Pane", null, () => {
@@ -410,12 +487,60 @@ function makeToolbar(): void {
   themeLabel.append(select);
   menu.append(themeLabel);
 
+  const modeLabel = element("label", "sure-console__mode");
+  modeLabel.title = "Standard / PuTTY clipboard mode";
+  const mode = element("input", "sure-console__mode-input");
+  mode.type = "checkbox";
+  mode.id = "sync-primary";
+  mode.checked = clipboard.syncPrimaryToClipboard;
+  mode.setAttribute("aria-label", "PuTTY mode: sync primary selection to clipboard");
+  mode.addEventListener("change", () => {
+    clipboard.setSyncPrimaryToClipboard(mode.checked);
+    storageSet(CLIPBOARD_MODE_STORAGE_KEY, mode.checked ? "putty" : "standard");
+    setStatus(
+      mode.checked
+        ? "PuTTY mode: selections also copy to the clipboard."
+        : "Standard mode: selections stay in PRIMARY; Ctrl+Shift+C copies.",
+      "info",
+    );
+  });
+  modeLabel.append(mode, element("span", "sure-console__mode-label", "PuTTY"));
+  menu.append(modeLabel);
+
   divider();
   addButton("logout", "⎋", "Logout", null, () => {
     void logout();
   });
 
   actionsHost.append(menu);
+}
+
+function buildExportMenu(): HTMLElement {
+  const menu = element("div", "sure-menu__popover");
+  menu.id = "export-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "Export format");
+  menu.hidden = true;
+  for (const format of EXPORT_FORMATS) {
+    const item = element("button", "sure-menu__choice", `Export .${format}`);
+    item.type = "button";
+    item.setAttribute("role", "menuitem");
+    item.dataset.format = format;
+    item.addEventListener("click", () => {
+      setExportMenu(false);
+      void exportBuffer(format);
+    });
+    menu.append(item);
+  }
+  return menu;
+}
+
+function setExportMenu(open: boolean): void {
+  exportMenuOpen = open;
+  const menu = document.getElementById("export-menu");
+  if (menu !== null) menu.hidden = !open;
+  const button = actionsHost.querySelector<HTMLButtonElement>('[data-action="export"]');
+  if (button !== null) button.setAttribute("aria-expanded", String(open));
 }
 
 function paneStatusText(pane: PaneState): string {
@@ -475,6 +600,38 @@ function createPane(): PaneState {
   applyTerminalTheme(pane);
   fitPane(pane);
   terminal.onData((data) => sendInput(pane, data));
+  terminal.attachCustomKeyEventHandler((event) => {
+    if (event.type !== "keydown") return true;
+    const action = consoleKeyAction(event);
+    if (action === null) return true;
+    event.preventDefault();
+    event.stopPropagation();
+    void runConsoleKey(pane, action);
+    return false;
+  });
+  terminal.onSelectionChange(() => {
+    const text = terminal.getSelection();
+    if (text.length === 0) return;
+    clipboard.select(text);
+    if (clipboard.syncPrimaryToClipboard) {
+      void writeClipboard(text, true);
+    }
+  });
+  host.addEventListener(
+    "mousedown",
+    (event) => {
+      if (event.button !== 1) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void pasteText(pane, clipboard.primary, "PRIMARY");
+    },
+    true,
+  );
+  host.addEventListener("auxclick", (event) => {
+    if (event.button === 1) event.preventDefault();
+  });
+  // xterm 6 treats Shift+drag as a local selection even when the application
+  // has enabled mouse reporting; the shell does not preventDefault that path.
   shell.addEventListener("mousedown", () => focusPane(pane));
   return pane;
 }
@@ -713,8 +870,12 @@ function handleError(message: Record<string, unknown>): void {
     const pane =
       paneId === null ? undefined : state.panes.find((candidate) => candidate.id === paneId);
     if (pane !== undefined) pane.status.textContent = "scrollback full";
-    setStatus("Scrollback buffer is full (507); clear it to resume appends.", "error");
-    notify("error", "Scrollback buffer is full (507). Clear the buffer to resume.");
+    setStatus("E_BUFFER_LIMIT (507): scrollback full; clear it to resume appends.", "error");
+    notify(
+      "error",
+      "E_BUFFER_LIMIT (507): the scrollback is full. Clear the buffer to resume.",
+      "toast",
+    );
     return;
   }
   const detail = readString(message, "message") ?? "relay error";
@@ -747,14 +908,26 @@ function handleOscEvent(
       setStatus("Command finished (exit status not reported)", "info");
     } else if (exitCode === 0) {
       setStatus("Command finished (0)", "success");
+      notify("success", "Command finished successfully (exit 0).", "toast", 4000);
     } else {
       setStatus(`Command finished with exit ${exitCode}`, "error");
-      notify("info", `Command finished with exit ${exitCode}`);
+      notify(
+        "error",
+        `Pane ${pane.id ?? "local"} exited command with status ${exitCode}. Brain recall placeholder: no brain adapter is configured in M3b-1.`,
+        "sidePanel",
+      );
     }
     return;
   }
   if (kind === "52:c" || kind === "52:p") {
-    setStatus("OSC 52 clipboard event received; clipboard mirroring is M3b.", "info");
+    const text = decodeOsc52Payload(payload);
+    if (text === null) {
+      setStatus("E_OSC_INVALID: OSC 52 payload was not valid base64; clipboard unchanged.", "error");
+      notify("error", "E_OSC_INVALID: the OSC 52 payload was malformed; the previous clipboard value was kept.", "toast");
+      return;
+    }
+    const target = clipboard.writeOsc(kind, text);
+    setStatus(`OSC 52 updated ${target.toUpperCase()} (${text.length} characters).`, "info");
     return;
   }
   if (kind === "133:A" || kind === "133:B" || kind === "133:C") {
@@ -983,6 +1156,7 @@ function connect(): void {
 
 function stopConsole(): void {
   state.stopping = true;
+  setExportMenu(false);
   clearReconnectTimer();
   if (state.socket !== null) {
     const socket = state.socket;
@@ -1030,6 +1204,9 @@ async function loadConsole(): Promise<void> {
   }
   state.config = config;
   state.stopping = false;
+  clipboard.setSyncPrimaryToClipboard(
+    storageGet(CLIPBOARD_MODE_STORAGE_KEY) === "putty",
+  );
   const stored = storageGet(THEME_STORAGE_KEY);
   await loadTheme(stored !== null && isThemeName(stored) ? stored : DEFAULT_THEME);
   makeToolbar();
@@ -1078,8 +1255,7 @@ async function logout(): Promise<void> {
   showLogin("Signed out.");
 }
 
-async function clearActivePane(): Promise<void> {
-  const pane = state.active;
+async function clearActivePane(pane: PaneState | null = state.active): Promise<void> {
   if (pane === null) return;
   pane.terminal.clear();
   if (pane.id !== null) {
@@ -1093,6 +1269,333 @@ async function clearActivePane(): Promise<void> {
   setStatus("Scrollback cleared.", "success");
 }
 
+function allBufferLines(terminal: Terminal): string[] {
+  const buffer = terminal.buffer.active;
+  const lines: string[] = [];
+  for (let index = 0; index < buffer.length; index += 1) {
+    const line = buffer.getLine(index);
+    lines.push(line === undefined ? "" : line.translateToString(true));
+  }
+  return lines;
+}
+
+function runConsoleKey(pane: PaneState, action: ReturnType<typeof consoleKeyAction>): void {
+  if (action === null) return;
+  if (action === "copy-smart") {
+    const selection = pane.terminal.getSelection();
+    if (selection.length > 0) void copySelection(pane);
+    else sendInput(pane, "\x03");
+    return;
+  }
+  if (action === "copy-selection") {
+    void copySelection(pane);
+    return;
+  }
+  if (action === "paste-clipboard") {
+    void readAndPaste(pane);
+    return;
+  }
+  if (action === "copy-whole") {
+    void copyWholeActivePane(pane);
+    return;
+  }
+  if (action === "clear") {
+    void clearActivePane(pane);
+    return;
+  }
+  if (action === "export") {
+    setExportMenu(!exportMenuOpen);
+    return;
+  }
+  if (action === "print-screen") {
+    void printScreen(pane);
+    return;
+  }
+  if (action === "print-buffer") {
+    void printBuffer(pane);
+  }
+}
+
+async function copySelection(pane: PaneState): Promise<void> {
+  const text = pane.terminal.getSelection();
+  if (text.length === 0) {
+    setStatus("Nothing is selected in this pane.", "info");
+    notify("info", "Nothing is selected; select text or use Copy Whole.");
+    return;
+  }
+  const ok = await writeClipboard(text);
+  if (ok) setStatus(`Copied ${text.length} character(s) to the clipboard.`, "success");
+}
+
+async function copyWholeActivePane(pane: PaneState | null = state.active): Promise<void> {
+  if (pane === null) return;
+  const text = allBufferLines(pane.terminal).join("\n").replace(/\n+$/, "");
+  if (text.length === 0) {
+    setStatus("This pane has no output to copy.", "info");
+    notify("info", "This pane has no output to copy.");
+    return;
+  }
+  const ok = await writeClipboard(text);
+  if (ok) setStatus(`Copied the whole buffer (${text.length} characters).`, "success");
+}
+
+function legacyCopy(text: string): boolean {
+  const area = element("textarea", "sure-clipboard-fallback");
+  area.value = text;
+  area.setAttribute("readonly", "true");
+  area.setAttribute("aria-hidden", "true");
+  document.body.append(area);
+  area.select();
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch {
+    copied = false;
+  }
+  area.remove();
+  return copied;
+}
+
+async function writeClipboard(text: string, quiet = false): Promise<boolean> {
+  let ok = false;
+  if (clipboardWriteStrategy(window) === "clipboard") {
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+  }
+  if (!ok) ok = legacyCopy(text);
+  clipboard.write("clipboard", text);
+  if (!ok && !quiet) {
+    notify(
+      "error",
+      "The browser refused clipboard access. Use Copy Whole and paste manually, or serve the console over localhost/HTTPS.",
+    );
+  }
+  return ok;
+}
+
+function openPasteFallback(pane: PaneState): void {
+  pasteFallbackTarget = pane;
+  pasteFallbackText.value = "";
+  if (typeof pasteFallbackDialog.showModal === "function") {
+    try {
+      pasteFallbackDialog.showModal();
+    } catch {
+      pasteFallbackDialog.setAttribute("open", "");
+    }
+  } else {
+    pasteFallbackDialog.setAttribute("open", "");
+  }
+  queueMicrotask(() => pasteFallbackText.focus());
+}
+
+async function readAndPaste(pane: PaneState): Promise<void> {
+  if (clipboardReadStrategy(window) === "textarea") {
+    setStatus("The Clipboard API is unavailable here; paste into the fallback box.", "info");
+    openPasteFallback(pane);
+    return;
+  }
+  try {
+    const text = await navigator.clipboard.readText();
+    await pasteText(pane, text, "clipboard");
+  } catch {
+    setStatus("Clipboard read was denied; paste into the fallback box.", "info");
+    openPasteFallback(pane);
+  }
+}
+
+async function pasteText(pane: PaneState, raw: string, source: string): Promise<void> {
+  const text = sanitisePaste(raw);
+  if (text.length === 0) {
+    setStatus(`The ${source} is empty; nothing was pasted.`, "info");
+    return;
+  }
+  if (needsPasteConfirmation(text, pasteConfirmationRemembered)) {
+    setStatus(`E_PASTE_MULTILINE: confirm a ${pasteSummary(text)} paste.`, "info");
+    notify("info", `E_PASTE_MULTILINE: confirm the ${pasteSummary(text)} paste.`, "toast");
+    const confirmed = await askPasteConfirmation(text);
+    if (!confirmed) {
+      setStatus("Multi-line paste cancelled.", "info");
+      return;
+    }
+  }
+  deliverPaste(pane, text, source);
+}
+
+function deliverPaste(pane: PaneState, text: string, source: string): void {
+  try {
+    pane.terminal.paste(text);
+    pane.terminal.focus();
+    setStatus(`Pasted ${pasteSummary(text)} from ${source}.`, "success");
+  } catch (error) {
+    notify("error", `Paste failed: ${errorMessage(error)}`);
+  }
+}
+
+let pendingPasteResolve: ((confirmed: boolean) => void) | null = null;
+
+function askPasteConfirmation(text: string): Promise<boolean> {
+  if (pendingPasteResolve !== null) pendingPasteResolve(false);
+  pasteDialogSummary.textContent = `This paste contains ${pasteSummary(text)}. Sending multiple lines can execute more than you expect.`;
+  pasteDialogPreview.textContent = text.length > 2000 ? `${text.slice(0, 2000)}\n…` : text;
+  pasteDialogRemember.checked = false;
+  return new Promise<boolean>((resolve) => {
+    pendingPasteResolve = resolve;
+    if (typeof pasteDialog.showModal === "function") {
+      try {
+        pasteDialog.showModal();
+      } catch {
+        pasteDialog.setAttribute("open", "");
+      }
+    } else {
+      pasteDialog.setAttribute("open", "");
+    }
+    queueMicrotask(() => pasteDialogAccept.focus());
+  });
+}
+
+function resolvePasteConfirmation(confirmed: boolean): void {
+  if (confirmed && pasteDialogRemember.checked) pasteConfirmationRemembered = true;
+  const resolve = pendingPasteResolve;
+  pendingPasteResolve = null;
+  if (typeof pasteDialog.close === "function" && pasteDialog.open) pasteDialog.close();
+  else pasteDialog.removeAttribute("open");
+  resolve?.(confirmed);
+}
+
+function closePasteFallback(): void {
+  pasteFallbackTarget = null;
+  pasteFallbackText.value = "";
+  if (typeof pasteFallbackDialog.close === "function" && pasteFallbackDialog.open) {
+    pasteFallbackDialog.close();
+  } else {
+    pasteFallbackDialog.removeAttribute("open");
+  }
+}
+
+let pasteFallbackTarget: PaneState | null = null;
+
+function printHtml(html: string, label: string): void {
+  const frame = document.createElement("iframe");
+  frame.className = "sure-print-frame";
+  frame.title = `Print ${label}`;
+  frame.setAttribute("aria-hidden", "true");
+  frame.srcdoc = html;
+  frame.addEventListener(
+    "load",
+    () => {
+      const view = frame.contentWindow;
+      if (view === null || typeof view.print !== "function") {
+        notify("error", `Print ${label} failed: the document frame has no print API.`);
+        frame.remove();
+        return;
+      }
+      try {
+        view.focus();
+        view.print();
+        setStatus(`Print ${label} dialog opened.`, "success");
+      } catch (error) {
+        notify("error", `Print ${label} failed: ${errorMessage(error)}`);
+      }
+      setTimeout(() => frame.remove(), 60000);
+    },
+    { once: true },
+  );
+  document.body.append(frame);
+}
+
+async function printScreen(pane: PaneState | null = state.active): Promise<void> {
+  if (pane === null) return;
+  const lines = visibleBufferLines(pane.terminal.buffer.active);
+  const html = renderBufferDocument({
+    pane: pane.id,
+    lines,
+    total: lines.length,
+    truncated: false,
+    offset: 0,
+    title: "sure-agent-term screen",
+  });
+  printHtml(html, "screen");
+}
+
+async function printBuffer(pane: PaneState | null = state.active): Promise<void> {
+  if (pane === null || pane.id === null) {
+    notify("error", "Print Buffer needs a live pane bound to the relay.");
+    return;
+  }
+  try {
+    const response = await fetch(
+      `/api/buffer/export?pane=${pane.id}&format=html&limit=${PRINT_DEFAULT_LIMIT}`,
+      { credentials: "same-origin" },
+    );
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(detail.length > 0 ? detail : `status ${response.status}`);
+    }
+    const html = await response.text();
+    printHtml(html, "buffer");
+    if (response.headers.get("x-sure-term-truncated") === "true") {
+      setStatus(
+        "@truncated_notice: the buffer print is bounded; export to see the retained window.",
+        "info",
+      );
+      notify(
+        "info",
+        `@truncated_notice: printed ${response.headers.get("x-sure-term-lines") ?? "?"} of ${response.headers.get("x-sure-term-total") ?? "?"} line(s).`,
+        "toast",
+      );
+    }
+  } catch (error) {
+    notify("error", `Print Buffer failed: ${errorMessage(error)}`);
+  }
+}
+
+function downloadBlob(filename: string, mime: string, text: string): void {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.rel = "noopener";
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+async function exportBuffer(format: ExportFormat): Promise<void> {
+  const pane = state.active;
+  if (pane === null || pane.id === null) {
+    notify("error", "Export needs a live pane bound to the relay.");
+    return;
+  }
+  try {
+    const response = await fetch(
+      `/api/buffer/export?pane=${pane.id}&format=${format}&limit=${BUFFER_EXPORT_LIMIT}`,
+      { credentials: "same-origin" },
+    );
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new Error(detail.length > 0 ? detail : `status ${response.status}`);
+    }
+    const body = await response.text();
+    downloadBlob(exportFilename(pane.id, format), exportMime(format), body);
+    setStatus(`Exported the live buffer as .${format}.`, "success");
+    if (response.headers.get("x-sure-term-truncated") === "true") {
+      notify(
+        "info",
+        `@truncated_notice: exported ${response.headers.get("x-sure-term-lines") ?? "?"} of ${response.headers.get("x-sure-term-total") ?? "?"} line(s).`,
+        "toast",
+      );
+    }
+  } catch (error) {
+    notify("error", `Export failed: ${errorMessage(error)}`);
+  }
+}
+
 async function setPaneCount(count: number): Promise<void> {
   const target = normalisePaneCount(count);
   const change = planPaneChange(state.panes.length, target);
@@ -1104,6 +1607,47 @@ async function setPaneCount(count: number): Promise<void> {
 function boot(): void {
   loginForm.addEventListener("submit", (event) => {
     void login(event);
+  });
+  pasteDialogAccept.addEventListener("click", () => resolvePasteConfirmation(true));
+  pasteDialogCancel.addEventListener("click", () => resolvePasteConfirmation(false));
+  pasteDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    resolvePasteConfirmation(false);
+  });
+  pasteDialog.addEventListener("close", () => {
+    if (pendingPasteResolve !== null) {
+      const resolve = pendingPasteResolve;
+      pendingPasteResolve = null;
+      resolve(false);
+    }
+  });
+  pasteFallbackSend.addEventListener("click", () => {
+    const target = pasteFallbackTarget;
+    const text = pasteFallbackText.value;
+    closePasteFallback();
+    if (target !== null) void pasteText(target, text, "fallback box");
+  });
+  pasteFallbackCancel.addEventListener("click", closePasteFallback);
+  pasteFallbackDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closePasteFallback();
+  });
+  pasteFallbackDialog.addEventListener("close", () => {
+    pasteFallbackTarget = null;
+    pasteFallbackText.value = "";
+  });
+  document.addEventListener("click", (event) => {
+    if (!exportMenuOpen) return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest("#export-menu") !== null) return;
+    if (target.closest('[data-action="export"]') !== null) return;
+    setExportMenu(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && exportMenuOpen && !pasteDialog.open) {
+      setExportMenu(false);
+    }
   });
   const resizeObserver = new ResizeObserver(() => {
     if (consoleView.hidden) return;
