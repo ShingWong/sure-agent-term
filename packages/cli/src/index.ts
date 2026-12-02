@@ -735,7 +735,7 @@ async function scriptletAdd(flags: Flags, ctx: Context): Promise<unknown> {
   try {
     const scriptlet = store.scriptlets.add({
       name,
-      mode: str(flags, "mode") ?? "manual",
+      mode: str(flags, "mode") ?? "semi-auto",
       body,
     });
     if (!ctx.json) console.log(`added scriptlet ${scriptlet.id}: ${scriptlet.name} (${scriptlet.mode})`);

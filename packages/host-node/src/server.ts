@@ -14,6 +14,7 @@ import { createLoopbackHost } from "@shing.wong/sure-wasm-helper/loopback-host";
 import type { LoopbackHostHandle } from "@shing.wong/sure-wasm-helper/loopback-host";
 
 import { TermAuth, type AuthSession } from "./auth.js";
+import { ApprovalStore } from "./approvals.js";
 import {
   BUFFER_DEFAULT_LIMIT,
   BUFFER_MAX_LIMIT,
@@ -44,6 +45,7 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_PENDING_LINE_BYTES = 1024 * 1024;
 const MAX_PANES = 255;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const SCRIPTLET_MODES = new Set(["semi-auto", "auto"]);
 
 /** The host is loopback-only by contract; a remote bind needs a separate decision. */
 function requireLoopbackHost(host: string): string {
@@ -77,6 +79,8 @@ export interface HostServerOptions {
   coreWasm?: CoreWasmSource;
   /** Self-update boundary. Omit to keep the default `SURE_TERM_UPDATE_URL`. */
   update?: TermUpdateOptions;
+  /** Pending scriptlet approvals. Tests inject a deterministic clock. */
+  approvals?: ApprovalStore;
   maxFrameBytes?: number;
   log?: (message: string) => void;
 }
@@ -141,6 +145,10 @@ const STATUS_BY_CODE = new Map<string, number>([
   ["E_PANE_KIND", 400],
   ["E_PANE_LIMIT", 409],
   ["E_HOST_NOT_FOUND", 404],
+  ["E_SCRIPTLET_NOT_FOUND", 404],
+  ["E_SCRIPTLET_MODE", 400],
+  ["E_APPROVAL_NOT_FOUND", 409],
+  ["E_APPROVAL_LIMIT", 429],
   ["E_HTTP_BODY", 400],
   ["E_HTTP_FORBIDDEN", 403],
   ["E_HTTP_NOT_FOUND", 404],
@@ -355,6 +363,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   const ssh = options.ssh ?? createSshPort();
   const auth = options.auth ?? (await TermAuth.create());
   const fence = new WriteFence();
+  const approvals = options.approvals ?? new ApprovalStore();
   const panes = new Map<number, PaneRecord>();
   const sockets = new Map<string, SocketState>();
   const allowedOrigins = new Set<string>();
@@ -466,6 +475,47 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       throw new TermError("E_PANE_NOT_FOUND", `pane ${id} does not exist`, { status: 404 });
     }
     return pane;
+  };
+
+  /**
+   * Write a scriptlet body once through the pane's PTY/SSH session. The write
+   * consumes a host sequence in the same fence the relay uses, then tells every
+   * attached socket what the next client sequence is. The body is not logged,
+   * returned, or included in a status message.
+   */
+  const writePaneBody = (pane: PaneRecord, body: string): void => {
+    if (pane.closed) {
+      throw new TermError("E_PTY_CLOSED", "the pane is closed", { status: 409 });
+    }
+    const bytes = Buffer.from(body, "utf8");
+    fence.hostWrite(pane.id);
+    let failure: unknown = null;
+    try {
+      if (pane.pty) pane.pty.write(bytes);
+      else if (pane.ssh) pane.ssh.write(bytes);
+      else throw new TermError("E_PTY_UNAVAILABLE", "the pane has no PTY or SSH session", {
+        status: 501,
+      });
+    } catch (error) {
+      failure = error;
+    }
+    // Even a failed write consumed the host sequence; resynchronise clients.
+    sendToPane(
+      pane,
+      JSON.stringify({
+        type: "status",
+        pane: pane.id,
+        state: "fence",
+        expected: fence.last(pane.id) + 1,
+      }),
+    );
+    if (failure !== null) {
+      if (failure instanceof TermError) throw failure;
+      throw new TermError("E_PTY_CLOSED", "the pane could not accept the scriptlet body", {
+        status: 409,
+        cause: failure,
+      });
+    }
   };
 
   const addPane = async (
@@ -819,10 +869,16 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
     if (method === "POST" && pathname === "/api/scriptlets") {
       const body = await readJson(req);
+      const mode = nonEmpty(body.mode, "mode");
+      if (!SCRIPTLET_MODES.has(mode)) {
+        throw new TermError("E_SCRIPTLET_MODE", "mode must be 'semi-auto' or 'auto'", {
+          status: 400,
+        });
+      }
       json(res, 201, {
         scriptlet: store.scriptlets.add({
           name: nonEmpty(body.name, "name"),
-          mode: nonEmpty(body.mode, "mode"),
+          mode,
           body: requireString(body.body, "body"),
         }),
       });
@@ -832,9 +888,65 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     if (method === "DELETE" && scriptletDelete) {
       const id = Number(scriptletDelete[1]);
       if (!store.scriptlets.remove(id)) {
-        throw new TermError("E_STORE_INVALID", `scriptlet ${id} does not exist`, { status: 404 });
+        throw new TermError("E_SCRIPTLET_NOT_FOUND", `scriptlet ${id} does not exist`, {
+          status: 404,
+        });
       }
       json(res, 200, { ok: true });
+      return true;
+    }
+    const scriptletRun = /^\/api\/scriptlets\/(\d+)\/run$/.exec(pathname);
+    if (method === "POST" && scriptletRun) {
+      const id = Number(scriptletRun[1]);
+      const scriptlet = store.scriptlets.get(id);
+      if (scriptlet === null) {
+        throw new TermError("E_SCRIPTLET_NOT_FOUND", `scriptlet ${id} does not exist`, {
+          status: 404,
+        });
+      }
+      const request = await readJson(req);
+      const pane = paneById(request.pane);
+      if (scriptlet.mode === "auto") {
+        writePaneBody(pane, scriptlet.body);
+        json(res, 200, { ran: true });
+        return true;
+      }
+      const approval = approvals.create({
+        scriptletId: scriptlet.id,
+        pane: pane.id,
+        name: scriptlet.name,
+        body: scriptlet.body,
+      });
+      json(res, 202, {
+        pending: true,
+        approvalId: approval.id,
+        code: "E_CONFIRM",
+      });
+      return true;
+    }
+
+    if (method === "GET" && pathname === "/api/approvals") {
+      json(res, 200, { approvals: approvals.list() });
+      return true;
+    }
+    const approvalAction = /^\/api\/approvals\/([^/]+)\/(approve|deny)$/.exec(pathname);
+    if (method === "POST" && approvalAction) {
+      const approvalId = decodeURIComponent(approvalAction[1]);
+      if (approvalAction[2] === "deny") {
+        const denied = approvals.deny(approvalId);
+        json(res, 200, { ok: true, denied: true, approvalId: denied.id });
+        return true;
+      }
+      const approval = approvals.take(approvalId);
+      const pane = paneById(approval.pane);
+      writePaneBody(pane, approval.body);
+      json(res, 200, {
+        ok: true,
+        ran: true,
+        approvalId: approval.id,
+        scriptletId: approval.scriptletId,
+        pane: approval.pane,
+      });
       return true;
     }
 

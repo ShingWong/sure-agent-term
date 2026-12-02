@@ -49,6 +49,56 @@ import {
   relayWebSocketUrl,
   WriteSequencer,
 } from "./protocol";
+import {
+  createPayload,
+  emptyValues,
+  RESOURCE_FIELDS,
+  serverErrors,
+  validateResource,
+  type ResourceKind,
+} from "./forms";
+import {
+  EMPTY_UPDATE_VIEW,
+  SETTINGS_SECTIONS,
+  UPDATE_HEADERS,
+  approvalBadge,
+  approvalLabel,
+  isSettingsSection,
+  parseApprovals,
+  parseGroups,
+  parseHosts,
+  parseKeys,
+  parseScriptlets,
+  scriptletPendingMessage,
+  scriptletRanMessage,
+  scriptletRunState,
+  updateActionView,
+  updateSummary,
+  updateView,
+  type ApprovalSummary,
+  type GroupSummary,
+  type HostSummary,
+  type KeySummary,
+  type ScriptletSummary,
+  type SettingsSection,
+  type UpdateView,
+} from "./settings";
+import {
+  GENERATED_FIELDS as HOST_FIELDS,
+  renderForm as renderHostForm,
+  type FieldSpec,
+  type FormSpec,
+} from "./generated/form-host";
+import { renderForm as renderGroupForm, GENERATED_FIELDS as GROUP_FIELDS } from "./generated/form-group";
+import { renderForm as renderKeyForm, GENERATED_FIELDS as KEY_FIELDS } from "./generated/form-key";
+import {
+  renderForm as renderScriptletForm,
+  GENERATED_FIELDS as SCRIPTLET_FIELDS,
+} from "./generated/form-scriptlet";
+import { renderTable as renderHostTable, type ColumnSpec as TableColumn } from "./generated/table-host";
+import { renderTable as renderGroupTable } from "./generated/table-group";
+import { renderTable as renderKeyTable } from "./generated/table-key";
+import { renderTable as renderScriptletTable } from "./generated/table-scriptlet";
 import "./app.css";
 
 const DEFAULT_THEME = "positronic";
@@ -117,6 +167,35 @@ interface HttpError extends Error {
   readonly body?: Record<string, unknown> | null;
 }
 
+interface PendingApproval {
+  readonly id: string;
+  readonly name: string;
+  readonly pane: number;
+}
+
+interface ResourceFormState {
+  readonly kind: ResourceKind;
+  readonly title: string;
+  values: Record<string, string>;
+  errors: Record<string, string>;
+  formError: string | null;
+  busy: boolean;
+}
+
+interface SettingsState {
+  open: boolean;
+  section: SettingsSection;
+  approvals: ApprovalSummary[];
+  scriptlets: ScriptletSummary[];
+  hosts: HostSummary[];
+  groups: GroupSummary[];
+  keys: KeySummary[];
+  selectedGroupId: number | null;
+  vaultUnlocked: boolean;
+  update: UpdateView;
+  updateBusy: boolean;
+}
+
 const state: ShellState = {
   config: null,
   socket: null,
@@ -136,6 +215,24 @@ const clipboard = new ClipboardState();
 let pasteConfirmationRemembered = false;
 let notificationSequence = 0;
 let exportMenuOpen = false;
+let approvalRefreshTimer: ReturnType<typeof setInterval> | null = null;
+let pendingApproval: PendingApproval | null = null;
+let formState: ResourceFormState | null = null;
+let settingsFocusBeforeOpen: HTMLElement | null = null;
+
+const settingsState: SettingsState = {
+  open: false,
+  section: "theme",
+  approvals: [],
+  scriptlets: [],
+  hosts: [],
+  groups: [],
+  keys: [],
+  selectedGroupId: null,
+  vaultUnlocked: false,
+  update: EMPTY_UPDATE_VIEW,
+  updateBusy: false,
+};
 
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -178,6 +275,47 @@ const pasteFallbackDialog = byId<HTMLDialogElement>("paste-fallback");
 const pasteFallbackText = byId<HTMLTextAreaElement>("paste-fallback-text");
 const pasteFallbackSend = byId<HTMLButtonElement>("paste-fallback-send");
 const pasteFallbackCancel = byId<HTMLButtonElement>("paste-fallback-cancel");
+const settingsOverlay = byId<HTMLElement>("settings-overlay");
+const settingsNav = byId<HTMLElement>("settings-nav");
+const settingsClose = byId<HTMLButtonElement>("settings-close");
+const settingsTheme = byId<HTMLSelectElement>("settings-theme");
+const approvalsList = byId<HTMLElement>("approvals-list");
+const approvalsEmpty = byId<HTMLElement>("approvals-empty");
+const approvalsRefresh = byId<HTMLButtonElement>("approvals-refresh");
+const scriptletAdd = byId<HTMLButtonElement>("scriptlet-add");
+const scriptletsList = byId<HTMLElement>("scriptlets-list");
+const hostsList = byId<HTMLElement>("hosts-list");
+const hostAdd = byId<HTMLButtonElement>("host-add");
+const groupsList = byId<HTMLElement>("groups-list");
+const groupAdd = byId<HTMLButtonElement>("group-add");
+const groupMembers = byId<HTMLElement>("group-members");
+const groupMembersEmpty = byId<HTMLElement>("group-members-empty");
+const groupMembersTitle = byId<HTMLElement>("group-members-title");
+const vaultStatus = byId<HTMLElement>("vault-status");
+const vaultUnlockForm = byId<HTMLFormElement>("vault-unlock-form");
+const vaultPassphrase = byId<HTMLInputElement>("vault-passphrase");
+const vaultUnlock = byId<HTMLButtonElement>("vault-unlock");
+const vaultLock = byId<HTMLButtonElement>("vault-lock");
+const keysList = byId<HTMLElement>("keys-list");
+const keyAdd = byId<HTMLButtonElement>("key-add");
+const updateSummaryText = byId<HTMLElement>("update-summary");
+const updateCurrent = byId<HTMLElement>("update-current");
+const updateLatest = byId<HTMLElement>("update-latest");
+const updateAvailable = byId<HTMLElement>("update-available");
+const updateConfigured = byId<HTMLElement>("update-configured");
+const updateResult = byId<HTMLElement>("update-result");
+const updateCheck = byId<HTMLButtonElement>("update-check");
+const updateDownload = byId<HTMLButtonElement>("update-download");
+const updateApply = byId<HTMLButtonElement>("update-apply");
+const formModal = byId<HTMLDialogElement>("form-modal");
+const formModalBody = byId<HTMLElement>("form-modal-body");
+const approvalModal = byId<HTMLDialogElement>("approval-modal");
+const approvalSummaryText = byId<HTMLElement>("approval-summary");
+const approvalApprove = byId<HTMLButtonElement>("approval-approve");
+const approvalDeny = byId<HTMLButtonElement>("approval-deny");
+const updateConfirm = byId<HTMLDialogElement>("update-confirm");
+const updateConfirmCancel = byId<HTMLButtonElement>("update-confirm-cancel");
+const updateConfirmApply = byId<HTMLButtonElement>("update-confirm-apply");
 
 let recentOsc = new Map<string, number>();
 
@@ -352,7 +490,30 @@ async function loadTheme(name: string): Promise<void> {
     setTimeout(done, 400);
   });
   storageSet(THEME_STORAGE_KEY, name);
+  settingsTheme.value = name;
+  const toolbarTheme = document.getElementById("theme-select");
+  if (toolbarTheme instanceof HTMLSelectElement) toolbarTheme.value = name;
   refreshTerminalThemes();
+}
+
+function setClipboardMode(putty: boolean, announce: boolean): void {
+  clipboard.setSyncPrimaryToClipboard(putty);
+  storageSet(CLIPBOARD_MODE_STORAGE_KEY, putty ? "putty" : "standard");
+  const toolbarMode = document.getElementById("sync-primary");
+  if (toolbarMode instanceof HTMLInputElement) toolbarMode.checked = putty;
+  for (const radio of document.querySelectorAll<HTMLInputElement>(
+    'input[name="settings-clipboard"]',
+  )) {
+    radio.checked = radio.value === (putty ? "putty" : "standard");
+  }
+  if (announce) {
+    setStatus(
+      putty
+        ? "PuTTY mode: selections also copy to the clipboard."
+        : "Standard mode: selections stay in PRIMARY; Ctrl+Shift+C copies.",
+      "info",
+    );
+  }
 }
 
 function cssVar(name: string, fallback: string): string {
@@ -468,6 +629,13 @@ function makeToolbar(): void {
   });
 
   divider();
+  const approvalsButton = addButton("approvals", "◆", "Approvals", "Ctrl+Shift+R", () => {
+    openSettings("scriptlets");
+  });
+  approvalsButton.dataset.label = "Approvals";
+  approvalsButton.dataset.shortcut = "Ctrl+Shift+R";
+
+  divider();
   const themeLabel = element("label", "sure-console__theme");
   themeLabel.htmlFor = "theme-select";
   themeLabel.append(element("span", "sure-console__theme-label", "Theme"));
@@ -495,19 +663,15 @@ function makeToolbar(): void {
   mode.checked = clipboard.syncPrimaryToClipboard;
   mode.setAttribute("aria-label", "PuTTY mode: sync primary selection to clipboard");
   mode.addEventListener("change", () => {
-    clipboard.setSyncPrimaryToClipboard(mode.checked);
-    storageSet(CLIPBOARD_MODE_STORAGE_KEY, mode.checked ? "putty" : "standard");
-    setStatus(
-      mode.checked
-        ? "PuTTY mode: selections also copy to the clipboard."
-        : "Standard mode: selections stay in PRIMARY; Ctrl+Shift+C copies.",
-      "info",
-    );
+    setClipboardMode(mode.checked, true);
   });
   modeLabel.append(mode, element("span", "sure-console__mode-label", "PuTTY"));
   menu.append(modeLabel);
 
   divider();
+  addButton("settings", "⚙", "Settings", null, () => {
+    openSettings();
+  });
   addButton("logout", "⎋", "Logout", null, () => {
     void logout();
   });
@@ -541,6 +705,821 @@ function setExportMenu(open: boolean): void {
   if (menu !== null) menu.hidden = !open;
   const button = actionsHost.querySelector<HTMLButtonElement>('[data-action="export"]');
   if (button !== null) button.setAttribute("aria-expanded", String(open));
+}
+
+/* M3b-2 settings, CRUD, approvals and updater ---------------------------- */
+
+function panelFor(section: SettingsSection): HTMLElement | null {
+  return document.getElementById(`settings-panel-${section}`);
+}
+
+function populateSettingsControls(): void {
+  settingsNav.replaceChildren();
+  for (const section of SETTINGS_SECTIONS) {
+    const button = element("button", "sure-menu__item sure-settings__tab", section.label);
+    button.type = "button";
+    button.id = `settings-tab-${section.id}`;
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-controls", `settings-panel-${section.id}`);
+    button.setAttribute("aria-selected", String(settingsState.section === section.id));
+    button.addEventListener("click", () => selectSettingsSection(section.id));
+    settingsNav.append(button);
+  }
+  settingsTheme.replaceChildren();
+  for (const name of THEME_NAMES) {
+    const option = element("option", undefined, name);
+    option.value = name;
+    settingsTheme.append(option);
+  }
+  settingsTheme.value = state.activeTheme;
+  for (const radio of document.querySelectorAll<HTMLInputElement>(
+    'input[name="settings-clipboard"]',
+  )) {
+    radio.checked = radio.value === (clipboard.syncPrimaryToClipboard ? "putty" : "standard");
+    radio.addEventListener("change", () => {
+      if (radio.checked) setClipboardMode(radio.value === "putty", true);
+    });
+  }
+}
+
+function openSettings(section?: SettingsSection): void {
+  settingsFocusBeforeOpen =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  settingsState.open = true;
+  settingsOverlay.hidden = false;
+  const target = section ?? settingsState.section;
+  selectSettingsSection(target);
+}
+
+function closeSettings(): void {
+  settingsState.open = false;
+  settingsOverlay.hidden = true;
+  const focus = settingsFocusBeforeOpen;
+  settingsFocusBeforeOpen = null;
+  if (focus !== null && document.contains(focus)) focus.focus();
+}
+
+function selectSettingsSection(section: SettingsSection): void {
+  settingsState.section = section;
+  for (const entry of SETTINGS_SECTIONS) {
+    const panel = panelFor(entry.id);
+    if (panel !== null) panel.hidden = entry.id !== section;
+    const tab = document.getElementById(`settings-tab-${entry.id}`);
+    if (tab !== null) tab.setAttribute("aria-selected", String(entry.id === section));
+  }
+  void loadSettingsSection(section);
+}
+
+function loadSettingsSection(section: SettingsSection): Promise<void> {
+  if (section === "scriptlets") {
+    return Promise.all([refreshApprovals(), refreshScriptlets()]).then(() => undefined);
+  }
+  if (section === "hosts") {
+    return Promise.all([refreshHosts(), refreshGroups()]).then(() => undefined);
+  }
+  if (section === "keys") return refreshKeys();
+  if (section === "updates") return loadUpdateCheck();
+  return Promise.resolve();
+}
+
+function settingsNotice(element: HTMLElement, text: string, level: "info" | "error" | "success"): void {
+  element.textContent = text;
+  element.dataset.level = level;
+}
+
+function updateApprovalBadge(): void {
+  const button = actionsHost.querySelector<HTMLButtonElement>('[data-action="approvals"]');
+  if (button === null) return;
+  const count = approvalBadge(settingsState.approvals);
+  let badge = button.querySelector<HTMLElement>(".sure-menu__badge");
+  if (count > 0) {
+    if (badge === null) {
+      badge = element("span", "sure-menu__badge");
+      badge.setAttribute("aria-hidden", "true");
+      button.append(badge);
+    }
+    badge.textContent = String(count);
+    button.classList.add("sure-menu__item--badged");
+  } else if (badge !== null) {
+    badge.remove();
+    button.classList.remove("sure-menu__item--badged");
+  }
+  const base = button.dataset.label ?? "Approvals";
+  const shortcut = button.dataset.shortcut ?? null;
+  const label = menuLabel(base, shortcut, count);
+  button.title = label;
+  button.setAttribute("aria-label", label);
+}
+
+async function refreshApprovals(): Promise<void> {
+  try {
+    settingsState.approvals = parseApprovals(await api("/api/approvals"));
+    renderApprovals();
+  } catch (error) {
+    if ((error as HttpError).status !== 401) {
+      notify("error", `Approvals could not be loaded: ${errorMessage(error)}`);
+    }
+  }
+  updateApprovalBadge();
+}
+
+function actionButton(
+  label: string,
+  className: "btn-primary" | "btn-secondary",
+  run: () => void,
+  disabled = false,
+): HTMLButtonElement {
+  const button = element("button", className, label);
+  button.type = "button";
+  button.disabled = disabled;
+  button.addEventListener("click", run);
+  return button;
+}
+
+function actionCell(buttons: HTMLButtonElement[]): HTMLElement {
+  const cell = element("div", "sure-settings__row-actions");
+  cell.append(...buttons);
+  return cell;
+}
+
+function renderApprovals(): void {
+  approvalsList.replaceChildren();
+  approvalsEmpty.hidden = settingsState.approvals.length > 0;
+  for (const approval of settingsState.approvals) {
+    const row = element("div", "sure-crud__field");
+    const label = element("p", "sure-crud__label", approvalLabel(approval));
+    const meta = element(
+      "p",
+      "sure-form__help",
+      `Requested ${new Date(approval.createdAt).toLocaleTimeString()}`,
+    );
+    const actions = actionCell([
+      actionButton("Approve", "btn-primary", () => {
+        void approveApproval(approval.id, approval.name);
+      }),
+      actionButton("Deny", "btn-secondary", () => {
+        void denyApproval(approval.id, approval.name);
+      }),
+    ]);
+    row.append(label, meta, actions);
+    approvalsList.append(row);
+  }
+}
+
+async function refreshScriptlets(): Promise<void> {
+  try {
+    settingsState.scriptlets = parseScriptlets(await api("/api/scriptlets"));
+    renderScriptlets();
+  } catch (error) {
+    if ((error as HttpError).status !== 401) {
+      notify("error", `Scriptlets could not be loaded: ${errorMessage(error)}`);
+    }
+  }
+}
+
+function renderScriptlets(): void {
+  scriptletsList.replaceChildren();
+  const columns: TableColumn[] = [
+    { name: "name", label: "Name" },
+    { name: "mode", label: "Mode" },
+    { name: "actions", label: "Actions" },
+  ];
+  const rows = settingsState.scriptlets.map((scriptlet) => ({
+    name: scriptlet.name,
+    mode: scriptlet.mode,
+    id: scriptlet.id,
+    actions: actionCell([
+      actionButton("Run", "btn-primary", () => {
+        void runScriptlet(scriptlet);
+      }),
+      actionButton("Remove", "btn-secondary", () => {
+        void removeScriptlet(scriptlet);
+      }),
+    ]),
+  }));
+  scriptletsList.append(
+    renderScriptletTable({
+      columns,
+      rows,
+      emptyText: "No scriptlets yet. Add one to run it in the active pane.",
+    }),
+  );
+}
+
+async function runScriptlet(scriptlet: ScriptletSummary): Promise<void> {
+  const pane = state.active?.id ?? null;
+  if (pane === null) {
+    notify("error", "Open a terminal pane before running a scriptlet.");
+    return;
+  }
+  try {
+    const body = await api(`/api/scriptlets/${scriptlet.id}/run`, {
+      method: "POST",
+      body: { pane },
+    });
+    const result = scriptletRunState(body);
+    if (result.kind === "ran") {
+      notify("success", scriptletRanMessage(scriptlet.name), "toast");
+      setStatus(scriptletRanMessage(scriptlet.name), "success");
+    } else if (result.kind === "pending") {
+      openApprovalModal({ id: result.approvalId, name: scriptlet.name, pane });
+      setStatus(scriptletPendingMessage(scriptlet.name), "info");
+    } else {
+      notify("error", `${scriptlet.name}: ${result.message}`);
+    }
+  } catch (error) {
+    const failure = error as HttpError;
+    const code = failure.body?.code;
+    const approvalId = failure.body?.approvalId;
+    if (code === "E_CONFIRM" && typeof approvalId === "string") {
+      openApprovalModal({ id: approvalId, name: scriptlet.name, pane });
+      setStatus(scriptletPendingMessage(scriptlet.name), "info");
+    } else {
+      notify("error", `${scriptlet.name}: ${errorMessage(error)}`);
+    }
+  }
+  void refreshApprovals();
+}
+
+function openApprovalModal(approval: PendingApproval): void {
+  pendingApproval = approval;
+  approvalSummaryText.textContent = `${approval.name} is waiting to run in pane ${approval.pane}.`;
+  if (typeof approvalModal.showModal === "function") {
+    try {
+      approvalModal.showModal();
+    } catch {
+      approvalModal.setAttribute("open", "");
+    }
+  } else {
+    approvalModal.setAttribute("open", "");
+  }
+  queueMicrotask(() => approvalDeny.focus());
+}
+
+function closeApprovalModal(): void {
+  pendingApproval = null;
+  if (typeof approvalModal.close === "function" && approvalModal.open) approvalModal.close();
+  else approvalModal.removeAttribute("open");
+}
+
+async function approveApproval(id: string, name: string): Promise<void> {
+  try {
+    await api(`/api/approvals/${encodeURIComponent(id)}/approve`, { method: "POST" });
+    closeApprovalModal();
+    notify("success", scriptletRanMessage(name), "toast");
+    setStatus(scriptletRanMessage(name), "success");
+  } catch (error) {
+    notify("error", `The approval could not be applied: ${errorMessage(error)}`);
+  }
+  await refreshApprovals();
+}
+
+async function denyApproval(id: string, name: string): Promise<void> {
+  try {
+    await api(`/api/approvals/${encodeURIComponent(id)}/deny`, { method: "POST" });
+    closeApprovalModal();
+    notify("info", `Scriptlet "${name}" was denied.`, "toast");
+  } catch (error) {
+    notify("error", `The approval could not be denied: ${errorMessage(error)}`);
+  }
+  await refreshApprovals();
+}
+
+async function removeScriptlet(scriptlet: ScriptletSummary): Promise<void> {
+  if (!window.confirm(`Remove scriptlet "${scriptlet.name}"?`)) return;
+  try {
+    await api(`/api/scriptlets/${scriptlet.id}`, { method: "DELETE" });
+    notify("success", `Scriptlet "${scriptlet.name}" removed.`);
+    await refreshScriptlets();
+    await refreshApprovals();
+  } catch (error) {
+    notify("error", `The scriptlet could not be removed: ${errorMessage(error)}`);
+  }
+}
+
+async function refreshHosts(): Promise<void> {
+  try {
+    settingsState.hosts = parseHosts(await api("/api/hosts"));
+    renderHosts();
+  } catch (error) {
+    if ((error as HttpError).status !== 401) {
+      notify("error", `Hosts could not be loaded: ${errorMessage(error)}`);
+    }
+  }
+}
+
+function renderHosts(): void {
+  hostsList.replaceChildren();
+  const columns: TableColumn[] = [
+    { name: "name", label: "Name" },
+    { name: "kind", label: "Kind" },
+    { name: "address", label: "Address" },
+    { name: "port", label: "Port" },
+    { name: "username", label: "Username" },
+    { name: "actions", label: "Actions" },
+  ];
+  const rows = settingsState.hosts.map((host) => ({
+    ...host,
+    actions: actionCell([
+      actionButton("Remove", "btn-secondary", () => {
+        void removeHost(host);
+      }),
+    ]),
+  }));
+  hostsList.append(
+    renderHostTable({ columns, rows, emptyText: "No hosts yet. Add one to connect over SSH." }),
+  );
+}
+
+async function removeHost(host: HostSummary): Promise<void> {
+  if (!window.confirm(`Remove host "${host.name}"?`)) return;
+  try {
+    await api(`/api/hosts/${host.id}`, { method: "DELETE" });
+    notify("success", `Host "${host.name}" removed.`);
+    await refreshHosts();
+    await refreshGroups();
+  } catch (error) {
+    notify("error", `The host could not be removed: ${errorMessage(error)}`);
+  }
+}
+
+async function refreshGroups(): Promise<void> {
+  try {
+    settingsState.groups = parseGroups(await api("/api/groups"));
+    renderGroups();
+    await refreshGroupMembers();
+  } catch (error) {
+    if ((error as HttpError).status !== 401) {
+      notify("error", `Groups could not be loaded: ${errorMessage(error)}`);
+    }
+  }
+}
+
+function renderGroups(): void {
+  groupsList.replaceChildren();
+  const columns: TableColumn[] = [
+    { name: "name", label: "Name" },
+    { name: "actions", label: "Actions" },
+  ];
+  const rows = settingsState.groups.map((group) => ({
+    name: group.name,
+    actions: actionCell([
+      actionButton("Members", "btn-secondary", () => {
+        settingsState.selectedGroupId = group.id;
+        renderGroups();
+        void refreshGroupMembers();
+      }),
+    ]),
+  }));
+  groupsList.append(
+    renderGroupTable({ columns, rows, emptyText: "No groups yet. Add one to collect hosts." }),
+  );
+}
+
+async function refreshGroupMembers(): Promise<void> {
+  groupMembers.replaceChildren();
+  const groupId = settingsState.selectedGroupId;
+  if (groupId === null) {
+    groupMembersEmpty.hidden = false;
+    groupMembersEmpty.textContent = "Select a group to see its hosts.";
+    groupMembersTitle.textContent = "Group members";
+    return;
+  }
+  const group = settingsState.groups.find((entry) => entry.id === groupId);
+  groupMembersTitle.textContent = group === undefined ? "Group members" : `Members of ${group.name}`;
+  try {
+    const members = parseHosts(await api(`/api/groups/${groupId}/hosts`));
+    groupMembersEmpty.hidden = members.length > 0;
+    if (members.length === 0) groupMembersEmpty.textContent = "This group has no hosts yet.";
+    const columns: TableColumn[] = [
+      { name: "name", label: "Name" },
+      { name: "address", label: "Address" },
+      { name: "actions", label: "Actions" },
+    ];
+    const rows = members.map((host) => ({
+      name: host.name,
+      address: host.address,
+      actions: actionCell([
+        actionButton("Remove", "btn-secondary", () => {
+          void removeHostFromGroup(groupId, host);
+        }),
+      ]),
+    }));
+    if (members.length > 0) {
+      groupMembers.append(renderHostTable({ columns, rows }));
+    }
+    const add = element("div", "sure-settings__group-add");
+    const label = element("label", "sure-form__field");
+    label.htmlFor = "group-host-select";
+    label.append(element("span", "sure-form__label", "Add host to group"));
+    const select = element("select", "sure-form__input");
+    select.id = "group-host-select";
+    for (const host of settingsState.hosts) {
+      const option = element("option", undefined, `${host.name} (${host.address})`);
+      option.value = String(host.id);
+      select.append(option);
+    }
+    label.append(select);
+    add.append(
+      label,
+      actionButton(
+        "Add host",
+        "btn-primary",
+        () => {
+          void addHostToGroup(groupId, Number(select.value));
+        },
+        settingsState.hosts.length === 0,
+      ),
+    );
+    groupMembers.append(add);
+  } catch (error) {
+    groupMembersEmpty.hidden = false;
+    groupMembersEmpty.textContent = `Group members could not be loaded: ${errorMessage(error)}`;
+  }
+}
+
+async function addHostToGroup(groupId: number, hostId: number): Promise<void> {
+  if (!Number.isInteger(hostId) || hostId < 1) {
+    notify("error", "Add a host before adding it to a group.");
+    return;
+  }
+  try {
+    await api(`/api/groups/${groupId}/hosts`, { method: "POST", body: { hostId } });
+    await refreshGroupMembers();
+  } catch (error) {
+    notify("error", `The host could not be added: ${errorMessage(error)}`);
+  }
+}
+
+async function removeHostFromGroup(groupId: number, host: HostSummary): Promise<void> {
+  try {
+    await api(`/api/groups/${groupId}/hosts/${host.id}`, { method: "DELETE" });
+    await refreshGroupMembers();
+  } catch (error) {
+    notify("error", `The host could not be removed: ${errorMessage(error)}`);
+  }
+}
+
+async function refreshKeys(): Promise<void> {
+  try {
+    settingsState.keys = parseKeys(await api("/api/keys"));
+    settingsState.vaultUnlocked = true;
+    settingsNotice(vaultStatus, "Vault unlocked. Only masked key names are shown.", "success");
+  } catch (error) {
+    const failure = error as HttpError;
+    if (failure.status === 423) {
+      settingsState.vaultUnlocked = false;
+      settingsState.keys = [];
+      settingsNotice(vaultStatus, "Vault locked. Enter the passphrase to manage keys.", "info");
+    } else {
+      settingsNotice(vaultStatus, `Keys could not be loaded: ${errorMessage(error)}`, "error");
+    }
+  }
+  keyAdd.disabled = !settingsState.vaultUnlocked;
+  renderKeys();
+}
+
+function renderKeys(): void {
+  keysList.replaceChildren();
+  const columns: TableColumn[] = [
+    { name: "name", label: "Name" },
+    { name: "masked", label: "Value" },
+    { name: "actions", label: "Actions" },
+  ];
+  const rows = settingsState.keys.map((key) => ({
+    name: key.name,
+    masked: key.masked,
+    actions: actionCell([
+      actionButton("Remove", "btn-secondary", () => {
+        void removeKey(key);
+      }),
+    ]),
+  }));
+  keysList.append(
+    renderKeyTable({ columns, rows, emptyText: "No keys stored. Unlock the vault to add one." }),
+  );
+}
+
+async function removeKey(key: KeySummary): Promise<void> {
+  if (!window.confirm(`Remove key "${key.name}"?`)) return;
+  try {
+    await api(`/api/keys/${encodeURIComponent(key.name)}`, { method: "DELETE" });
+    notify("success", `Key "${key.name}" removed.`);
+  } catch (error) {
+    notify("error", `The key could not be removed: ${errorMessage(error)}`);
+  }
+  await refreshKeys();
+}
+
+async function unlockVault(event: SubmitEvent): Promise<void> {
+  event.preventDefault();
+  const passphrase = vaultPassphrase.value;
+  vaultPassphrase.value = "";
+  if (passphrase.length === 0) {
+    settingsNotice(vaultStatus, "A passphrase is required.", "error");
+    return;
+  }
+  vaultUnlock.disabled = true;
+  try {
+    await api("/api/vault/unlock", { method: "POST", body: { passphrase } });
+    settingsState.vaultUnlocked = true;
+    settingsNotice(vaultStatus, "Vault unlocked for this session.", "success");
+    await refreshKeys();
+  } catch (error) {
+    settingsNotice(vaultStatus, `Vault unlock failed: ${errorMessage(error)}`, "error");
+    notify("error", "The vault passphrase was not accepted.");
+  } finally {
+    vaultPassphrase.value = "";
+    vaultUnlock.disabled = false;
+  }
+}
+
+async function lockVault(): Promise<void> {
+  try {
+    await api("/api/vault/lock", { method: "POST" });
+    settingsState.vaultUnlocked = false;
+    settingsState.keys = [];
+    keyAdd.disabled = true;
+    settingsNotice(vaultStatus, "Vault locked.", "info");
+    renderKeys();
+  } catch (error) {
+    notify("error", `The vault could not be locked: ${errorMessage(error)}`);
+  }
+}
+
+function renderUpdate(): void {
+  const view = settingsState.update;
+  updateSummaryText.textContent = updateSummary(view);
+  updateSummaryText.dataset.level = view.status === "error" ? "error" : "info";
+  updateCurrent.textContent = view.current || view.currentVersion || "—";
+  updateLatest.textContent = view.latest || "—";
+  updateAvailable.textContent = view.status === "ready" ? (view.available ? "Yes" : "No") : "—";
+  updateConfigured.textContent =
+    view.status === "unconfigured"
+      ? "Not configured"
+      : view.status === "refused"
+        ? "Configured; source run refuses to replace itself"
+        : view.status === "ready" || view.status === "error"
+          ? "Configured"
+          : "Unknown";
+  const busy = settingsState.updateBusy;
+  updateCheck.disabled = busy;
+  updateDownload.disabled = busy;
+  updateApply.disabled = busy;
+}
+
+async function loadUpdateCheck(): Promise<void> {
+  settingsState.updateBusy = true;
+  renderUpdate();
+  try {
+    settingsState.update = updateView(await api("/__update"));
+  } catch (error) {
+    const failure = error as HttpError;
+    const body = failure.body;
+    settingsState.update =
+      body !== null && body !== undefined
+        ? updateView(body)
+        : { ...EMPTY_UPDATE_VIEW, status: "error", message: errorMessage(error) };
+  } finally {
+    settingsState.updateBusy = false;
+    renderUpdate();
+  }
+}
+
+async function postUpdate(path: string): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { ...UPDATE_HEADERS },
+    });
+  } catch (error) {
+    return { ok: false, code: "E_UPDATE_UNREACHABLE", error: errorMessage(error) };
+  }
+  const body = await response.text();
+  if (body.length === 0) return { ok: false, code: "E_UPDATE_EMPTY", error: "The host returned no result." };
+  try {
+    return JSON.parse(body) as unknown;
+  } catch {
+    return { ok: false, code: "E_UPDATE_BAD_RESPONSE", error: "The host returned an unreadable update result." };
+  }
+}
+
+async function runUpdateAction(action: "download" | "apply"): Promise<void> {
+  if (settingsState.updateBusy) return;
+  settingsState.updateBusy = true;
+  renderUpdate();
+  updateResult.textContent = action === "apply" ? "Applying…" : "Downloading…";
+  updateResult.dataset.level = "info";
+  try {
+    const body = await postUpdate(`/__update/${action}`);
+    const view = updateActionView(body, action);
+    updateResult.textContent = view.message;
+    updateResult.dataset.level = view.status === "ok" ? "success" : view.status === "refused" ? "info" : "error";
+    if (view.status === "ok") {
+      notify("success", view.message, "toast");
+      if (action === "apply" && view.restarting) updateSummaryText.textContent = view.message;
+    } else if (view.status === "refused") {
+      updateSummaryText.textContent = view.message;
+      updateSummaryText.dataset.level = "info";
+    } else {
+      notify("error", view.message);
+    }
+  } finally {
+    settingsState.updateBusy = false;
+    renderUpdate();
+  }
+}
+
+function showUpdateConfirmation(): void {
+  if (typeof updateConfirm.showModal === "function") {
+    try {
+      updateConfirm.showModal();
+    } catch {
+      updateConfirm.setAttribute("open", "");
+    }
+  } else {
+    updateConfirm.setAttribute("open", "");
+  }
+  queueMicrotask(() => updateConfirmCancel.focus());
+}
+
+function closeUpdateConfirmation(): void {
+  if (typeof updateConfirm.close === "function" && updateConfirm.open) updateConfirm.close();
+  else updateConfirm.removeAttribute("open");
+}
+
+function formFieldsFor(kind: ResourceKind): FieldSpec[] {
+  const generated: readonly FieldSpec[] =
+    kind === "host"
+      ? HOST_FIELDS
+      : kind === "group"
+        ? GROUP_FIELDS
+        : kind === "key"
+          ? KEY_FIELDS
+          : SCRIPTLET_FIELDS;
+  return RESOURCE_FIELDS[kind].map((field) => {
+    const base = generated.find((candidate) => candidate.name === field.name);
+    return {
+      name: field.name,
+      label: field.label,
+      help: field.help ?? base?.help ?? "",
+      control: field.control,
+      inputType: field.inputType ?? base?.inputType ?? "text",
+      type: base?.type ?? "text",
+      options: field.options === undefined ? base?.options : [...field.options],
+      required: field.required,
+      readOnly: false,
+      secret: false,
+      json: false,
+      validation: base?.validation ?? { regex: null, minLength: null, maxLength: null },
+      hints: {
+        ...(base?.hints ?? {}),
+        help: field.help ?? base?.hints?.help ?? "",
+        error: {
+          ...(base?.hints?.error ?? {}),
+          required: `${field.label} is required`,
+        },
+      },
+      sanitize: base?.sanitize ?? ["trim"],
+      source: base?.source ?? null,
+    };
+  });
+}
+
+function formTitle(kind: ResourceKind): string {
+  if (kind === "host") return "Add host";
+  if (kind === "group") return "Add group";
+  if (kind === "key") return "Set key";
+  return "Add scriptlet";
+}
+
+function renderResourceForm(): void {
+  formModalBody.replaceChildren();
+  if (formState === null) return;
+  const spec: FormSpec = {
+    id: `${formState.kind}-form`,
+    title: formState.title,
+    fields: formFieldsFor(formState.kind),
+  };
+  if (formState.formError !== null) {
+    formModalBody.append(
+      element("p", "sure-form__error", formState.formError),
+    );
+  }
+  const render =
+    formState.kind === "host"
+      ? renderHostForm
+      : formState.kind === "group"
+        ? renderGroupForm
+        : formState.kind === "key"
+          ? renderKeyForm
+          : renderScriptletForm;
+  const form = render(spec, {
+    values: formState.values,
+    errors: formState.errors,
+    busy: formState.busy,
+    submitLabel: "Save",
+    validate: false,
+    onChange: (name, value) => {
+      if (formState !== null) formState.values[name] = value;
+    },
+    onSubmit: () => {
+      void submitResourceForm();
+    },
+    onCancel: closeResourceForm,
+  });
+  formModalBody.append(form);
+}
+
+function openResourceForm(kind: ResourceKind): void {
+  if (kind === "key" && !settingsState.vaultUnlocked) {
+    notify("error", "Unlock the vault before setting a key.");
+    return;
+  }
+  formState = {
+    kind,
+    title: formTitle(kind),
+    values: emptyValues(kind),
+    errors: {},
+    formError: null,
+    busy: false,
+  };
+  renderResourceForm();
+  if (typeof formModal.showModal === "function") {
+    try {
+      formModal.showModal();
+    } catch {
+      formModal.setAttribute("open", "");
+    }
+  } else {
+    formModal.setAttribute("open", "");
+  }
+  queueMicrotask(() => {
+    formModal.querySelector<HTMLElement>("input, select, textarea")?.focus();
+  });
+}
+
+function closeResourceForm(): void {
+  formState = null;
+  formModalBody.replaceChildren();
+  if (typeof formModal.close === "function" && formModal.open) formModal.close();
+  else formModal.removeAttribute("open");
+}
+
+async function submitResourceForm(): Promise<void> {
+  if (formState === null || formState.busy) return;
+  const kind = formState.kind;
+  const errors = validateResource(kind, formState.values);
+  if (kind === "key" && !settingsState.vaultUnlocked) {
+    formState.formError = "Unlock the vault before setting a key.";
+  }
+  if (Object.keys(errors).length > 0 || formState.formError !== null) {
+    formState.errors = errors;
+    renderResourceForm();
+    return;
+  }
+  formState.busy = true;
+  formState.formError = null;
+  renderResourceForm();
+  const values = { ...formState.values };
+  try {
+    if (kind === "key") {
+      await api(`/api/keys/${encodeURIComponent(values.name.trim())}`, {
+        method: "PUT",
+        body: { value: values.value },
+      });
+    } else {
+      const endpoint =
+        kind === "host" ? "/api/hosts" : kind === "group" ? "/api/groups" : "/api/scriptlets";
+      await api(endpoint, { method: "POST", body: createPayload(kind, values) });
+    }
+    const message =
+      kind === "host"
+        ? "Host added."
+        : kind === "group"
+          ? "Group added."
+          : kind === "key"
+            ? "Key stored; its value will not be shown again."
+            : "Scriptlet added.";
+    closeResourceForm();
+    notify("success", message);
+    if (kind === "host") await Promise.all([refreshHosts(), refreshGroups()]);
+    else if (kind === "group") await refreshGroups();
+    else if (kind === "key") await refreshKeys();
+    else await Promise.all([refreshScriptlets(), refreshApprovals()]);
+  } catch (error) {
+    if (formState === null) return;
+    const failure = error as HttpError;
+    const mapped = serverErrors(kind, failure.body);
+    formState.busy = false;
+    formState.errors = mapped.fields;
+    formState.formError =
+      mapped.form ??
+      (Object.keys(mapped.fields).length === 0 ? errorMessage(error) : null);
+    renderResourceForm();
+  }
 }
 
 function paneStatusText(pane: PaneState): string {

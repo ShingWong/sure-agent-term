@@ -64,6 +64,15 @@ export {
 } from "./store.js";
 export { Vault } from "./vault.js";
 export {
+  ApprovalStore,
+  APPROVAL_DEFAULT_TTL_MS,
+  APPROVAL_MAX_PENDING,
+  type ApprovalExecution,
+  type ApprovalInput,
+  type ApprovalStoreOptions,
+  type ApprovalSummary,
+} from "./approvals.js";
+export {
   TermAuth,
   createTermAuth,
   authDeniedEvent,

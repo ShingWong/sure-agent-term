@@ -12,7 +12,7 @@ import { join } from "node:path";
 
 import { WebSocket } from "ws";
 
-import { startHostServer, TermAuth, TermStore, Vault } from "../dist/index.js";
+import { startHostServer, ApprovalStore, TermAuth, TermStore, Vault } from "../dist/index.js";
 
 const EMAIL = "admin@example.com";
 const PASSWORD = ["Local", "Admin", "1"].join("");
@@ -115,12 +115,13 @@ function fixture(t) {
   const vault = new Vault(store);
   const pty = new FakePtyPort();
   const ssh = new FakeSshPort();
+  const approvals = new ApprovalStore();
   const logs = [];
   t.after(() => {
     store.close();
     rmSync(home, { recursive: true, force: true });
   });
-  return { home, uiDir, store, vault, pty, ssh, logs };
+  return { home, uiDir, store, vault, pty, ssh, approvals, logs };
 }
 
 async function start(t, parts) {
@@ -135,6 +136,7 @@ async function start(t, parts) {
     pty: parts.pty,
     ssh: parts.ssh,
     auth,
+    approvals: parts.approvals,
     port: 0,
     relayPort: 0,
     noOpen: true,
@@ -461,7 +463,7 @@ test("hosts, groups and scriptlets validate input and never interpolate SQL", as
   const scriptlet = await api(server, "/api/scriptlets", {
     method: "POST",
     cookie,
-    body: { name: "build", mode: "manual", body: "npm test" },
+    body: { name: "build", mode: "semi-auto", body: "npm test" },
   });
   assert.equal(scriptlet.status, 201);
   const scripts = await api(server, "/api/scriptlets", { cookie });
@@ -822,4 +824,194 @@ test("live-buffer windows are bounded, truncated honestly and export three forma
   assert.deepEqual(empty.json.lines, []);
   assert.equal(empty.json.total, 0);
   assert.equal(empty.json.truncated, false);
+});
+
+test("auto scriptlets write once; semi-auto waits for an explicit approval", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const semiBody = ["echo", "semi-body"].join(" ");
+  const autoBody = ["echo", "auto-body"].join(" ");
+
+  const paneResponse = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  assert.equal(paneResponse.status, 201);
+  const paneId = paneResponse.json.pane.id;
+  const handle = parts.pty.handles[0];
+
+  const semi = await api(server, "/api/scriptlets", {
+    method: "POST",
+    cookie,
+    body: { name: "Deploy check", mode: "semi-auto", body: semiBody },
+  });
+  assert.equal(semi.status, 201);
+  const semiId = semi.json.scriptlet.id;
+
+  const auto = await api(server, "/api/scriptlets", {
+    method: "POST",
+    cookie,
+    body: { name: "Build status", mode: "auto", body: autoBody },
+  });
+  assert.equal(auto.status, 201);
+  const autoId = auto.json.scriptlet.id;
+
+  const invalidMode = await api(server, "/api/scriptlets", {
+    method: "POST",
+    cookie,
+    body: { name: "Manual", mode: "manual", body: "true" },
+  });
+  assert.equal(invalidMode.status, 400);
+  assert.equal(invalidMode.json.code, "E_SCRIPTLET_MODE");
+
+  const anonymousRun = await api(server, `/api/scriptlets/${semiId}/run`, {
+    method: "POST",
+    body: { pane: paneId },
+  });
+  assert.equal(anonymousRun.status, 401);
+  assert.equal(anonymousRun.json.code, "E_AUTH_DENIED");
+  assert.equal((await api(server, "/api/approvals")).status, 401);
+
+  const pending = await api(server, `/api/scriptlets/${semiId}/run`, {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(pending.status, 202);
+  assert.equal(pending.json.pending, true);
+  assert.equal(pending.json.code, "E_CONFIRM");
+  assert.match(pending.json.approvalId, /^apr_/);
+  assert.equal(pending.text.includes(semiBody), false);
+  assert.equal(handle.writes.length, 0, "semi-auto must not write before approval");
+
+  const list = await api(server, "/api/approvals", { cookie });
+  assert.equal(list.status, 200);
+  assert.equal(list.json.approvals.length, 1);
+  assert.deepEqual(Object.keys(list.json.approvals[0]).sort(), [
+    "createdAt",
+    "id",
+    "name",
+    "pane",
+    "scriptletId",
+  ]);
+  assert.equal(list.json.approvals[0].name, "Deploy check");
+  assert.equal(list.json.approvals[0].pane, paneId);
+  assert.equal(list.text.includes(semiBody), false);
+
+  const approved = await api(server, `/api/approvals/${pending.json.approvalId}/approve`, {
+    method: "POST",
+    cookie,
+  });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.json.ran, true);
+  assert.equal(handle.writes.length, 1);
+  assert.equal(handle.writes[0].toString("utf8"), semiBody);
+  assert.equal(approved.text.includes(semiBody), false);
+
+  const again = await api(server, `/api/approvals/${pending.json.approvalId}/approve`, {
+    method: "POST",
+    cookie,
+  });
+  assert.equal(again.status, 409);
+  assert.equal(again.json.code, "E_APPROVAL_NOT_FOUND");
+  assert.equal(handle.writes.length, 1, "an approval is executed exactly once");
+
+  const deniedRun = await api(server, `/api/scriptlets/${semiId}/run`, {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(deniedRun.status, 202);
+  const denied = await api(server, `/api/approvals/${deniedRun.json.approvalId}/deny`, {
+    method: "POST",
+    cookie,
+  });
+  assert.equal(denied.status, 200);
+  assert.equal(denied.json.denied, true);
+  assert.equal(handle.writes.length, 1, "deny writes nothing");
+  assert.equal((await api(server, "/api/approvals", { cookie })).json.approvals.length, 0);
+
+  const autoRun = await api(server, `/api/scriptlets/${autoId}/run`, {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(autoRun.status, 200);
+  assert.equal(autoRun.json.ran, true);
+  assert.equal(autoRun.text.includes(autoBody), false);
+  assert.equal(handle.writes.length, 2);
+  assert.equal(handle.writes[1].toString("utf8"), autoBody);
+
+  const unknownScriptlet = await api(server, "/api/scriptlets/999/run", {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(unknownScriptlet.status, 404);
+  assert.equal(unknownScriptlet.json.code, "E_SCRIPTLET_NOT_FOUND");
+
+  const unknownPane = await api(server, `/api/scriptlets/${autoId}/run`, {
+    method: "POST",
+    cookie,
+    body: { pane: 99 },
+  });
+  assert.equal(unknownPane.status, 404);
+  assert.equal(unknownPane.json.code, "E_PANE_NOT_FOUND");
+
+  const unknownApproval = await api(server, "/api/approvals/apr_missing/approve", {
+    method: "POST",
+    cookie,
+  });
+  assert.equal(unknownApproval.status, 409);
+  assert.equal(unknownApproval.json.code, "E_APPROVAL_NOT_FOUND");
+
+  const deleteMissing = await api(server, "/api/scriptlets/999", { method: "DELETE", cookie });
+  assert.equal(deleteMissing.status, 404);
+  assert.equal(deleteMissing.json.code, "E_SCRIPTLET_NOT_FOUND");
+
+  for (const line of parts.logs) {
+    assert.equal(line.includes(semiBody), false);
+    assert.equal(line.includes(autoBody), false);
+  }
+});
+
+test("expired approvals are rejected with E_APPROVAL_NOT_FOUND", async (t) => {
+  const parts = fixture(t);
+  const clock = { value: 10_000 };
+  parts.approvals = new ApprovalStore({ ttlMs: 1000, now: () => clock.value });
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const body = ["echo", "expiring"].join(" ");
+
+  const paneResponse = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  const paneId = paneResponse.json.pane.id;
+  const scriptlet = await api(server, "/api/scriptlets", {
+    method: "POST",
+    cookie,
+    body: { name: "Expires", mode: "semi-auto", body },
+  });
+  const id = scriptlet.json.scriptlet.id;
+
+  const pending = await api(server, `/api/scriptlets/${id}/run`, {
+    method: "POST",
+    cookie,
+    body: { pane: paneId },
+  });
+  assert.equal(pending.status, 202);
+  clock.value += 1000;
+  assert.deepEqual((await api(server, "/api/approvals", { cookie })).json.approvals, []);
+
+  const expired = await api(server, `/api/approvals/${pending.json.approvalId}/approve`, {
+    method: "POST",
+    cookie,
+  });
+  assert.equal(expired.status, 409);
+  assert.equal(expired.json.code, "E_APPROVAL_NOT_FOUND");
+  assert.equal(parts.pty.handles[0].writes.length, 0);
 });

@@ -83,6 +83,232 @@
         <div id="console-transcript" class="sure-console__transcript" aria-label="Transcript" hidden></div>
       </section>
 
+      <div id="settings-overlay" class="sure-dialog-overlay sure-settings-overlay" hidden>
+        <section
+          class="sure-dialog sure-settings"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="settings-title"
+        >
+          <header class="sure-dialog__header">
+            <h2 id="settings-title" class="sure-dialog__title">Settings</h2>
+            <button id="settings-close" class="sure-dialog__close" type="button" aria-label="Close settings">
+              Close
+            </button>
+          </header>
+          <div class="sure-dialog__body sure-settings__layout">
+            <nav
+              id="settings-nav"
+              class="sure-menu sure-settings__nav"
+              role="tablist"
+              aria-label="Settings sections"
+            ></nav>
+            <div id="settings-panels" class="sure-settings__body">
+              <section
+                id="settings-panel-theme"
+                class="sure-crud sure-settings__panel"
+                role="tabpanel"
+                aria-labelledby="settings-tab-theme"
+              >
+                <h3 class="sure-form__title">Theme</h3>
+                <label class="sure-form__field" for="settings-theme">
+                  <span class="sure-form__label">Console theme</span>
+                  <select id="settings-theme" class="sure-form__input"></select>
+                </label>
+              </section>
+
+              <section
+                id="settings-panel-clipboard"
+                class="sure-crud sure-settings__panel"
+                role="tabpanel"
+                aria-labelledby="settings-tab-clipboard"
+                hidden
+              >
+                <h3 class="sure-form__title">Clipboard</h3>
+                <fieldset class="sure-form__group">
+                  <legend class="sure-form__label">Selection mode</legend>
+                  <label class="sure-form__field">
+                    <span class="sure-form__label">
+                      <input type="radio" name="settings-clipboard" value="standard" />
+                      Standard
+                    </span>
+                    <span class="sure-form__help">
+                      Selections stay in PRIMARY; Ctrl+Shift+C copies to the clipboard.
+                    </span>
+                  </label>
+                  <label class="sure-form__field">
+                    <span class="sure-form__label">
+                      <input type="radio" name="settings-clipboard" value="putty" />
+                      PuTTY
+                    </span>
+                    <span class="sure-form__help">
+                      Selecting text also copies it to the clipboard.
+                    </span>
+                  </label>
+                </fieldset>
+              </section>
+
+              <section
+                id="settings-panel-scriptlets"
+                class="sure-crud sure-settings__panel"
+                role="tabpanel"
+                aria-labelledby="settings-tab-scriptlets"
+                hidden
+              >
+                <h3 class="sure-form__title">Pending approvals</h3>
+                <p class="sure-settings__hint" id="approvals-empty">
+                  No scriptlet is waiting for approval.
+                </p>
+                <div id="approvals-list" class="sure-settings__list"></div>
+                <div class="sure-settings__actions">
+                  <button id="scriptlet-add" class="btn-primary" type="button">Add scriptlet</button>
+                  <button id="approvals-refresh" class="btn-secondary" type="button">Refresh</button>
+                </div>
+                <h3 class="sure-form__title">Scriptlets</h3>
+                <div id="scriptlets-list" class="sure-settings__list"></div>
+              </section>
+
+              <section
+                id="settings-panel-hosts"
+                class="sure-crud sure-settings__panel"
+                role="tabpanel"
+                aria-labelledby="settings-tab-hosts"
+                hidden
+              >
+                <h3 class="sure-form__title">Hosts</h3>
+                <div id="hosts-list" class="sure-settings__list"></div>
+                <div class="sure-settings__actions">
+                  <button id="host-add" class="btn-primary" type="button">Add host</button>
+                </div>
+                <h3 class="sure-form__title">Groups</h3>
+                <div id="groups-list" class="sure-settings__list"></div>
+                <div class="sure-settings__actions">
+                  <button id="group-add" class="btn-primary" type="button">Add group</button>
+                </div>
+                <h4 class="sure-form__title" id="group-members-title">Group members</h4>
+                <p class="sure-settings__hint" id="group-members-empty">
+                  Select a group to see its hosts.
+                </p>
+                <div id="group-members" class="sure-settings__list"></div>
+              </section>
+
+              <section
+                id="settings-panel-keys"
+                class="sure-crud sure-settings__panel"
+                role="tabpanel"
+                aria-labelledby="settings-tab-keys"
+                hidden
+              >
+                <h3 class="sure-form__title">Vault</h3>
+                <p id="vault-status" class="sure-settings__status" role="status" aria-live="polite"></p>
+                <form id="vault-unlock-form" class="sure-form" novalidate>
+                  <label class="sure-form__field" for="vault-passphrase">
+                    <span class="sure-form__label">Vault passphrase</span>
+                    <input
+                      id="vault-passphrase"
+                      class="sure-form__input"
+                      type="password"
+                      autocomplete="current-password"
+                      spellcheck="false"
+                    />
+                    <span class="sure-form__help">
+                      Kept in this tab's memory only; it is never stored or logged.
+                    </span>
+                  </label>
+                  <div class="sure-form__actions">
+                    <button id="vault-unlock" class="btn-primary" type="submit">Unlock vault</button>
+                    <button id="vault-lock" class="btn-secondary" type="button">Lock vault</button>
+                  </div>
+                </form>
+                <h3 class="sure-form__title">Keys</h3>
+                <div id="keys-list" class="sure-settings__list"></div>
+                <div class="sure-settings__actions">
+                  <button id="key-add" class="btn-primary" type="button" disabled>Set key</button>
+                </div>
+                <p class="sure-form__help">
+                  Key values are write-only in this console: only masked names are listed.
+                </p>
+              </section>
+
+              <section
+                id="settings-panel-updates"
+                class="sure-crud sure-settings__panel"
+                role="tabpanel"
+                aria-labelledby="settings-tab-updates"
+                hidden
+              >
+                <h3 class="sure-form__title">Updates</h3>
+                <p id="update-summary" class="sure-settings__status" role="status" aria-live="polite">
+                  No update check has run yet.
+                </p>
+                <dl id="update-details" class="sure-settings__result">
+                  <dt>Current</dt>
+                  <dd id="update-current">—</dd>
+                  <dt>Latest</dt>
+                  <dd id="update-latest">—</dd>
+                  <dt>Available</dt>
+                  <dd id="update-available">—</dd>
+                  <dt>Source</dt>
+                  <dd id="update-configured">—</dd>
+                </dl>
+                <p id="update-result" class="sure-settings__hint" role="status" aria-live="polite"></p>
+                <div class="sure-settings__actions">
+                  <button id="update-check" class="btn-secondary" type="button">Check for updates</button>
+                  <button id="update-download" class="btn-secondary" type="button">Download</button>
+                  <button id="update-apply" class="btn-primary" type="button">Apply update…</button>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <dialog id="form-modal" class="sure-dialog sure-modal" aria-label="Resource form">
+        <div id="form-modal-body" class="sure-modal__form"></div>
+      </dialog>
+
+      <dialog
+        id="approval-modal"
+        class="sure-dialog sure-modal"
+        aria-labelledby="approval-title"
+        aria-describedby="approval-summary"
+      >
+        <form method="dialog" class="sure-dialog__form">
+          <h2 id="approval-title" class="sure-dialog__title">Approve scriptlet?</h2>
+          <p id="approval-summary" class="sure-dialog__hint"></p>
+          <p class="sure-dialog__hint">
+            The command body is not shown. Approving sends it to the pane exactly once.
+          </p>
+          <div class="sure-dialog__actions">
+            <button id="approval-deny" class="sure-dialog__button" type="button">Deny</button>
+            <button id="approval-approve" class="sure-dialog__button sure-dialog__button--primary" type="button">
+              Approve
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog
+        id="update-confirm"
+        class="sure-dialog sure-modal"
+        aria-labelledby="update-confirm-title"
+        aria-describedby="update-confirm-summary"
+      >
+        <form method="dialog" class="sure-dialog__form">
+          <h2 id="update-confirm-title" class="sure-dialog__title">Apply this update?</h2>
+          <p id="update-confirm-summary" class="sure-dialog__hint">
+            The host will download, verify and replace its own binary, then restart.
+            Nothing is applied until you confirm.
+          </p>
+          <div class="sure-dialog__actions">
+            <button id="update-confirm-cancel" class="sure-dialog__button" type="button">Cancel</button>
+            <button id="update-confirm-apply" class="sure-dialog__button sure-dialog__button--primary" type="button">
+              Apply and restart
+            </button>
+          </div>
+        </form>
+      </dialog>
+
       <dialog id="paste-confirm" class="sure-dialog sure-dialog--paste" aria-labelledby="paste-confirm-title">
         <form method="dialog" class="sure-dialog__form">
           <h2 id="paste-confirm-title" class="sure-dialog__title">Paste multiple lines?</h2>

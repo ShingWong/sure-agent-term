@@ -3,6 +3,11 @@
 // HTML template, and generate one sure-ui theme stylesheet per supported
 // theme with compose({ theme, console: true }).
 //
+// The CRUD forms and tables are generated first, from the synthetic schema in
+// scripts/generate-client-components.mjs, with sure-factor's
+// generateClientComponent. build:ui therefore owns both generation and the
+// esbuild pass; ui/src/generated is not committed.
+//
 // The package index (`@shing.wong/sure-ui`) is intentionally not imported here:
 // its runtime export uses a top-level dynamic package.json import for VERSION.
 // compose is a static subpath export, so the build only depends on the stable
@@ -23,6 +28,8 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { compose } from "@shing.wong/sure-ui/compose";
 
+import { generateClientComponents } from "./generate-client-components.mjs";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, "..");
 const SRC = join(ROOT, "ui");
@@ -41,6 +48,7 @@ const THEMES = [
 async function main() {
   await rm(DIST, { recursive: true, force: true });
   await mkdir(join(DIST, "themes"), { recursive: true });
+  await generateClientComponents();
 
   await build({
     absWorkingDir: ROOT,
