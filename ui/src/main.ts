@@ -7,10 +7,28 @@
 
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { showNotification } from "@shing.wong/sure-ui";
 import "@xterm/xterm/css/xterm.css";
 
 import { SureAgentAddon, type AgentOscEvent } from "./sure-agent-addon";
+import { byId, cssVar, element, readInteger, readString, storageGet, storageSet } from "./dom";
+import { createAuthUi } from "./auth-ui";
+import { createClipboardUi } from "./clipboard-ui";
+import { createSettingsUi } from "./settings-ui";
+import { createConnectionManager } from "./connection-manager";
+import { createUpdatePanel } from "./update-panel";
+import {
+  adminConfiguredFrom,
+  api,
+  errorMessage,
+  missingAdminMessage,
+  type HttpError,
+} from "./http";
+import {
+  NOTIFICATION_DURATION_MS,
+  notify,
+  setLinkStatus,
+  setStatus,
+} from "./status";
 import {
   CONSOLE_ACTIONS,
   EXPORT_FORMATS,
@@ -119,7 +137,6 @@ const RECONNECT_DELAYS = [500, 1000, 2000, 4000, 8000];
 const THEME_STORAGE_KEY = "sure-agent-term.theme";
 const CLIPBOARD_MODE_STORAGE_KEY = "sure-agent-term.clipboard-mode";
 const BUFFER_EXPORT_LIMIT = clampPrintLimit(PRINT_MAX_LIMIT);
-const NOTIFICATION_DURATION_MS = 4000;
 
 interface AppConfig {
   readonly uiUrl: string;
@@ -135,7 +152,7 @@ interface PendingWrite {
   readonly retried: boolean;
 }
 
-interface PaneState {
+export interface PaneState {
   readonly terminal: Terminal;
   readonly fit: FitAddon;
   readonly addon: SureAgentAddon;
@@ -156,7 +173,7 @@ interface PaneState {
   sentRows: number;
 }
 
-interface ShellState {
+export interface ShellState {
   config: AppConfig | null;
   socket: WebSocket | null;
   socketId: string | null;
@@ -169,11 +186,6 @@ interface ShellState {
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   stopping: boolean;
   activeTheme: string;
-}
-
-interface HttpError extends Error {
-  readonly status?: number;
-  readonly body?: Record<string, unknown> | null;
 }
 
 interface PendingApproval {
@@ -191,7 +203,7 @@ interface ResourceFormState {
   busy: boolean;
 }
 
-interface SettingsState {
+export interface SettingsState {
   open: boolean;
   section: SettingsSection;
   approvals: ApprovalSummary[];
@@ -222,8 +234,6 @@ const state: ShellState = {
 };
 
 const clipboard = new ClipboardState();
-let pasteConfirmationRemembered = false;
-let notificationSequence = 0;
 let exportMenuOpen = false;
 let approvalRefreshTimer: ReturnType<typeof setInterval> | null = null;
 let pendingApproval: PendingApproval | null = null;
@@ -245,243 +255,64 @@ const settingsState: SettingsState = {
   updateBusy: false,
 };
 
-function byId<T extends HTMLElement>(id: string): T {
-  const element = document.getElementById(id);
-  if (element === null) throw new Error(`missing element #${id}`);
-  return element as T;
-}
-
-function element<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className !== undefined) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-const loginView = byId<HTMLElement>("login-view");
-const loginForm = byId<HTMLFormElement>("login-form");
-const loginEmail = byId<HTMLInputElement>("login-email");
-const loginPassword = byId<HTMLInputElement>("login-password");
-const loginError = byId<HTMLElement>("login-error");
-const loginSubmit = byId<HTMLButtonElement>("login-submit");
-const bootView = byId<HTMLElement>("boot-view");
 const consoleView = byId<HTMLElement>("console-view");
 const consoleStatus = byId<HTMLElement>("console-status");
 const actionsHost = byId<HTMLElement>("console-actions");
 const viewport = byId<HTMLElement>("console-viewport");
 const paneGrid = byId<HTMLElement>("pane-grid");
 const themeLink = byId<HTMLLinkElement>("theme-link");
-const pasteDialog = byId<HTMLDialogElement>("paste-confirm");
-const pasteDialogSummary = byId<HTMLElement>("paste-confirm-summary");
-const pasteDialogPreview = byId<HTMLElement>("paste-confirm-preview");
-const pasteDialogRemember = byId<HTMLInputElement>("paste-confirm-remember");
-const pasteDialogAccept = byId<HTMLButtonElement>("paste-confirm-accept");
-const pasteDialogCancel = byId<HTMLButtonElement>("paste-confirm-cancel");
-const pasteFallbackDialog = byId<HTMLDialogElement>("paste-fallback");
-const pasteFallbackText = byId<HTMLTextAreaElement>("paste-fallback-text");
-const pasteFallbackSend = byId<HTMLButtonElement>("paste-fallback-send");
-const pasteFallbackCancel = byId<HTMLButtonElement>("paste-fallback-cancel");
 const settingsOverlay = byId<HTMLElement>("settings-overlay");
 const settingsNav = byId<HTMLElement>("settings-nav");
 const settingsClose = byId<HTMLButtonElement>("settings-close");
 const settingsTheme = byId<HTMLSelectElement>("settings-theme");
-const approvalsList = byId<HTMLElement>("approvals-list");
-const approvalsEmpty = byId<HTMLElement>("approvals-empty");
-const approvalsRefresh = byId<HTMLButtonElement>("approvals-refresh");
-const scriptletAdd = byId<HTMLButtonElement>("scriptlet-add");
-const scriptletsFilter = byId<HTMLInputElement>("scriptlets-filter");
-const scriptletsList = byId<HTMLElement>("scriptlets-list");
-const hostsFilter = byId<HTMLInputElement>("hosts-filter");
-const hostsList = byId<HTMLElement>("hosts-list");
 const hostAdd = byId<HTMLButtonElement>("host-add");
-const connectionsList = byId<HTMLElement>("connections-list");
 const connectionsRefresh = byId<HTMLButtonElement>("connections-refresh");
 const connectionNewLocal = byId<HTMLButtonElement>("connection-new-local");
-const groupsList = byId<HTMLElement>("groups-list");
 const groupAdd = byId<HTMLButtonElement>("group-add");
-const groupMembers = byId<HTMLElement>("group-members");
-const groupMembersEmpty = byId<HTMLElement>("group-members-empty");
-const groupMembersTitle = byId<HTMLElement>("group-members-title");
-const vaultStatus = byId<HTMLElement>("vault-status");
-const vaultUnlockForm = byId<HTMLFormElement>("vault-unlock-form");
-const vaultPassphrase = byId<HTMLInputElement>("vault-passphrase");
-const vaultUnlock = byId<HTMLButtonElement>("vault-unlock");
-const vaultLock = byId<HTMLButtonElement>("vault-lock");
-const keysList = byId<HTMLElement>("keys-list");
 const keyAdd = byId<HTMLButtonElement>("key-add");
-const updateSummaryText = byId<HTMLElement>("update-summary");
-const updateCurrent = byId<HTMLElement>("update-current");
-const updateLatest = byId<HTMLElement>("update-latest");
-const updateAvailable = byId<HTMLElement>("update-available");
-const updateConfigured = byId<HTMLElement>("update-configured");
-const updateResult = byId<HTMLElement>("update-result");
-const updateCheck = byId<HTMLButtonElement>("update-check");
-const updateDownload = byId<HTMLButtonElement>("update-download");
-const updateApply = byId<HTMLButtonElement>("update-apply");
 const formModal = byId<HTMLDialogElement>("form-modal");
+
+const settingsUi = createSettingsUi({
+  state,
+  settings: settingsState,
+  openScriptletForm: () => openResourceForm("scriptlet"),
+  openKeyForm: () => openResourceForm("key"),
+});
+
+const connectionManager = createConnectionManager({
+  state,
+  settings: settingsState,
+  paneGrid,
+  closeSettings,
+  selectSettingsSection,
+  openResourceForm: (kind, initial, title) => openResourceForm(kind, initial, title),
+  refreshKeys: settingsUi.refreshKeys,
+  createPane,
+  disposePane,
+  allocatePane,
+  renderLayout,
+  fitAll,
+  focusPane,
+});
+
+const updatePanel = createUpdatePanel(settingsState);
+const clipboardUi = createClipboardUi({ state, clipboard });
+const authUi = createAuthUi({
+  loadConsole,
+  stopConsole,
+  onLogout: () => {
+    state.stopping = true;
+    settingsState.vaultUnlocked = false;
+    settingsState.keys = [];
+    settingsState.approvals = [];
+    keyAdd.disabled = true;
+    settingsUi.updateApprovalBadge();
+  },
+});
+
 const formModalBody = byId<HTMLElement>("form-modal-body");
-const approvalModal = byId<HTMLDialogElement>("approval-modal");
-const approvalSummaryText = byId<HTMLElement>("approval-summary");
-const approvalApprove = byId<HTMLButtonElement>("approval-approve");
-const approvalDeny = byId<HTMLButtonElement>("approval-deny");
-const updateConfirm = byId<HTMLDialogElement>("update-confirm");
-const updateConfirmCancel = byId<HTMLButtonElement>("update-confirm-cancel");
-const updateConfirmApply = byId<HTMLButtonElement>("update-confirm-apply");
 
 let recentOsc = new Map<string, number>();
-
-type NotificationMode = "inline" | "toast" | "statusBar" | "sidePanel";
-
-function notify(
-  level: "info" | "success" | "error",
-  message: string,
-  mode: NotificationMode = level === "error" ? "toast" : "statusBar",
-  duration = NOTIFICATION_DURATION_MS,
-): void {
-  notificationSequence += 1;
-  try {
-    showNotification({
-      id: `sure-agent-term-${notificationSequence}`,
-      mode,
-      level,
-      message,
-      duration,
-    });
-  } catch {
-    // Notifications are diagnostics; a missing DOM target must not break input.
-  }
-}
-
-function setStatus(text: string, kind: "info" | "error" | "success" = "info"): void {
-  consoleStatus.textContent = text;
-  consoleStatus.dataset.level = kind;
-}
-
-function setLinkStatus(link: "connecting" | "open" | "reconnecting" | "closed"): void {
-  const label =
-    link === "connecting"
-      ? "Connecting to the relay…"
-      : link === "open"
-        ? "Relay connected"
-        : link === "reconnecting"
-          ? "Relay reconnecting…"
-          : "Relay disconnected";
-  const level = link === "open" ? "success" : link === "closed" ? "error" : "info";
-  setStatus(label, level);
-  notify(level, label, "statusBar", NOTIFICATION_DURATION_MS);
-}
-
-function showLogin(message?: string): void {
-  stopConsole();
-  bootView.hidden = true;
-  consoleView.hidden = true;
-  loginView.hidden = false;
-  if (message !== undefined && message.length > 0) {
-    loginError.textContent = message;
-    loginError.hidden = false;
-  } else {
-    loginError.textContent = "";
-    loginError.hidden = true;
-  }
-  queueMicrotask(() => loginEmail.focus());
-}
-
-function showConsole(): void {
-  bootView.hidden = true;
-  loginView.hidden = true;
-  consoleView.hidden = false;
-}
-
-async function api(
-  path: string,
-  options: { method?: string; body?: unknown } = {},
-): Promise<Record<string, unknown>> {
-  const headers: Record<string, string> = { "x-sure-term": "1" };
-  if (options.body !== undefined) headers["content-type"] = "application/json";
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method: options.method ?? "GET",
-      credentials: "same-origin",
-      headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    });
-  } catch (error) {
-    const failure = new Error("the host could not be reached") as HttpError;
-    (failure as { cause?: unknown }).cause = error;
-    throw failure;
-  }
-  const text = await response.text();
-  let body: Record<string, unknown> | null = null;
-  if (text.length > 0) {
-    try {
-      const parsed: unknown = JSON.parse(text);
-      body = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : null;
-    } catch {
-      body = null;
-    }
-  }
-  if (!response.ok) {
-    const message =
-      body !== null && typeof body.message === "string"
-        ? body.message
-        : `request failed with status ${response.status}`;
-    const failure = new Error(message) as HttpError;
-    failure.status = response.status;
-    failure.body = body;
-    throw failure;
-  }
-  return body ?? {};
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.length > 0) return error.message;
-  return "unexpected error";
-}
-
-function adminConfiguredFrom(error: unknown): boolean | null {
-  const body = (error as HttpError).body;
-  const details = body?.details;
-  if (typeof details !== "object" || details === null) return null;
-  const value = (details as Record<string, unknown>).adminConfigured;
-  return typeof value === "boolean" ? value : null;
-}
-
-function missingAdminMessage(): string {
-  return "No local admin is configured. Set SURE_TERM_ADMIN_EMAIL and SURE_TERM_ADMIN_PASSWORD, restart the host, then sign in.";
-}
-
-function readString(message: Record<string, unknown>, key: string): string | null {
-  const value = message[key];
-  return typeof value === "string" ? value : null;
-}
-
-function readInteger(message: Record<string, unknown>, key: string): number | null {
-  const value = message[key];
-  return typeof value === "number" && Number.isInteger(value) ? value : null;
-}
-
-function storageGet(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function storageSet(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // A blocked storage API must not block the shell.
-  }
-}
 
 function isThemeName(value: string): value is (typeof THEME_NAMES)[number] {
   return (THEME_NAMES as readonly string[]).includes(value);
@@ -529,11 +360,6 @@ function setClipboardMode(putty: boolean, announce: boolean): void {
       "info",
     );
   }
-}
-
-function cssVar(name: string, fallback: string): string {
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  return value.length > 0 ? value : fallback;
 }
 
 function applyTerminalTheme(pane: PaneState): void {
@@ -601,7 +427,7 @@ function makeToolbar(): void {
 
   const runs: Record<string, () => void> = {
     "copy-whole": () => {
-      void copyWholeActivePane();
+      void clipboardUi.copyWholeActivePane();
     },
     clear: () => {
       void clearActivePane();
@@ -691,7 +517,7 @@ function makeToolbar(): void {
     openSettings();
   });
   addButton("logout", "⎋", "Logout", null, () => {
-    void logout();
+    void authUi.logout();
   });
 
   actionsHost.append(menu);
@@ -790,767 +616,26 @@ function selectSettingsSection(section: SettingsSection): void {
 
 function loadSettingsSection(section: SettingsSection): Promise<void> {
   if (section === "scriptlets") {
-    return Promise.all([refreshApprovals(), refreshScriptlets()]).then(() => undefined);
+    return Promise.all([
+      settingsUi.refreshApprovals(),
+      settingsUi.refreshScriptlets(),
+    ]).then(() => undefined);
   }
   if (section === "hosts") {
-    return Promise.all([refreshHosts(), refreshGroups(), refreshConnections()]).then(
-      () => undefined,
-    );
+    return Promise.all([
+      connectionManager.refreshHosts(),
+      connectionManager.refreshGroups(),
+      connectionManager.refreshConnections(),
+    ]).then(() => undefined);
   }
-  if (section === "keys") return refreshKeys();
-  if (section === "updates") return loadUpdateCheck();
+  if (section === "keys") return settingsUi.refreshKeys();
+  if (section === "updates") return updatePanel.loadCheck();
   return Promise.resolve();
 }
 
 function settingsNotice(element: HTMLElement, text: string, level: "info" | "error" | "success"): void {
   element.textContent = text;
   element.dataset.level = level;
-}
-
-function updateApprovalBadge(): void {
-  const button = actionsHost.querySelector<HTMLButtonElement>('[data-action="approvals"]');
-  if (button === null) return;
-  const count = approvalBadge(settingsState.approvals);
-  let badge = button.querySelector<HTMLElement>(".sure-menu__badge");
-  if (count > 0) {
-    if (badge === null) {
-      badge = element("span", "sure-menu__badge");
-      badge.setAttribute("aria-hidden", "true");
-      button.append(badge);
-    }
-    badge.textContent = String(count);
-    button.classList.add("sure-menu__item--badged");
-  } else if (badge !== null) {
-    badge.remove();
-    button.classList.remove("sure-menu__item--badged");
-  }
-  const base = button.dataset.label ?? "Approvals";
-  const shortcut = button.dataset.shortcut ?? null;
-  const label = menuLabel(base, shortcut, count);
-  button.title = label;
-  button.setAttribute("aria-label", label);
-}
-
-async function refreshApprovals(): Promise<void> {
-  try {
-    settingsState.approvals = parseApprovals(await api("/api/approvals"));
-    renderApprovals();
-  } catch (error) {
-    if ((error as HttpError).status !== 401) {
-      notify("error", `Approvals could not be loaded: ${errorMessage(error)}`);
-    }
-  }
-  updateApprovalBadge();
-}
-
-function actionButton(
-  label: string,
-  className: "btn-primary" | "btn-secondary",
-  run: () => void,
-  disabled = false,
-): HTMLButtonElement {
-  const button = element("button", className, label);
-  button.type = "button";
-  button.disabled = disabled;
-  button.addEventListener("click", run);
-  return button;
-}
-
-function actionCell(buttons: HTMLButtonElement[]): HTMLElement {
-  const cell = element("div", "sure-settings__row-actions");
-  cell.append(...buttons);
-  return cell;
-}
-
-function renderApprovals(): void {
-  approvalsList.replaceChildren();
-  approvalsEmpty.hidden = settingsState.approvals.length > 0;
-  for (const approval of settingsState.approvals) {
-    const row = element("div", "sure-crud__field");
-    const label = element("p", "sure-crud__label", approvalLabel(approval));
-    const meta = element(
-      "p",
-      "sure-form__help",
-      `Requested ${new Date(approval.createdAt).toLocaleTimeString()}`,
-    );
-    const actions = actionCell([
-      actionButton("Approve", "btn-primary", () => {
-        void approveApproval(approval.id, approval.name);
-      }),
-      actionButton("Deny", "btn-secondary", () => {
-        void denyApproval(approval.id, approval.name);
-      }),
-    ]);
-    row.append(label, meta, actions);
-    approvalsList.append(row);
-  }
-}
-
-async function refreshScriptlets(): Promise<void> {
-  try {
-    settingsState.scriptlets = parseScriptlets(await api("/api/scriptlets"));
-    renderScriptlets();
-  } catch (error) {
-    if ((error as HttpError).status !== 401) {
-      notify("error", `Scriptlets could not be loaded: ${errorMessage(error)}`);
-    }
-  }
-}
-
-function renderScriptlets(): void {
-  scriptletsList.replaceChildren();
-  const query = scriptletsFilter.value.trim().toLowerCase();
-  const columns: TableColumn[] = [
-    { name: "name", label: "Name" },
-    { name: "mode", label: "Mode" },
-    { name: "actions", label: "Actions" },
-  ];
-  const rows = settingsState.scriptlets
-    .filter(
-      (scriptlet) =>
-        query.length === 0 ||
-        scriptlet.name.toLowerCase().includes(query) ||
-        scriptlet.mode.toLowerCase().includes(query),
-    )
-    .map((scriptlet) => ({
-    name: scriptlet.name,
-    mode: scriptlet.mode,
-    id: scriptlet.id,
-    actions: actionCell([
-      actionButton("Run", "btn-primary", () => {
-        void runScriptlet(scriptlet);
-      }),
-      actionButton("Remove", "btn-secondary", () => {
-        void removeScriptlet(scriptlet);
-      }),
-    ]),
-  }));
-  scriptletsList.append(
-    renderScriptletTable({
-      columns,
-      rows,
-      emptyText: "No scriptlets yet. Add one to run it in the active pane.",
-    }),
-  );
-}
-
-async function runScriptlet(scriptlet: ScriptletSummary): Promise<void> {
-  const pane = state.active?.id ?? null;
-  if (pane === null) {
-    notify("error", "Open a terminal pane before running a scriptlet.");
-    return;
-  }
-  try {
-    const body = await api(`/api/scriptlets/${scriptlet.id}/run`, {
-      method: "POST",
-      body: { pane },
-    });
-    const result = scriptletRunState(body);
-    if (result.kind === "ran") {
-      notify("success", scriptletRanMessage(scriptlet.name), "toast");
-      setStatus(scriptletRanMessage(scriptlet.name), "success");
-    } else if (result.kind === "pending") {
-      openApprovalModal({ id: result.approvalId, name: scriptlet.name, pane });
-      setStatus(scriptletPendingMessage(scriptlet.name), "info");
-    } else {
-      notify("error", `${scriptlet.name}: ${result.message}`);
-    }
-  } catch (error) {
-    const failure = error as HttpError;
-    const code = failure.body?.code;
-    const approvalId = failure.body?.approvalId;
-    if (code === "E_CONFIRM" && typeof approvalId === "string") {
-      openApprovalModal({ id: approvalId, name: scriptlet.name, pane });
-      setStatus(scriptletPendingMessage(scriptlet.name), "info");
-    } else {
-      notify("error", `${scriptlet.name}: ${errorMessage(error)}`);
-    }
-  }
-  void refreshApprovals();
-}
-
-function openApprovalModal(approval: PendingApproval): void {
-  pendingApproval = approval;
-  approvalSummaryText.textContent = `${approval.name} is waiting to run in pane ${approval.pane}.`;
-  if (typeof approvalModal.showModal === "function") {
-    try {
-      approvalModal.showModal();
-    } catch {
-      approvalModal.setAttribute("open", "");
-    }
-  } else {
-    approvalModal.setAttribute("open", "");
-  }
-  queueMicrotask(() => approvalDeny.focus());
-}
-
-function closeApprovalModal(): void {
-  pendingApproval = null;
-  if (typeof approvalModal.close === "function" && approvalModal.open) approvalModal.close();
-  else approvalModal.removeAttribute("open");
-}
-
-async function approveApproval(id: string, name: string): Promise<void> {
-  try {
-    await api(`/api/approvals/${encodeURIComponent(id)}/approve`, { method: "POST" });
-    closeApprovalModal();
-    notify("success", scriptletRanMessage(name), "toast");
-    setStatus(scriptletRanMessage(name), "success");
-  } catch (error) {
-    notify("error", `The approval could not be applied: ${errorMessage(error)}`);
-  }
-  await refreshApprovals();
-}
-
-async function denyApproval(id: string, name: string): Promise<void> {
-  try {
-    await api(`/api/approvals/${encodeURIComponent(id)}/deny`, { method: "POST" });
-    closeApprovalModal();
-    notify("info", `Scriptlet "${name}" was denied.`, "toast");
-  } catch (error) {
-    notify("error", `The approval could not be denied: ${errorMessage(error)}`);
-  }
-  await refreshApprovals();
-}
-
-async function removeScriptlet(scriptlet: ScriptletSummary): Promise<void> {
-  if (!window.confirm(`Remove scriptlet "${scriptlet.name}"?`)) return;
-  try {
-    await api(`/api/scriptlets/${scriptlet.id}`, { method: "DELETE" });
-    notify("success", `Scriptlet "${scriptlet.name}" removed.`);
-    await refreshScriptlets();
-    await refreshApprovals();
-  } catch (error) {
-    notify("error", `The scriptlet could not be removed: ${errorMessage(error)}`);
-  }
-}
-
-async function refreshHosts(): Promise<void> {
-  try {
-    settingsState.hosts = parseHosts(await api("/api/hosts"));
-    renderHosts();
-  } catch (error) {
-    if ((error as HttpError).status !== 401) {
-      notify("error", `Hosts could not be loaded: ${errorMessage(error)}`);
-    }
-  }
-}
-
-function renderHosts(): void {
-  hostsList.replaceChildren();
-  const query = hostsFilter.value.trim().toLowerCase();
-  const columns: TableColumn[] = [
-    { name: "name", label: "Name" },
-    { name: "kind", label: "Kind" },
-    { name: "address", label: "Address" },
-    { name: "port", label: "Port" },
-    { name: "username", label: "Username" },
-    { name: "actions", label: "Actions" },
-  ];
-  const rows = settingsState.hosts
-    .filter(
-      (host) =>
-        query.length === 0 ||
-        host.name.toLowerCase().includes(query) ||
-        host.address.toLowerCase().includes(query) ||
-        host.username.toLowerCase().includes(query),
-    )
-    .map((host) => ({
-      ...host,
-      actions: actionCell([
-        actionButton("Connect", "btn-primary", () => {
-          void connectHost(host);
-        }),
-        ...(host.kind === "ssh"
-          ? [
-              actionButton("Credential", "btn-secondary", () => {
-                void openHostCredential(host);
-              }),
-            ]
-          : []),
-        actionButton("Remove", "btn-secondary", () => {
-          void removeHost(host);
-        }),
-      ]),
-    }));
-  hostsList.append(
-    renderHostTable({
-      columns,
-      rows,
-      emptyText: "No connections yet. Add a host, then use Connect.",
-    }),
-  );
-}
-
-async function connectHost(host: HostSummary): Promise<void> {
-  const target = targetForHost(host);
-  if (target.kind === "ssh" && !settingsState.vaultUnlocked) {
-    await refreshKeys();
-    if (!settingsState.vaultUnlocked) {
-      notify(
-        "info",
-        "Unlock the vault under Keys & Vault before connecting to an SSH host.",
-        "toast",
-      );
-      selectSettingsSection("keys");
-      return;
-    }
-  }
-
-  let pane = state.panes.find((candidate) => candidate.id === null) ?? null;
-  if (pane !== null) {
-    pane.target = target;
-    pane.exited = false;
-    pane.status.textContent = "waiting for relay";
-    pane.addon.resetMouseMode();
-    pane.mouseReporting = false;
-    pane.mouse.hidden = true;
-    pane.terminal.reset();
-  } else if (state.panes.length < 4) {
-    pane = createPane(target);
-    state.panes.push(pane);
-  } else {
-    const victim = state.active ?? state.panes[0];
-    if (victim === undefined) return;
-    const index = state.panes.indexOf(victim);
-    await disposePane(victim, true);
-    pane = createPane(target);
-    state.panes[index] = pane;
-    paneGrid.insertBefore(pane.element, paneGrid.children[index] ?? null);
-    if (state.active === victim) state.active = pane;
-  }
-
-  state.active = pane;
-  state.desiredCount = normalisePaneCount(state.panes.length);
-  renderLayout();
-  fitAll();
-  closeSettings();
-  focusPane(pane);
-  if (state.socketId === null) {
-    notify("info", `The relay is not connected; ${host.name} starts when it reconnects.`, "toast");
-    return;
-  }
-  await allocatePane(pane);
-  await refreshConnections();
-}
-
-async function openHostCredential(host: HostSummary): Promise<void> {
-  if (!settingsState.vaultUnlocked) {
-    // The vault is host-side state shared by every tab; a fresh page does not
-    // know it is already unlocked until it asks.
-    await refreshKeys();
-  }
-  if (!settingsState.vaultUnlocked) {
-    notify("error", "Unlock the vault under Keys & Vault before setting a credential.");
-    selectSettingsSection("keys");
-    return;
-  }
-  openResourceForm(
-    "key",
-    { name: credentialKey(host, "password") },
-    `SSH credential for ${host.name}`,
-  );
-}
-
-async function refreshConnections(): Promise<void> {
-  try {
-    settingsState.connections = parsePanes(await api("/api/panes"));
-    renderConnections();
-  } catch (error) {
-    if ((error as HttpError).status !== 401) {
-      notify("error", `Connections could not be loaded: ${errorMessage(error)}`);
-    }
-  }
-}
-
-function renderConnections(): void {
-  connectionsList.replaceChildren();
-  const columns: TableColumn[] = [
-    { name: "pane", label: "Pane" },
-    { name: "kind", label: "Kind" },
-    { name: "host", label: "Host" },
-    { name: "size", label: "Size" },
-    { name: "actions", label: "Actions" },
-  ];
-  const rows = settingsState.connections.map((connection) => ({
-    pane: String(connection.id),
-    kind: connection.kind,
-    host:
-      connection.hostName ??
-      (connection.kind === "ssh" ? "SSH" : "Local"),
-    size: `${connection.cols}×${connection.rows}`,
-    actions: actionCell([
-      actionButton("Focus", "btn-secondary", () => {
-        focusConnection(connection);
-      }),
-      actionButton("Disconnect", "btn-secondary", () => {
-        void disconnectConnection(connection);
-      }),
-    ]),
-  }));
-  connectionsList.append(
-    renderHostTable({
-      columns,
-      rows,
-      emptyText: "No active panes. Connect a host or use the pane buttons.",
-    }),
-  );
-}
-
-function focusConnection(connection: PaneSummary): void {
-  const pane = state.panes.find((candidate) => candidate.id === connection.id);
-  if (pane === undefined) {
-    notify("info", "That pane belongs to another client; disconnect it or connect a new one.");
-    return;
-  }
-  closeSettings();
-  focusPane(pane);
-}
-
-async function disconnectConnection(connection: PaneSummary): Promise<void> {
-  if (!window.confirm(`Disconnect pane ${connection.id}?`)) return;
-  try {
-    await api(`/api/panes/${connection.id}`, { method: "DELETE" });
-  } catch (error) {
-    notify("error", `The connection could not be closed: ${errorMessage(error)}`);
-    return;
-  }
-  const pane = state.panes.find((candidate) => candidate.id === connection.id);
-  if (pane !== undefined) {
-    const index = state.panes.indexOf(pane);
-    await disposePane(pane, false);
-    const replacement = createPane();
-    state.panes[index] = replacement;
-    paneGrid.insertBefore(replacement.element, paneGrid.children[index] ?? null);
-    if (state.active === pane) state.active = replacement;
-    state.desiredCount = normalisePaneCount(state.panes.length);
-    renderLayout();
-    fitAll();
-    focusPane(replacement);
-    if (state.socketId !== null) await allocatePane(replacement);
-  }
-  notify("info", `Pane ${connection.id} disconnected.`, "toast");
-  await refreshConnections();
-}
-
-async function removeHost(host: HostSummary): Promise<void> {
-  if (!window.confirm(`Remove host "${host.name}"?`)) return;
-  try {
-    await api(`/api/hosts/${host.id}`, { method: "DELETE" });
-    notify("success", `Host "${host.name}" removed.`);
-    await refreshHosts();
-    await refreshGroups();
-    await refreshConnections();
-  } catch (error) {
-    notify("error", `The host could not be removed: ${errorMessage(error)}`);
-  }
-}
-
-async function refreshGroups(): Promise<void> {
-  try {
-    settingsState.groups = parseGroups(await api("/api/groups"));
-    renderGroups();
-    await refreshGroupMembers();
-  } catch (error) {
-    if ((error as HttpError).status !== 401) {
-      notify("error", `Groups could not be loaded: ${errorMessage(error)}`);
-    }
-  }
-}
-
-function renderGroups(): void {
-  groupsList.replaceChildren();
-  const columns: TableColumn[] = [
-    { name: "name", label: "Name" },
-    { name: "actions", label: "Actions" },
-  ];
-  const rows = settingsState.groups.map((group) => ({
-    name: group.name,
-    actions: actionCell([
-      actionButton("Members", "btn-secondary", () => {
-        settingsState.selectedGroupId = group.id;
-        renderGroups();
-        void refreshGroupMembers();
-      }),
-    ]),
-  }));
-  groupsList.append(
-    renderGroupTable({ columns, rows, emptyText: "No groups yet. Add one to collect hosts." }),
-  );
-}
-
-async function refreshGroupMembers(): Promise<void> {
-  groupMembers.replaceChildren();
-  const groupId = settingsState.selectedGroupId;
-  if (groupId === null) {
-    groupMembersEmpty.hidden = false;
-    groupMembersEmpty.textContent = "Select a group to see its hosts.";
-    groupMembersTitle.textContent = "Group members";
-    return;
-  }
-  const group = settingsState.groups.find((entry) => entry.id === groupId);
-  groupMembersTitle.textContent = group === undefined ? "Group members" : `Members of ${group.name}`;
-  try {
-    const members = parseHosts(await api(`/api/groups/${groupId}/hosts`));
-    groupMembersEmpty.hidden = members.length > 0;
-    if (members.length === 0) groupMembersEmpty.textContent = "This group has no hosts yet.";
-    const columns: TableColumn[] = [
-      { name: "name", label: "Name" },
-      { name: "address", label: "Address" },
-      { name: "actions", label: "Actions" },
-    ];
-    const rows = members.map((host) => ({
-      name: host.name,
-      address: host.address,
-      actions: actionCell([
-        actionButton("Remove", "btn-secondary", () => {
-          void removeHostFromGroup(groupId, host);
-        }),
-      ]),
-    }));
-    if (members.length > 0) {
-      groupMembers.append(renderHostTable({ columns, rows }));
-    }
-    const add = element("div", "sure-settings__group-add");
-    const label = element("label", "sure-form__field");
-    label.htmlFor = "group-host-select";
-    label.append(element("span", "sure-form__label", "Add host to group"));
-    const select = element("select", "sure-form__input");
-    select.id = "group-host-select";
-    for (const host of settingsState.hosts) {
-      const option = element("option", undefined, `${host.name} (${host.address})`);
-      option.value = String(host.id);
-      select.append(option);
-    }
-    label.append(select);
-    add.append(
-      label,
-      actionButton(
-        "Add host",
-        "btn-primary",
-        () => {
-          void addHostToGroup(groupId, Number(select.value));
-        },
-        settingsState.hosts.length === 0,
-      ),
-    );
-    groupMembers.append(add);
-  } catch (error) {
-    groupMembersEmpty.hidden = false;
-    groupMembersEmpty.textContent = `Group members could not be loaded: ${errorMessage(error)}`;
-  }
-}
-
-async function addHostToGroup(groupId: number, hostId: number): Promise<void> {
-  if (!Number.isInteger(hostId) || hostId < 1) {
-    notify("error", "Add a host before adding it to a group.");
-    return;
-  }
-  try {
-    await api(`/api/groups/${groupId}/hosts`, { method: "POST", body: { hostId } });
-    await refreshGroupMembers();
-  } catch (error) {
-    notify("error", `The host could not be added: ${errorMessage(error)}`);
-  }
-}
-
-async function removeHostFromGroup(groupId: number, host: HostSummary): Promise<void> {
-  try {
-    await api(`/api/groups/${groupId}/hosts/${host.id}`, { method: "DELETE" });
-    await refreshGroupMembers();
-  } catch (error) {
-    notify("error", `The host could not be removed: ${errorMessage(error)}`);
-  }
-}
-
-async function refreshKeys(): Promise<void> {
-  try {
-    settingsState.keys = parseKeys(await api("/api/keys"));
-    settingsState.vaultUnlocked = true;
-    settingsNotice(vaultStatus, "Vault unlocked. Only masked key names are shown.", "success");
-  } catch (error) {
-    const failure = error as HttpError;
-    if (failure.status === 423) {
-      settingsState.vaultUnlocked = false;
-      settingsState.keys = [];
-      settingsNotice(vaultStatus, "Vault locked. Enter the passphrase to manage keys.", "info");
-    } else {
-      settingsNotice(vaultStatus, `Keys could not be loaded: ${errorMessage(error)}`, "error");
-    }
-  }
-  keyAdd.disabled = !settingsState.vaultUnlocked;
-  renderKeys();
-}
-
-function renderKeys(): void {
-  keysList.replaceChildren();
-  const columns: TableColumn[] = [
-    { name: "name", label: "Name" },
-    { name: "masked", label: "Value" },
-    { name: "actions", label: "Actions" },
-  ];
-  const rows = settingsState.keys.map((key) => ({
-    name: key.name,
-    masked: key.masked,
-    actions: actionCell([
-      actionButton("Remove", "btn-secondary", () => {
-        void removeKey(key);
-      }),
-    ]),
-  }));
-  keysList.append(
-    renderKeyTable({ columns, rows, emptyText: "No keys stored. Unlock the vault to add one." }),
-  );
-}
-
-async function removeKey(key: KeySummary): Promise<void> {
-  if (!window.confirm(`Remove key "${key.name}"?`)) return;
-  try {
-    await api(`/api/keys/${encodeURIComponent(key.name)}`, { method: "DELETE" });
-    notify("success", `Key "${key.name}" removed.`);
-  } catch (error) {
-    notify("error", `The key could not be removed: ${errorMessage(error)}`);
-  }
-  await refreshKeys();
-}
-
-async function unlockVault(event: SubmitEvent): Promise<void> {
-  event.preventDefault();
-  const passphrase = vaultPassphrase.value;
-  vaultPassphrase.value = "";
-  if (passphrase.length === 0) {
-    settingsNotice(vaultStatus, "A passphrase is required.", "error");
-    return;
-  }
-  vaultUnlock.disabled = true;
-  try {
-    await api("/api/vault/unlock", { method: "POST", body: { passphrase } });
-    settingsState.vaultUnlocked = true;
-    settingsNotice(vaultStatus, "Vault unlocked for this session.", "success");
-    await refreshKeys();
-  } catch (error) {
-    settingsNotice(vaultStatus, `Vault unlock failed: ${errorMessage(error)}`, "error");
-    notify("error", "The vault passphrase was not accepted.");
-  } finally {
-    vaultPassphrase.value = "";
-    vaultUnlock.disabled = false;
-  }
-}
-
-async function lockVault(): Promise<void> {
-  try {
-    await api("/api/vault/lock", { method: "POST" });
-    settingsState.vaultUnlocked = false;
-    settingsState.keys = [];
-    keyAdd.disabled = true;
-    settingsNotice(vaultStatus, "Vault locked.", "info");
-    renderKeys();
-  } catch (error) {
-    notify("error", `The vault could not be locked: ${errorMessage(error)}`);
-  }
-}
-
-function renderUpdate(): void {
-  const view = settingsState.update;
-  updateSummaryText.textContent = updateSummary(view);
-  updateSummaryText.dataset.level = view.status === "error" ? "error" : "info";
-  updateCurrent.textContent = view.current || view.currentVersion || "—";
-  updateLatest.textContent = view.latest || "—";
-  updateAvailable.textContent = view.status === "ready" ? (view.available ? "Yes" : "No") : "—";
-  updateConfigured.textContent =
-    view.status === "unconfigured"
-      ? "Not configured"
-      : view.status === "refused"
-        ? "Configured; source run refuses to replace itself"
-        : view.status === "ready" || view.status === "error"
-          ? "Configured"
-          : "Unknown";
-  const busy = settingsState.updateBusy;
-  updateCheck.disabled = busy;
-  updateDownload.disabled = busy;
-  updateApply.disabled = busy;
-}
-
-async function loadUpdateCheck(): Promise<void> {
-  settingsState.updateBusy = true;
-  renderUpdate();
-  try {
-    settingsState.update = updateView(await api("/__update"));
-  } catch (error) {
-    const failure = error as HttpError;
-    const body = failure.body;
-    settingsState.update =
-      body !== null && body !== undefined
-        ? updateView(body)
-        : { ...EMPTY_UPDATE_VIEW, status: "error", message: errorMessage(error) };
-  } finally {
-    settingsState.updateBusy = false;
-    renderUpdate();
-  }
-}
-
-async function postUpdate(path: string): Promise<unknown> {
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { ...UPDATE_HEADERS },
-    });
-  } catch (error) {
-    return { ok: false, code: "E_UPDATE_UNREACHABLE", error: errorMessage(error) };
-  }
-  const body = await response.text();
-  if (body.length === 0) return { ok: false, code: "E_UPDATE_EMPTY", error: "The host returned no result." };
-  try {
-    return JSON.parse(body) as unknown;
-  } catch {
-    return { ok: false, code: "E_UPDATE_BAD_RESPONSE", error: "The host returned an unreadable update result." };
-  }
-}
-
-async function runUpdateAction(action: "download" | "apply"): Promise<void> {
-  if (settingsState.updateBusy) return;
-  settingsState.updateBusy = true;
-  renderUpdate();
-  updateResult.textContent = action === "apply" ? "Applying…" : "Downloading…";
-  updateResult.dataset.level = "info";
-  try {
-    const body = await postUpdate(`/__update/${action}`);
-    const view = updateActionView(body, action);
-    updateResult.textContent = view.message;
-    updateResult.dataset.level = view.status === "ok" ? "success" : view.status === "refused" ? "info" : "error";
-    if (view.status === "ok") {
-      notify("success", view.message, "toast");
-      if (action === "apply" && view.restarting) updateSummaryText.textContent = view.message;
-    } else if (view.status === "refused") {
-      updateSummaryText.textContent = view.message;
-      updateSummaryText.dataset.level = "info";
-    } else {
-      notify("error", view.message);
-    }
-  } finally {
-    settingsState.updateBusy = false;
-    renderUpdate();
-  }
-}
-
-function showUpdateConfirmation(): void {
-  if (typeof updateConfirm.showModal === "function") {
-    try {
-      updateConfirm.showModal();
-    } catch {
-      updateConfirm.setAttribute("open", "");
-    }
-  } else {
-    updateConfirm.setAttribute("open", "");
-  }
-  queueMicrotask(() => updateConfirmCancel.focus());
-}
-
-function closeUpdateConfirmation(): void {
-  if (typeof updateConfirm.close === "function" && updateConfirm.open) updateConfirm.close();
-  else updateConfirm.removeAttribute("open");
 }
 
 function formFieldsFor(kind: ResourceKind): FieldSpec[] {
@@ -1739,10 +824,11 @@ async function submitResourceForm(): Promise<void> {
             : "Scriptlet added.";
     closeResourceForm();
     notify("success", message);
-    if (kind === "host") await Promise.all([refreshHosts(), refreshGroups()]);
-    else if (kind === "group") await refreshGroups();
-    else if (kind === "key") await refreshKeys();
-    else await Promise.all([refreshScriptlets(), refreshApprovals()]);
+    if (kind === "host") {
+      await Promise.all([connectionManager.refreshHosts(), connectionManager.refreshGroups()]);
+    } else if (kind === "group") await connectionManager.refreshGroups();
+    else if (kind === "key") await settingsUi.refreshKeys();
+    else await Promise.all([settingsUi.refreshScriptlets(), settingsUi.refreshApprovals()]);
   } catch (error) {
     if (formState === null) return;
     const failure = error as HttpError;
@@ -1849,7 +935,7 @@ function createPane(target: ConnectionTarget = { ...LOCAL_TARGET }): PaneState {
     if (text.length === 0) return;
     clipboard.select(text);
     if (clipboard.syncPrimaryToClipboard) {
-      void writeClipboard(text, true);
+      void clipboardUi.writeClipboard(text, true);
     }
   });
   let middlePastePending = false;
@@ -1864,7 +950,7 @@ function createPane(target: ConnectionTarget = { ...LOCAL_TARGET }): PaneState {
     if (!middlePastePending || pane.disposed) return;
     middlePastePending = false;
     clearMiddlePasteTimer();
-    void pasteText(pane, clipboard.primary, "PRIMARY");
+    void clipboardUi.pasteText(pane, clipboard.primary, "PRIMARY");
   };
   const startMiddlePasteTimer = (): void => {
     if (!middlePastePending) return;
@@ -1905,7 +991,7 @@ function createPane(target: ConnectionTarget = { ...LOCAL_TARGET }): PaneState {
       event.preventDefault();
       event.stopImmediatePropagation();
       const native = event.clipboardData?.getData("text/plain") ?? "";
-      void pasteText(pane, middlePasteText(native, clipboard.primary), "PRIMARY");
+      void clipboardUi.pasteText(pane, middlePasteText(native, clipboard.primary), "PRIMARY");
     },
     true,
   );
@@ -2255,7 +1341,7 @@ function handleOscEvent(
     // A remote application asked for the system clipboard, not just the
     // in-memory mirror. The write is quiet: a denied permission must not turn
     // a working terminal action into an error toast.
-    if (kind === "52:c") void writeClipboard(text, true);
+    if (kind === "52:c") void clipboardUi.writeClipboard(text, true);
     setStatus(`OSC 52 updated ${target.toUpperCase()} (${text.length} characters).`, "info");
     return;
   }
@@ -2350,7 +1436,9 @@ async function onSocketReady(socketId: string): Promise<void> {
   state.pendingWrites.clear();
   setLinkStatus("open");
   await syncPanes(state.desiredCount, true);
-  if (settingsState.open && settingsState.section === "hosts") void refreshConnections();
+  if (settingsState.open && settingsState.section === "hosts") {
+    void connectionManager.refreshConnections();
+  }
 }
 
 function handleBinary(bytes: Uint8Array): void {
@@ -2428,7 +1516,7 @@ function scheduleReconnect(): void {
         await api("/api/auth/session");
       } catch (error) {
         if ((error as HttpError).status === 401) {
-          showLogin(
+          authUi.showLogin(
             adminConfiguredFrom(error) === false
               ? missingAdminMessage()
               : "Your session expired. Sign in again.",
@@ -2513,12 +1601,9 @@ function stopConsole(): void {
   if (settingsState.open) closeSettings();
   pendingApproval = null;
   if (formState !== null) closeResourceForm();
-  if (typeof approvalModal.close === "function" && approvalModal.open) approvalModal.close();
-  if (typeof pasteDialog.close === "function" && pasteDialog.open) pasteDialog.close();
-  if (typeof pasteFallbackDialog.close === "function" && pasteFallbackDialog.open) {
-    pasteFallbackDialog.close();
-  }
-  if (typeof updateConfirm.close === "function" && updateConfirm.open) updateConfirm.close();
+  settingsUi.stop();
+  clipboardUi.closeDialogs();
+  updatePanel.closeConfirmation();
   recentOsc.clear();
   if (state.socket !== null) {
     const socket = state.socket;
@@ -2558,10 +1643,10 @@ async function loadConsole(): Promise<void> {
     };
   } catch (error) {
     if ((error as HttpError).status === 401) {
-      showLogin(adminConfiguredFrom(error) === false ? missingAdminMessage() : "Sign in to continue.");
+      authUi.showLogin(adminConfiguredFrom(error) === false ? missingAdminMessage() : "Sign in to continue.");
       return;
     }
-    showLogin(`The host configuration could not be loaded: ${errorMessage(error)}`);
+    authUi.showLogin(`The host configuration could not be loaded: ${errorMessage(error)}`);
     return;
   }
   state.config = config;
@@ -2571,64 +1656,16 @@ async function loadConsole(): Promise<void> {
   await loadTheme(stored !== null && isThemeName(stored) ? stored : DEFAULT_THEME);
   makeToolbar();
   setClipboardMode(clipboard.syncPrimaryToClipboard, false);
-  showConsole();
+  authUi.showConsole();
   await syncPanes(1, false);
   setStatus(`sure-agent-term ${config.version} · core ABI ${config.coreAbi}`, "info");
   connect();
-  void refreshApprovals();
+  void settingsUi.refreshApprovals();
   if (approvalRefreshTimer === null) {
     approvalRefreshTimer = setInterval(() => {
-      if (!state.stopping) void refreshApprovals();
+      if (!state.stopping) void settingsUi.refreshApprovals();
     }, 20000);
   }
-}
-
-async function login(event: SubmitEvent): Promise<void> {
-  event.preventDefault();
-  loginSubmit.disabled = true;
-  loginError.hidden = true;
-  try {
-    await api("/api/auth/login", {
-      method: "POST",
-      body: { email: loginEmail.value, password: loginPassword.value },
-    });
-    loginPassword.value = "";
-    await loadConsole();
-  } catch (error) {
-    const failure = error as HttpError;
-    if (adminConfiguredFrom(error) === false) {
-      loginError.textContent = missingAdminMessage();
-    } else if (failure.status === 401) {
-      loginError.textContent = "Email or password was not accepted.";
-    } else {
-      loginError.textContent = errorMessage(error);
-    }
-    loginError.hidden = false;
-    notify("error", loginError.textContent);
-  } finally {
-    loginSubmit.disabled = false;
-    loginPassword.focus();
-  }
-}
-
-async function logout(): Promise<void> {
-  state.stopping = true;
-  try {
-    await api("/api/vault/lock", { method: "POST" });
-  } catch {
-    // Locking is best-effort; the auth session still ends below.
-  }
-  settingsState.vaultUnlocked = false;
-  settingsState.keys = [];
-  settingsState.approvals = [];
-  keyAdd.disabled = true;
-  updateApprovalBadge();
-  try {
-    await api("/api/auth/logout", { method: "POST" });
-  } catch {
-    // A dead host still signs the browser out locally.
-  }
-  showLogin("Signed out.");
 }
 
 async function clearActivePane(pane: PaneState | null = state.active): Promise<void> {
@@ -2645,34 +1682,24 @@ async function clearActivePane(pane: PaneState | null = state.active): Promise<v
   setStatus("Scrollback cleared.", "success");
 }
 
-function allBufferLines(terminal: Terminal): string[] {
-  const buffer = terminal.buffer.active;
-  const lines: string[] = [];
-  for (let index = 0; index < buffer.length; index += 1) {
-    const line = buffer.getLine(index);
-    lines.push(line === undefined ? "" : line.translateToString(true));
-  }
-  return lines;
-}
-
 function runConsoleKey(pane: PaneState, action: ReturnType<typeof consoleKeyAction>): void {
   if (action === null) return;
   if (action === "copy-smart") {
     const selection = pane.terminal.getSelection();
-    if (selection.length > 0) void copySelection(pane);
+    if (selection.length > 0) void clipboardUi.copySelection(pane);
     else sendInput(pane, "\x03");
     return;
   }
   if (action === "copy-selection") {
-    void copySelection(pane);
+    void clipboardUi.copySelection(pane);
     return;
   }
   if (action === "paste-clipboard") {
-    void readAndPaste(pane);
+    void clipboardUi.readAndPaste(pane);
     return;
   }
   if (action === "copy-whole") {
-    void copyWholeActivePane(pane);
+    void clipboardUi.copyWholeActivePane(pane);
     return;
   }
   if (action === "clear") {
@@ -2694,168 +1721,6 @@ function runConsoleKey(pane: PaneState, action: ReturnType<typeof consoleKeyActi
     openSettings("scriptlets");
   }
 }
-
-async function copySelection(pane: PaneState): Promise<void> {
-  const text = pane.terminal.getSelection();
-  if (text.length === 0) {
-    setStatus("Nothing is selected in this pane.", "info");
-    notify("info", "Nothing is selected; select text or use Copy Whole.");
-    return;
-  }
-  const ok = await writeClipboard(text);
-  if (ok) setStatus(`Copied ${text.length} character(s) to the clipboard.`, "success");
-}
-
-async function copyWholeActivePane(pane: PaneState | null = state.active): Promise<void> {
-  if (pane === null) return;
-  const text = allBufferLines(pane.terminal).join("\n").replace(/\n+$/, "");
-  if (text.length === 0) {
-    setStatus("This pane has no output to copy.", "info");
-    notify("info", "This pane has no output to copy.");
-    return;
-  }
-  const ok = await writeClipboard(text);
-  if (ok) setStatus(`Copied the whole buffer (${text.length} characters).`, "success");
-}
-
-function legacyCopy(text: string): boolean {
-  const area = element("textarea", "sure-clipboard-fallback");
-  area.value = text;
-  area.setAttribute("readonly", "true");
-  area.setAttribute("aria-hidden", "true");
-  document.body.append(area);
-  area.select();
-  let copied = false;
-  try {
-    copied = document.execCommand("copy");
-  } catch {
-    copied = false;
-  }
-  area.remove();
-  return copied;
-}
-
-async function writeClipboard(text: string, quiet = false): Promise<boolean> {
-  let ok = false;
-  if (clipboardWriteStrategy(window) === "clipboard") {
-    try {
-      await navigator.clipboard.writeText(text);
-      ok = true;
-    } catch {
-      ok = false;
-    }
-  }
-  if (!ok) ok = legacyCopy(text);
-  clipboard.write("clipboard", text);
-  if (!ok && !quiet) {
-    notify(
-      "error",
-      "The browser refused clipboard access. Use Copy Whole and paste manually, or serve the console over localhost/HTTPS.",
-    );
-  }
-  return ok;
-}
-
-function openPasteFallback(pane: PaneState): void {
-  pasteFallbackTarget = pane;
-  pasteFallbackText.value = "";
-  if (typeof pasteFallbackDialog.showModal === "function") {
-    try {
-      pasteFallbackDialog.showModal();
-    } catch {
-      pasteFallbackDialog.setAttribute("open", "");
-    }
-  } else {
-    pasteFallbackDialog.setAttribute("open", "");
-  }
-  queueMicrotask(() => pasteFallbackText.focus());
-}
-
-async function readAndPaste(pane: PaneState): Promise<void> {
-  if (clipboardReadStrategy(window) === "textarea") {
-    setStatus("The Clipboard API is unavailable here; paste into the fallback box.", "info");
-    openPasteFallback(pane);
-    return;
-  }
-  try {
-    const text = await navigator.clipboard.readText();
-    await pasteText(pane, text, "clipboard");
-  } catch {
-    setStatus("Clipboard read was denied; paste into the fallback box.", "info");
-    openPasteFallback(pane);
-  }
-}
-
-async function pasteText(pane: PaneState, raw: string, source: string): Promise<void> {
-  const text = sanitisePaste(raw);
-  if (text.length === 0) {
-    setStatus(`The ${source} is empty; nothing was pasted.`, "info");
-    return;
-  }
-  if (needsPasteConfirmation(text, pasteConfirmationRemembered)) {
-    setStatus(`E_PASTE_MULTILINE: confirm a ${pasteSummary(text)} paste.`, "info");
-    notify("info", `E_PASTE_MULTILINE: confirm the ${pasteSummary(text)} paste.`, "toast");
-    const confirmed = await askPasteConfirmation(text);
-    if (!confirmed) {
-      setStatus("Multi-line paste cancelled.", "info");
-      return;
-    }
-  }
-  deliverPaste(pane, text, source);
-}
-
-function deliverPaste(pane: PaneState, text: string, source: string): void {
-  try {
-    pane.terminal.paste(text);
-    pane.terminal.focus();
-    setStatus(`Pasted ${pasteSummary(text)} from ${source}.`, "success");
-  } catch (error) {
-    notify("error", `Paste failed: ${errorMessage(error)}`);
-  }
-}
-
-let pendingPasteResolve: ((confirmed: boolean) => void) | null = null;
-
-function askPasteConfirmation(text: string): Promise<boolean> {
-  if (pendingPasteResolve !== null) pendingPasteResolve(false);
-  pasteDialogSummary.textContent = `This paste contains ${pasteSummary(text)}. Sending multiple lines can execute more than you expect.`;
-  pasteDialogPreview.textContent = text.length > 2000 ? `${text.slice(0, 2000)}\n…` : text;
-  pasteDialogRemember.checked = false;
-  return new Promise<boolean>((resolve) => {
-    pendingPasteResolve = resolve;
-    if (typeof pasteDialog.showModal === "function") {
-      try {
-        pasteDialog.showModal();
-      } catch {
-        pasteDialog.setAttribute("open", "");
-      }
-    } else {
-      pasteDialog.setAttribute("open", "");
-    }
-    queueMicrotask(() => pasteDialogAccept.focus());
-  });
-}
-
-function resolvePasteConfirmation(confirmed: boolean): void {
-  if (confirmed && pasteDialogRemember.checked) pasteConfirmationRemembered = true;
-  const resolve = pendingPasteResolve;
-  pendingPasteResolve = null;
-  if (typeof pasteDialog.close === "function" && pasteDialog.open) pasteDialog.close();
-  else pasteDialog.removeAttribute("open");
-  resolve?.(confirmed);
-}
-
-function closePasteFallback(): void {
-  pasteFallbackTarget = null;
-  pasteFallbackText.value = "";
-  if (typeof pasteFallbackDialog.close === "function" && pasteFallbackDialog.open) {
-    pasteFallbackDialog.close();
-  } else {
-    pasteFallbackDialog.removeAttribute("open");
-  }
-}
-
-let pasteFallbackTarget: PaneState | null = null;
 
 function printHtml(html: string, label: string): void {
   const frame = document.createElement("iframe");
@@ -2993,102 +1858,42 @@ function boot(): void {
   settingsTheme.addEventListener("change", () => {
     void loadTheme(settingsTheme.value);
   });
-  approvalsRefresh.addEventListener("click", () => {
-    void refreshApprovals();
-  });
-  scriptletAdd.addEventListener("click", () => openResourceForm("scriptlet"));
-  scriptletsFilter.addEventListener("input", renderScriptlets);
+  settingsUi.bind();
   hostAdd.addEventListener("click", () => openResourceForm("host"));
-  hostsFilter.addEventListener("input", renderHosts);
+  byId<HTMLInputElement>("hosts-filter").addEventListener("input", () => connectionManager.renderHosts());
   connectionsRefresh.addEventListener("click", () => {
-    void refreshConnections();
+    void connectionManager.refreshConnections();
   });
   connectionNewLocal.addEventListener("click", () => {
-    void connectHost({
-      id: 0,
-      name: "Local shell",
-      kind: "local",
-      address: "127.0.0.1",
-      port: 0,
-      username: "local",
-    });
+    void connectionManager.connectLocal();
   });
   groupAdd.addEventListener("click", () => openResourceForm("group"));
-  keyAdd.addEventListener("click", () => openResourceForm("key"));
-  vaultUnlockForm.addEventListener("submit", (event) => {
-    void unlockVault(event);
+  byId<HTMLButtonElement>("update-check").addEventListener("click", () => {
+    void updatePanel.loadCheck();
   });
-  vaultLock.addEventListener("click", () => {
-    void lockVault();
+  byId<HTMLButtonElement>("update-download").addEventListener("click", () => {
+    void updatePanel.runAction("download");
   });
-  updateCheck.addEventListener("click", () => {
-    void loadUpdateCheck();
-  });
-  updateDownload.addEventListener("click", () => {
-    void runUpdateAction("download");
-  });
-  updateApply.addEventListener("click", showUpdateConfirmation);
-  updateConfirmCancel.addEventListener("click", closeUpdateConfirmation);
-  updateConfirmApply.addEventListener("click", () => {
-    closeUpdateConfirmation();
-    void runUpdateAction("apply");
-  });
-  approvalApprove.addEventListener("click", () => {
-    if (pendingApproval === null) return;
-    const approval = pendingApproval;
-    void approveApproval(approval.id, approval.name);
-  });
-  approvalDeny.addEventListener("click", () => {
-    if (pendingApproval === null) return;
-    const approval = pendingApproval;
-    void denyApproval(approval.id, approval.name);
-  });
-  approvalModal.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    closeApprovalModal();
-  });
-  approvalModal.addEventListener("close", () => {
-    pendingApproval = null;
+  byId<HTMLButtonElement>("update-apply").addEventListener("click", () =>
+    updatePanel.showConfirmation(),
+  );
+  byId<HTMLButtonElement>("update-confirm-cancel").addEventListener("click", () =>
+    updatePanel.closeConfirmation(),
+  );
+  byId<HTMLButtonElement>("update-confirm-apply").addEventListener("click", () => {
+    updatePanel.closeConfirmation();
+    void updatePanel.runAction("apply");
   });
   formModal.addEventListener("close", () => {
     formState = null;
     formModalBody.replaceChildren();
   });
-  updateConfirm.addEventListener("cancel", (event) => {
+  byId<HTMLDialogElement>("update-confirm").addEventListener("cancel", (event) => {
     event.preventDefault();
-    closeUpdateConfirmation();
+    updatePanel.closeConfirmation();
   });
-  loginForm.addEventListener("submit", (event) => {
-    void login(event);
-  });
-  pasteDialogAccept.addEventListener("click", () => resolvePasteConfirmation(true));
-  pasteDialogCancel.addEventListener("click", () => resolvePasteConfirmation(false));
-  pasteDialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    resolvePasteConfirmation(false);
-  });
-  pasteDialog.addEventListener("close", () => {
-    if (pendingPasteResolve !== null) {
-      const resolve = pendingPasteResolve;
-      pendingPasteResolve = null;
-      resolve(false);
-    }
-  });
-  pasteFallbackSend.addEventListener("click", () => {
-    const target = pasteFallbackTarget;
-    const text = pasteFallbackText.value;
-    closePasteFallback();
-    if (target !== null) void pasteText(target, text, "fallback box");
-  });
-  pasteFallbackCancel.addEventListener("click", closePasteFallback);
-  pasteFallbackDialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    closePasteFallback();
-  });
-  pasteFallbackDialog.addEventListener("close", () => {
-    pasteFallbackTarget = null;
-    pasteFallbackText.value = "";
-  });
+  authUi.bind();
+  clipboardUi.bind();
   document.addEventListener("click", (event) => {
     if (!exportMenuOpen) return;
     const target = event.target;
@@ -3099,7 +1904,12 @@ function boot(): void {
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    if (pasteDialog.open || pasteFallbackDialog.open || formModal.open || approvalModal.open || updateConfirm.open) {
+    if (
+      clipboardUi.isDialogOpen() ||
+      formModal.open ||
+      settingsUi.isApprovalOpen() ||
+      updatePanel.isConfirmationOpen()
+    ) {
       return;
     }
     if (exportMenuOpen) setExportMenu(false);
@@ -3127,12 +1937,12 @@ function boot(): void {
       await api("/api/auth/session");
     } catch (error) {
       if ((error as HttpError).status === 401) {
-        showLogin(
+        authUi.showLogin(
           adminConfiguredFrom(error) === false ? missingAdminMessage() : undefined,
         );
         return;
       }
-      showLogin(`The host could not be reached: ${errorMessage(error)}`);
+      authUi.showLogin(`The host could not be reached: ${errorMessage(error)}`);
       return;
     }
     await loadConsole();

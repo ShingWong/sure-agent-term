@@ -600,7 +600,7 @@ tree:
   vault autocomplete, Ctrl+Shift+R/Cmd+C, download revoke delay, settings tab
   CSS, brain/auth/check-imports validation, CI docs currency and script bounds.
 
-Evidence: **171/171** unit tests, **15/15** real browser E2E, docs currency,
+Evidence: **174/174** unit tests, **18/18** real browser E2E, docs currency,
 package **121.0 MB** with bundled `ssh2`, cold median **266.8 ms** (budget
 350), structural + private history scans clean.
 
@@ -610,6 +610,9 @@ applies style objects; sure-wasm-helper `fix/packager-default-port` (`e5112b4`)
 adds `defaultUiPort`. The product keeps local post-sync and explicit `--port`
 until those versions ship.
 
-Not closed: the `ui/src/main.ts` module split (WO-21) and the wider WO-23 E2E
-expansion (manual review checks covered middle-click once, form
-select/textarea state, key textarea/no value attribute and OSC 52 `52:c`).
+WO-21 split the shell into `dom`, `http`, `status`, `table`, `auth-ui`,
+`clipboard-ui`, `settings-ui`, `connection-manager` and `update-panel`;
+`main.ts` fell from 3,142 to 1,952 lines and remains the pane/relay composition
+root. WO-23 added unit coverage (CoreBridge validation, Unicode brain tokens,
+buffer footer/empty window) and real E2E steps for theme, PuTTY, middle-click,
+OSC 52, mouse badge, vault/key CRUD, connections/groups and form re-render.

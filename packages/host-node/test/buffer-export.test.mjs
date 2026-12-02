@@ -25,6 +25,24 @@ test("buffer limits default to 500 and clamp at 2000", () => {
   assert.equal(clampBufferLimit(99999), 2000);
 });
 
+test("footer keeps the offset and an empty window at the end is explicit", () => {
+  const lines = Array.from({ length: 5 }, (_, index) => `line ${index}`);
+  const layout = buildBufferLayout({
+    pane: 1,
+    lines: lines.slice(2),
+    total: 5,
+    offset: 2,
+    truncated: true,
+  }).layout;
+  const bands = layout.bands;
+  const footer = bands[0].elements.find((element) => element.kind === "footer");
+  assert.equal(footer.zones.center, "offset 2");
+  const empty = sliceBuffer(1, lines, 5, 5);
+  assert.deepEqual(empty.lines, []);
+  assert.equal(empty.truncated, true);
+  assert.match(truncationNotice({ lines: 0, total: 5, offset: 5, truncated: true }), /lines 5-5 of 5/);
+});
+
 test("sliceBuffer reports total, offset and truncation at both ends", () => {
   const lines = Array.from({ length: 12 }, (_, index) => `line ${index}`);
   const first = sliceBuffer(1, lines, 0, 5);

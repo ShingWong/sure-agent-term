@@ -1046,10 +1046,10 @@ regression tests; generic-component fixes stay upstream. The concrete changes:
   `autocomplete="off"`; group/footer offsets no longer collide with page
   numbers.
 
-**Limits.** `ui/src/main.ts` is still one module; WO-21's split remains a
-follow-up. WO-22 is fixed upstream on sure-factor
-`fix/client-form-value-style` (`5725a8b`) and sure-wasm-helper
-`fix/packager-default-port` (`e5112b4`) but those packages are not published;
-the product therefore keeps the local post-sync and explicit `--port`
-mitigation. The full WO-23 E2E expansion is not claimed beyond the committed
-15-step matrix plus the manual review checks recorded in `session-state`.
+**Limits.** The shell is split into focused modules (`dom`, `http`, `status`,
+`table`, `auth-ui`, `clipboard-ui`, `settings-ui`, `connection-manager`,
+`update-panel`); `main.ts` remains the pane/relay composition root. WO-22 is
+fixed upstream on sure-factor `fix/client-form-value-style` (`5725a8b`) and
+sure-wasm-helper `fix/packager-default-port` (`e5112b4`) but those packages are
+not published; the product therefore keeps the local post-sync and explicit
+`--port` mitigation. The committed E2E matrix is now 18 steps.

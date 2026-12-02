@@ -56,6 +56,25 @@ test("data, resize and group frames round-trip through the core", async () => {
   }
 });
 
+test("rejects coercible ids and oversized frames before growing memory", async () => {
+  const bridge = await CoreBridge.open();
+  try {
+    assert.throws(() => bridge.encodeData(Number.NaN, Buffer.from("x")), code("E_FRAME_INVALID"));
+    assert.throws(() => bridge.encodeData(2 ** 32 + 1, Buffer.from("x")), code("E_FRAME_INVALID"));
+    assert.throws(() => bridge.encodeResize(1, 70000, 1), code("E_FRAME_INVALID"));
+    assert.throws(
+      () => bridge.encodeData(1, Buffer.alloc((1 << 20) - 1)),
+      code("E_FRAME_INVALID"),
+    );
+    assert.throws(
+      () => bridge.appendLine(Buffer.alloc((1 << 20) + 1)),
+      code("E_BUFFER_LIMIT"),
+    );
+  } finally {
+    bridge.close();
+  }
+});
+
 test("decode copies the payload before the next call overwrites memory", async () => {
   const bridge = await CoreBridge.open();
   try {

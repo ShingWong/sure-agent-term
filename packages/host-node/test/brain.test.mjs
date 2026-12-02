@@ -38,6 +38,21 @@ test("orders by score then id, identically across calls", async () => {
   ]);
 });
 
+test("rejects invalid limits/pane ids and tokenizes Unicode", async () => {
+  const brain = new FakeBrain();
+  await assert.rejects(
+    brain.querySiblings({ text: "x", limit: -1 }),
+    (error) => error.code === "E_BRAIN_INVALID",
+  );
+  await assert.rejects(
+    brain.ingestTurn(turn("bad", "x", 1.5)),
+    (error) => error.code === "E_BRAIN_INVALID",
+  );
+  await brain.ingestTurn(turn("unicode", "café résumé"));
+  const results = await brain.querySiblings({ text: "CAFÉ" });
+  assert.deepEqual(results.map((item) => item.id), ["unicode"]);
+});
+
 test("bounds the default result set and respects an explicit limit", async () => {
   const brain = new FakeBrain();
   for (let index = 1; index <= 12; index += 1) {

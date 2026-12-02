@@ -172,6 +172,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         nonlocal page
         _ok(mgr.launch(headless=True, viewport={"width": 1280, "height": 900}), "launch")
         page = mgr.get_page()
+        page.on("dialog", lambda dialog: dialog.accept())
         page.add_init_script(CLIPBOARD_INIT)
         page.add_init_script(PRINT_INIT)
         page.add_init_script(SOCKET_INIT)
@@ -593,6 +594,133 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         assert _ev(mgr, "fetch('/api/auth/session').then(r => r.status)") == 401
         return "session cleared"
+
+    def review_clipboard_and_theme():
+        # Theme switch is live CSS, not a reload.
+        page.select_option("#theme-select", "nord")
+        _poll(
+            lambda: mgr.get_attribute("#theme-link", "href")["data"]["value"],
+            lambda value: "nord.css" in value,
+            timeout=6,
+            message="theme stylesheet did not switch",
+        )
+        page.select_option("#theme-select", "positronic")
+        _poll(
+            lambda: mgr.get_attribute("#theme-link", "href")["data"]["value"],
+            lambda value: "positronic.css" in value,
+            timeout=6,
+        )
+
+        # PuTTY mode mirrors a selection into CLIPBOARD.
+        page.locator(".sure-pane.is-active .sure-pane__terminal").click()
+        _type(mgr, page, "printf 'REVIEW_PUTTY\\n'")
+        _poll(lambda: "REVIEW_PUTTY" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(), timeout=8)
+        page.locator("#sync-primary").check()
+        row = page.locator(".sure-pane.is-active .xterm-rows > div").filter(has_text="REVIEW_PUTTY").last
+        box = row.bounding_box()
+        y = box["y"] + box["height"] / 2
+        page.mouse.move(box["x"] + 2, y)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * 0.35, y, steps=8)
+        page.mouse.up()
+        _poll(lambda: _ev(mgr, "window.__clipboard.text"), lambda text: "REVIEW_PUTTY" in text, timeout=6)
+        page.locator("#sync-primary").uncheck()
+
+        # Middle click pastes PRIMARY exactly once.
+        page.keyboard.type("echo ")
+        tbox = page.locator(".sure-pane.is-active .sure-pane__terminal").bounding_box()
+        page.mouse.move(tbox["x"] + 80, tbox["y"] + 60)
+        page.mouse.down(button="middle")
+        page.mouse.up(button="middle")
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(700)
+        text = page.locator(".sure-pane.is-active .xterm-rows").inner_text()
+        assert "echo REVIEW_PUTTYREVIEW_PUTTY" not in text, text[-200:]
+
+        # OSC 52 c updates the mocked system clipboard.
+        _type(
+            mgr,
+            page,
+            "printf '\\033]52;c;%s\\007' \"$(printf OSC52_E2E | base64 -w0)\"",
+        )
+        _poll(lambda: _ev(mgr, "window.__clipboard.text"), lambda text: text == "OSC52_E2E", timeout=6)
+
+        # Mouse-tracking badge follows DEC 1000 on/off.
+        _type(mgr, page, "printf '\\033[?1000h'")
+        _poll(lambda: page.locator(".sure-pane.is-active .sure-pane__mouse").is_visible(), timeout=6)
+        _type(mgr, page, "printf '\\033[?1000l'")
+        _poll(lambda: page.locator(".sure-pane.is-active .sure-pane__mouse").is_hidden(), timeout=6)
+        return "nord/positronic, PuTTY, single middle-click, OSC52, mouse badge"
+
+    step("theme, clipboard, OSC 52 and mouse badge", review_clipboard_and_theme)
+
+    def review_vault_keys():
+        page.locator('[data-action="settings"]').click()
+        page.click("#settings-tab-keys")
+        page.fill("#vault-passphrase", "E2E-Vault-1")
+        page.click("#vault-unlock")
+        _poll(lambda: page.locator("#vault-status").inner_text(), lambda text: "unlocked" in text.lower(), timeout=8)
+        page.click("#key-add")
+        page.fill("#field-name", "e2e-key")
+        page.fill("#field-value", "e2e-value")
+        page.locator("#form-modal button[type=submit]").click()
+        _poll(lambda: page.locator("#keys-list").inner_text(), lambda text: "e2e-key" in text, timeout=8)
+        assert "e2e-value" not in page.locator("#keys-list").inner_text()
+        page.locator("#keys-list tr", has_text="e2e-key").get_by_role("button", name="Remove").click()
+        _poll(lambda: page.locator("#keys-list").inner_text(), lambda text: "e2e-key" not in text, timeout=8)
+        page.click("#vault-lock")
+        _poll(lambda: page.locator("#vault-status").inner_text(), lambda text: "locked" in text.lower(), timeout=6)
+        page.locator("#settings-close").click()
+        return "unlock, masked key add/remove, lock"
+
+    step("vault and key CRUD", review_vault_keys)
+
+    def review_connections_and_forms():
+        page.locator('[data-action="connections"]').click()
+        page.click("#host-add")
+        page.fill("#field-name", "e2e-local")
+        page.select_option("#field-kind", "local")
+        page.fill("#field-address", "127.0.0.1")
+        page.fill("#field-port", "22")
+        page.fill("#field-username", "e2e")
+        page.locator("#form-modal button[type=submit]").click()
+        _poll(lambda: page.locator("#hosts-list").inner_text(), lambda text: "e2e-local" in text, timeout=8)
+        page.locator("#hosts-list tr", has_text="e2e-local").get_by_role("button", name="Connect").click()
+        _poll(lambda: page.locator(".sure-pane").count(), lambda count: count == 2, timeout=10, message="connect did not add a pane")
+
+        # Group creation and membership.
+        page.locator('[data-action="connections"]').click()
+        page.click("#group-add")
+        page.fill("#field-name", "e2e-group")
+        page.locator("#form-modal button[type=submit]").click()
+        _poll(lambda: page.locator("#groups-list").inner_text(), lambda text: "e2e-group" in text, timeout=8)
+        page.locator("#groups-list tr", has_text="e2e-group").get_by_role("button", name="Members").click()
+        _poll(lambda: page.locator("#group-host-select option").count(), lambda count: count > 0, timeout=8)
+        _poll(lambda: page.locator("#group-members").inner_text(), lambda text: "Add host to group" in text, timeout=8)
+        page.locator("#group-members").get_by_role("button", name="Add host").click()
+        _poll(lambda: page.locator("#group-members").inner_text(), lambda text: "e2e-local" in text, timeout=8)
+
+        # Form re-render keeps select and textarea values.
+        page.click("#settings-tab-scriptlets")
+        page.click("#scriptlet-add")
+        page.select_option("#field-mode", "auto")
+        page.fill("#field-body", "echo form-state")
+        page.locator("#form-modal button[type=submit]").click()
+        _poll(lambda: page.locator("#form-modal").inner_text(), lambda text: "required" in text.lower(), timeout=6)
+        assert page.locator("#field-mode").input_value() == "auto"
+        assert page.locator("#field-body").input_value() == "echo form-state"
+        page.locator("#form-modal").get_by_role("button", name="Cancel").click()
+        page.locator("#settings-close").click()
+
+        # Active connections can disconnect a pane without changing the grid size.
+        page.locator('[data-action="connections"]').click()
+        _poll(lambda: page.locator("#connections-list tr").count(), lambda count: count > 1, timeout=8)
+        page.locator("#connections-list").get_by_role("button", name="Disconnect").first.click()
+        _poll(lambda: page.locator(".sure-pane").count(), lambda count: count == 2, timeout=10)
+        page.locator("#settings-close").click()
+        return "host add/connect, group add/member, form state, disconnect"
+
+    step("connections, groups and form state", review_connections_and_forms)
 
     step("logout", logout)
     return results
