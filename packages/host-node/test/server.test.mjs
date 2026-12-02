@@ -294,6 +294,7 @@ test("health is public, login sets an HttpOnly cookie and 401s are JSON", async 
   const anonymous = await api(server, "/api/hosts");
   assert.equal(anonymous.status, 401);
   assert.equal(anonymous.json.code, "E_AUTH_DENIED");
+  assert.equal(anonymous.json.details.adminConfigured, true);
   assert.equal(anonymous.headers.get("www-authenticate"), null);
 
   const wrong = await api(server, "/api/auth/login", {
@@ -302,6 +303,7 @@ test("health is public, login sets an HttpOnly cookie and 401s are JSON", async 
   });
   assert.equal(wrong.status, 401);
   assert.equal(wrong.json.code, "E_AUTH_DENIED");
+  assert.equal(wrong.json.details.adminConfigured, true);
   assert.equal(wrong.text.includes(WRONG_PASSWORD), false);
 
   const ok = await api(server, "/api/auth/login", {
@@ -336,6 +338,60 @@ test("health is public, login sets an HttpOnly cookie and 401s are JSON", async 
     assert.equal(line.includes(PASSWORD), false);
     assert.equal(line.includes(EMAIL), false);
   }
+});
+
+test("config is authenticated and reports the relay, version and core ABI", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+
+  const anonymous = await api(server, "/api/config");
+  assert.equal(anonymous.status, 401);
+  assert.equal(anonymous.json.code, "E_AUTH_DENIED");
+
+  const cookie = await login(server);
+  const config = await api(server, "/api/config", { cookie });
+  assert.equal(config.status, 200);
+  assert.equal(config.json.uiUrl, server.uiUrl);
+  assert.equal(config.json.relayUrl, server.relayUrl);
+  assert.equal(config.json.version, "0.2.0");
+  assert.equal(typeof config.json.build, "string");
+  assert.equal(config.json.coreAbi, 1);
+  assert.equal(config.text.includes("token"), false);
+});
+
+test("login reports a missing local admin instead of looking like a bad password", async (t) => {
+  const parts = fixture(t);
+  const auth = await TermAuth.create({ env: {} });
+  const server = await startHostServer({
+    uiDir: parts.uiDir,
+    home: parts.home,
+    store: parts.store,
+    vault: parts.vault,
+    pty: parts.pty,
+    ssh: parts.ssh,
+    auth,
+    port: 0,
+    relayPort: 0,
+    noOpen: true,
+    log: (message) => parts.logs.push(message),
+  });
+  t.after(async () => {
+    await server.close();
+  });
+
+  const response = await api(server, "/api/auth/login", {
+    method: "POST",
+    body: { email: EMAIL, password: PASSWORD },
+  });
+  assert.equal(response.status, 401);
+  assert.equal(response.json.code, "E_AUTH_DENIED");
+  assert.equal(response.json.details.adminConfigured, false);
+  assert.match(response.json.message, /SURE_TERM_ADMIN_EMAIL/);
+  assert.equal(response.text.includes(PASSWORD), false);
+
+  const session = await api(server, "/api/auth/session");
+  assert.equal(session.status, 401);
+  assert.equal(session.json.details.adminConfigured, false);
 });
 
 test("hosts, groups and scriptlets validate input and never interpolate SQL", async (t) => {
@@ -555,6 +611,7 @@ test("authenticated writes are fenced, resize/group round-trip and output is bin
   client.ws.send(JSON.stringify({ type: "write", pane: paneId, seq: 1, b64: Buffer.from("dup\n").toString("base64") }));
   const stale = await client.json((message) => message.code === "stale");
   assert.equal(stale.status, 409);
+  assert.equal(stale.pane, paneId);
   assert.equal(stale.expected, 2);
   assert.equal(stale.got, 1);
   assert.equal(handle.writes.length, 1);

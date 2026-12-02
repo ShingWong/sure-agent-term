@@ -1,9 +1,11 @@
 # Plan: M0–M4
 
-**Delivery status (0.2.0):** M0, M1 and M2 are implemented and green. M2 is
-complete: security/port foundation, loopback server and relay, the CLI, the
-update boundary and the SEA package all ship in v0.2.0. M3 is v0.3.0 and M4 is
-v0.4.0; nothing in those sections is implemented in this tree.
+**Delivery status (0.2.0 + M3a).** M0, M1 and M2 are implemented and green. M2
+is complete: security/port foundation, loopback server and relay, the CLI, the
+update boundary and the SEA package all ship in v0.2.0. M3a adds the browser
+shell at the same 0.2.0 version; M3b (clipboard/print/CRUD/update UI) and M3c
+(the full Playwright matrix) are planned, as is M4 (v0.4.0). Nothing in those
+sections is implemented in this tree.
 
 The original work order described a terminal with a full host, CRT UI and brain
 federation. This delivery is deliberately re-scoped: the zero-I/O core and its
@@ -94,8 +96,8 @@ Delivered in v0.2.0:
 - `GET /__update`, `POST /__update/download` and `POST /__update/apply` behind
   the session cookie plus the `x-sure-term: 1`/Origin rule. Only the packaged
   build returns `restarting` and exits after the response flushes.
-- `ui/index.html`: the M2 status page (over 1 KiB) used by the cold gate. It
-  explains the host and carries the CRT class names; it is not a terminal.
+- `ui/index.html`: the M2 status page (over 1 KiB) used by the cold gate. M3a
+  replaced it with the console source template; the packaged UI is `ui/dist`.
 - `sure-pack.json`, `scripts/package.mjs`, `npm run package` and the real
   `scripts/bench-cold.mjs` (5 runs, 350 ms median, body > 1 KiB).
 - Standalone smoke from a copied binary with no checkout/node_modules:
@@ -111,18 +113,48 @@ the CLI and packaging half.
 
 ## M3 — CRT console UI (v0.3.0)
 
+### M3a — browser shell (done at 0.2.0)
+
+Delivered:
+
+- `ui/src/main.ts` + `ui/src/protocol.ts` + `ui/src/sure-agent-addon.ts`;
+  `ui/index.html` is the source template.
+- `scripts/build-ui.mjs` (esbuild) emits `ui/dist/index.html`, `app.js`,
+  `app.css` and seven theme CSS files generated with
+  `compose({ theme, console: true })`; `positronic` is the default.
+- Local-admin login with the `details.adminConfigured` hint, authenticated
+  `GET /api/config`, one relay WebSocket and the `hello` status handshake.
+- 1/2/4 local xterm panes with FIT resize, `.sure-pane-grid` layouts, focus,
+  per-pane input sequences with stale resync/retry, binary frame decoding,
+  `.sure-console*` markup, bounded reconnect, and toolbar
+  Clear/theme/layout/logout.
+- `SureAgentAddon` implements `ITerminalAddon` and forwards OSC 133/52 without
+  forking xterm.
+- `GET /api/config` host test, UI pure-helper tests and a build-output test.
+- Copy/Export/Print are labelled placeholders; no clipboard or print work is
+  claimed.
+
+### M3b — clipboard, print and management UI (planned)
+
 Planned:
 
-- xterm + fit addon per pane, `SureAgentAddon` in this repository.
-- Console layer, pane tree, focus and resize driven by
-  [keybindings.md](keybindings.md).
-- CRT theme over the shared Sure UI primitives; no forked generic components.
-- OSC 52 clipboard mirroring only after a user gesture.
-- Accessibility: command palette action for every binding.
+- Dual-buffer clipboard writes (browser gesture only) and OSC 52 mirroring.
+- Print/export of the transcript and scrollback.
+- CRUD drawers for hosts, groups, keys and scriptlets; scriptlet approval.
+- Settings and the updater UI (`/__update` remains host-owned).
 
-Exit criteria: keyboard-only pane management, copy/paste, scrollback search,
-live resize and a visible agent console; no product logic added to generic
-packages.
+### M3c — full Playwright matrix (planned)
+
+Planned:
+
+- Playwright coverage for launch, login, 1/2/4 panes, type, resize, theme,
+  reconnect, copy/paste, approve/deny, logout and shutdown.
+- Accessibility/keyboard-only pane management per
+  [keybindings.md](keybindings.md).
+
+Exit criteria for M3: keyboard-only pane management, copy/paste, scrollback
+search, live resize and a visible agent console; no product logic added to
+generic packages. M3a meets only the shell and live-resize subset.
 
 ## M4 — Federation, SSH and end-to-end proof (v0.4.0)
 

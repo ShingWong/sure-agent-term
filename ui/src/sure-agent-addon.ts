@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MIT
+// SureAgentAddon: the product-owned xterm addon for sure-agent-term.
+//
+// It registers OSC 133 (command boundaries) and OSC 52 (clipboard) handlers on
+// the terminal and forwards structured events to the shell. It does not fork
+// xterm, owns no terminal state and has no runtime dependency: the only import
+// is type-only, so the browser bundle contains just this file.
+
+import type { IDisposable, ITerminalAddon, Terminal } from "@xterm/xterm";
+
+export type AgentOscKind = "133:A" | "133:B" | "133:C" | "133:D" | "52:c" | "52:p";
+
+export interface AgentOscEvent {
+  readonly kind: AgentOscKind;
+  /** The OSC payload after the numeric selector (UTF-8), never interpreted. */
+  readonly payload: string;
+  /** OSC 133 D exit status when the payload carries a valid integer. */
+  readonly exitCode?: number;
+}
+
+export interface SureAgentAddonOptions {
+  /** Called for every handled OSC 133/52 sequence on this terminal. */
+  readonly onOsc?: (event: AgentOscEvent) => void;
+}
+
+const OSC_133 = 133;
+const OSC_52 = 52;
+
+function splitOnce(value: string, separator: string): [string, string] {
+  const at = value.indexOf(separator);
+  if (at < 0) return [value, ""];
+  return [value.slice(0, at), value.slice(at + 1)];
+}
+
+function parseExitCode(value: string): number | undefined {
+  if (!/^-?\d+$/.test(value)) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
+/**
+ * Implement `ITerminalAddon` and consume OSC 133/52 so xterm does not apply
+ * clipboard policy on its own. The shell decides what a copy event means; M3a
+ * only reports it and leaves the real clipboard work to M3b.
+ */
+export class SureAgentAddon implements ITerminalAddon {
+  readonly #options: SureAgentAddonOptions;
+  #terminal: Terminal | null = null;
+  #disposables: IDisposable[] = [];
+
+  constructor(options: SureAgentAddonOptions = {}) {
+    this.#options = options;
+  }
+
+  get active(): boolean {
+    return this.#terminal !== null;
+  }
+
+  activate(terminal: Terminal): void {
+    if (this.#terminal !== null) {
+      throw new Error("SureAgentAddon is already active");
+    }
+    this.#terminal = terminal;
+    this.#disposables.push(
+      terminal.parser.registerOscHandler(OSC_133, (data) => this.#on133(data)),
+    );
+    this.#disposables.push(
+      terminal.parser.registerOscHandler(OSC_52, (data) => this.#on52(data)),
+    );
+  }
+
+  dispose(): void {
+    for (const disposable of this.#disposables.splice(0)) {
+      try {
+        disposable.dispose();
+      } catch {
+        // A terminal that is already disposed must not fail addon teardown.
+      }
+    }
+    this.#terminal = null;
+  }
+
+  #emit(event: AgentOscEvent): boolean {
+    try {
+      this.#options.onOsc?.(event);
+    } catch {
+      // A shell callback must never break terminal parsing.
+    }
+    return true;
+  }
+
+  #on133(data: string): boolean {
+    const marker = data.slice(0, 1);
+    if (marker !== "A" && marker !== "B" && marker !== "C" && marker !== "D") {
+      return false;
+    }
+    const rest = data.length > 1 && data[1] === ";" ? data.slice(2) : "";
+    if (marker === "D") {
+      const [code] = splitOnce(rest, ";");
+      const exitCode = parseExitCode(code);
+      return this.#emit({
+        kind: "133:D",
+        payload: rest,
+        ...(exitCode === undefined ? {} : { exitCode }),
+      });
+    }
+    return this.#emit({ kind: `133:${marker}` as AgentOscKind, payload: rest });
+  }
+
+  #on52(data: string): boolean {
+    const [selector, payload] = splitOnce(data, ";");
+    if (selector !== "c" && selector !== "p") return false;
+    return this.#emit({ kind: selector === "c" ? "52:c" : "52:p", payload });
+  }
+}

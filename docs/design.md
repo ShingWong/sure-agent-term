@@ -9,8 +9,10 @@ the same commit.
 **Decision.** This repository ships the foundation (M0), the zero-I/O core with
 A1 tests (M1) and the complete M2 host: security and port foundation (M2a), the
 loopback server and binary relay (M2b-1), and the CLI, update boundary and SEA
-packaging (M2b-2). The CRT console is M3 (v0.3.0); federation and Playwright
-E2E are M4 (v0.4.0).
+packaging (M2b-2). M3a (v0.2.0, no version bump yet) adds the browser shell;
+the rest of M3 is M3b (clipboard/print/CRUD/update UI) and M3c (the full
+Playwright matrix). Federation and Playwright E2E completion are M4
+(v0.4.0).
 
 **Consequences.**
 
@@ -21,11 +23,13 @@ E2E are M4 (v0.4.0).
 - `packages/cli` is the real M2 CLI: `doctor`, `serve --ui`, hosts, groups,
   vault keys, scriptlets, the bounded buffer, the `--agent` envelope and
   `apply-update`.
-- `ui/index.html` is a static status page, not a terminal. M3 replaces it with
-  the xterm CRT console.
+- `ui/` is the M3a source shell: login, `GET /api/config`, xterm panes and the
+  binary relay client. `ui/dist` is the built output and `sure-pack.json`
+  embeds it. Clipboard, print/export, CRUD drawers, scriptlet approval and the
+  updater UI are M3b and are not claimed here.
 - `dist/sure-agent-term` is the single-file SEA build; the cold gate measures
   it instead of the M0 fixture.
-- No document, badge or package description claims M3/M4 work.
+- No document, badge or package description claims M3b/M3c/M4 work.
 
 ## ADR-002 — The core is AssemblyScript with raw bindings
 
@@ -82,7 +86,10 @@ in-memory fake; a CLI/network adapter and the real Positronic bridge remain M4.
 **Decision.** M3 builds on `@xterm/xterm`, `@xterm/addon-fit` and the Sure UI
 packages (`sure-ui`, `sure-store`, `sure-factor`, `sure-state`, `sure-gentic`,
 `sure-document`). The terminal addon lives in this repository as
-`SureAgentAddon`; product logic stays out of the generic packages.
+`SureAgentAddon`; product logic stays out of the generic packages. M3a uses the
+stable `@shing.wong/sure-ui/compose` subpath for build-time theme CSS and the
+package index only for `showNotification`; it does not add product logic to
+sure-ui.
 
 **Consequences.**
 
@@ -311,6 +318,7 @@ Routes (all under the UI port):
 | `POST` | `/api/auth/login` | `{email,password}`; sets an HttpOnly cookie and returns `{identity}`. |
 | `POST` | `/api/auth/logout` | Revokes the session and clears the cookie. |
 | `GET` | `/api/auth/session` | Returns `{identity, expiresAt}` for the live cookie. |
+| `GET` | `/api/config` | Authenticated UI config: `uiUrl`, `relayUrl`, `version`, `build`, `coreAbi`. |
 | `GET` | `/api/health` | Public `{status:"ok",name}`; no secrets or build internals. |
 | `GET/POST` | `/api/hosts` | List or add a host. |
 | `DELETE` | `/api/hosts/:id` | Remove a host. |
@@ -331,7 +339,7 @@ Routes (all under the UI port):
 | `POST` | `/__update/download` | Download and verify this platform's payload. |
 | `POST` | `/__update/apply` | Packaged only: download, swap and relaunch. |
 
-The static status page and its assets are public (`/` and friends) and are
+The console shell and its assets are public (`/` and friends) and are
 served by the loopback helper; every `/api/*` and `/__*` path goes through
 this router. Every failure is JSON `{error, code, status, message}` with an
 optional `expected`/`got`/`details`. `error` and `code` carry the same stable
@@ -366,18 +374,21 @@ parameter, and there is no "null" origin exception.
 text only:
 
 ```text
+{type:"hello"}
 {type:"write",  pane, seq, b64}
 {type:"resize", pane, cols, rows}
 {type:"close",  pane}
 {type:"group",  group, b64}
 ```
 
-`write` decodes base64 and calls `WriteFence.accept(pane,seq)` before touching
-the PTY/SSH session. A stale, duplicate, gapped or invalid sequence writes
+`hello` is a no-op after the server's first-message greeting; it exists so a
+client can obtain `{type:"status",socket}` before it creates a pane. `write`
+decodes base64 and calls `WriteFence.accept(pane,seq)` before touching the
+PTY/SSH session. A stale, duplicate, gapped or invalid sequence writes
 nothing and returns:
 
 ```json
-{"type":"error","code":"stale","status":409,"expected":2,"got":1}
+{"type":"error","code":"stale","status":409,"pane":1,"expected":2,"got":1}
 ```
 
 Server-to-client frames are binary core frames (`0x00` data, `0x01` resize,
@@ -509,16 +520,109 @@ the build is `SURE_TERM_BUILD`; a packaged binary also records its mtime as
 asserts it equals the root manifest version. All package manifests and the
 lockfile are 0.2.0. `--version` prints `0.2.0` or `0.2.0 (build <stamp>)`.
 
+## ADR-025 — UI build, theme CSS and the shipped `ui/dist`
+
+**Decision.** `scripts/build-ui.mjs` bundles `ui/src/main.ts` with the existing
+root esbuild into `ui/dist/app.js`, emits `ui/dist/app.css` (xterm CSS plus the
+unlayered shell CSS), copies `ui/index.html` to `ui/dist/index.html`, and writes
+seven theme stylesheets with `compose({ theme, console: true })` from
+`@shing.wong/sure-ui/compose`. The themes are `positronic`, `nord`, `forest`,
+`dracula`, `dark`, `vision-system` and `vision-atkinson`; `positronic` is the
+default. `ui/dist` is gitignored and CI builds it.
+
+**Why.** `compose` is a static subpath export, so the build does not depend on
+the package index's top-level `package.json` import for `VERSION`. The browser
+bundle may still import `showNotification` from the package index because
+esbuild resolves the JSON module at build time; no package.json is fetched by
+the browser. The theme link is swapped at runtime, so the terminal and the
+console chrome always share the same Sure UI tokens.
+
+**Consequences.**
+
+- `npm run build` ends with `npm run build:ui`. `sure-pack.json` sets
+  `uiDir: "ui/dist"`; the CLI default and `SURE_TERM_UI_DIR`/`--ui-dir`
+  continue to work.
+- `scripts/package.mjs` and `scripts/bench-cold.mjs` fail with a clear input
+  error if `ui/dist/index.html` is missing.
+- xterm is consumed as the published `@xterm/xterm@6` and
+  `@xterm/addon-fit@0.11` packages; no renderer or parser is forked.
+- The source template stays `ui/index.html`; the build copies it. The shipped
+  output is `ui/dist/index.html`.
+- No theme generation happens in the browser and no terminal logic moves into
+  `sure-ui`.
+
+## ADR-026 — M3a shell and the WebSocket client contract
+
+**Decision.** The shell is a vanilla TypeScript module with pure helpers in
+`ui/src/protocol.ts`. It logs in with `POST /api/auth/login`, fetches
+`GET /api/config` (`uiUrl`, `relayUrl`, `version`, `build`, `coreAbi`), opens
+one WebSocket to the configured relay on the UI hostname, sends
+`{type:"hello"}` to obtain `{type:"status",socket}`, and only then creates
+panes with `POST /api/panes {kind:"local", cols, rows, socketId}`. A pane is
+bound to that socket and no other.
+
+**Protocol rules.**
+
+- Server binary frames are ABI v1: `0x00 <pane:u8> <bytes>` writes to the
+  matching xterm; `0x01` and `0x02` are decoded and reported as non-data
+  events. The client decodes and never trusts a frame length or pane id.
+- Input is `{type:"write", pane, seq, b64}` with a per-pane sequence starting
+  at 1. A `{type:"error",code:"stale"}` carries `pane`, `expected` and `got`;
+  the client resyncs to `expected` and retries the failed payload once, then
+  reports the loss instead of dropping input silently.
+- Resize is the FIT addon plus `{type:"resize", pane, cols, rows}`; the
+  `ResizeObserver` is debounced by the browser.
+- `status`/`error`/`osc` JSON messages update `.sure-console__status` and call
+  `showNotification` (`statusBar` for link state, `toast` for errors). No
+  `alert()` and no server data is inserted with `innerHTML`.
+- Unexpected socket close marks panes disconnected, reconnects with bounded
+  backoff (0.5, 1, 2, 4, then 8 seconds) and reallocates local panes after the
+  new `status` greeting. Logout and unload stop the loop.
+
+**Panes and toolbar.** `.sure-pane-grid` uses `data-layout="1x1|2x1|2x2"` and
+M3a actually creates/closes 1, 2 or 4 panes, each with its own xterm, FIT addon
+and `SureAgentAddon`. The toolbar is hand-written but follows the sure-factor
+0.6.3 menu contract: `.sure-menu__item` buttons carry `title` and `aria-label`
+equal to `"<Description> (<Shortcut>)"` when a documented shortcut exists. The
+toolbar exposes Copy/Export/Print placeholders (M3b), real Clear, the theme
+selector, pane layout controls and Logout. Clipboard writing, print/export,
+CRUD drawers and the updater UI are explicitly M3b.
+
+**Addon.** `SureAgentAddon` implements `ITerminalAddon`, registers OSC 133 and
+OSC 52 handlers with `terminal.parser.registerOscHandler`, and forwards typed
+events to the shell. It is type-only-dependent on xterm, so it adds no runtime
+import and does not fork the terminal.
+
+**Authentication signalling.** A login failure includes
+`details.adminConfigured`. When it is `false`, the login view says to set
+`SURE_TERM_ADMIN_EMAIL` and `SURE_TERM_ADMIN_PASSWORD` instead of implying the
+password was merely wrong. The WebSocket still requires the session cookie and
+an allow-listed Origin; this adds no unauthenticated surface.
+
 ## M2 boundary
 
 Implemented: store, vault, auth, fencing, PTY, SSH, fake brain, `CoreBridge`,
 the loopback HTTP API, the binary WebSocket relay, the CLI verbs, the static
-status page, the `/__update` boundary, the SEA package and the real cold gate.
+status page (superseded by the M3a shell), the `/__update` boundary, the SEA
+package and the real cold gate.
 
-Not implemented: the xterm CRT UI and pane tree (M3), real brain federation,
-Playwright E2E and a bundled native `node-pty` (M4/follow-up). Sessions, SSH
-host keys and pane ownership stay in memory; the server documents that a
-restart signs clients out and forgets host keys.
+## M3a boundary
+
+Implemented: the esbuild UI build into `ui/dist`, seven generated Sure UI theme
+stylesheets, the login view and local-admin message, authenticated
+`GET /api/config`, the single-socket relay client with the `hello` greeting,
+1/2/4 local xterm panes with FIT resize, `SureAgentAddon` OSC 133/52 events,
+per-pane sequences with stale resync/retry, bounded reconnect, toolbar
+Clear/theme/layout/logout and the `.sure-console*` / `.sure-pane-grid` markup.
+The relay now includes `pane` on stale and buffer-limit errors and accepts a
+`hello` message that only triggers the socket greeting.
+
+Not implemented (M3b): dual-buffer clipboard writes, print/export, CRUD
+drawers, scriptlet approval, and the updater UI. Copy/Export/Print toolbar
+buttons are placeholders that say so. Not implemented (M3c/M4): the full
+Playwright matrix, real brain federation and bundled native `node-pty`.
+Sessions, SSH host keys and pane ownership stay in memory; the server
+documents that a restart signs clients out and forgets host keys.
 
 ## Dependency floors (M0/M1)
 

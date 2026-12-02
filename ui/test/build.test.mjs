@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT
+// Build-output contract for ui/dist. `npm run build` (or build:ui) must run
+// before this suite, like the host and CLI suites that import dist.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const DIST = join(ROOT, "dist");
+const THEMES = [
+  "positronic",
+  "nord",
+  "forest",
+  "dracula",
+  "dark",
+  "vision-system",
+  "vision-atkinson",
+];
+
+test("build:ui emits the HTML, JS, CSS and every theme stylesheet", () => {
+  for (const file of ["index.html", "app.js", "app.css"]) {
+    const path = join(DIST, file);
+    assert.equal(existsSync(path), true, `missing ${path}; run npm run build:ui`);
+    assert.ok(statSync(path).size > 0, `${file} is empty`);
+  }
+  const index = readFileSync(join(DIST, "index.html"), "utf8");
+  assert.match(index, /sure-console/);
+  assert.match(index, /\.\/app\.js/);
+  assert.match(index, /\.\/app\.css/);
+  assert.match(index, /id="theme-link"/);
+  assert.ok(Buffer.byteLength(index) > 1024, "the cold gate needs a body over 1 KiB");
+
+  const themes = readdirSync(join(DIST, "themes")).filter((name) => name.endsWith(".css"));
+  assert.deepEqual(themes.sort(), THEMES.map((theme) => `${theme}.css`).sort());
+  for (const theme of THEMES) {
+    const css = readFileSync(join(DIST, "themes", `${theme}.css`), "utf8");
+    assert.match(css, /sure-console/, `${theme}.css is missing the console layer`);
+    assert.match(css, /--bg:/, `${theme}.css is missing theme tokens`);
+  }
+
+  const app = readFileSync(join(DIST, "app.js"), "utf8");
+  assert.match(app, /WebSocket/);
+  assert.match(app, /SureAgentAddon|sure-agent/);
+  const appCss = readFileSync(join(DIST, "app.css"), "utf8");
+  assert.match(appCss, /\.xterm/);
+});

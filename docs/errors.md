@@ -13,9 +13,14 @@ exception channel; it returns negative numbers or writes a numeric error slot.
 The host translates those into these codes. `TermError` also carries an optional
 HTTP-like `status` and a `details` object where the contract says so.
 
+M3a adds no new `E_` code. The browser shell reuses `E_AUTH_DENIED` (including
+`details.adminConfigured` on a login or session-required 401) and handles the
+existing `stale`/`buffer_limit` relay codes as described below. It does not
+reuse the host `E_` namespace for client-only UI errors.
+
 | Code | Owner | Meaning | Recovery |
 | --- | --- | --- | --- |
-| `E_BUFFER_LIMIT` | core (`at_buf_error() == 1`) / host (M2b-1, status 507) | The 2000-line or 1 MiB scrollback budget is exhausted; the relay reports `{type:"error",code:"buffer_limit",status:507}`. | Read and clear the buffer, then append again. |
+| `E_BUFFER_LIMIT` | core (`at_buf_error() == 1`) / host (M2b-1, status 507) | The 2000-line or 1 MiB scrollback budget is exhausted; the relay reports `{type:"error",code:"buffer_limit",status:507,pane}`. | Read and clear the buffer, then append again. |
 | `E_CORE_CLOSED` | host (M2b-1, status 500) | A `CoreBridge` call ran after `close()`. | Open a new bridge; never reuse a closed one. |
 | `E_CORE_MEMORY` | host (M2b-1, status 500) | The core's linear memory could not grow, or an export returned an out-of-bounds range. | Restart the host; treat the core as failed. |
 | `E_PANE_NOT_FOUND` | host (M2b-1, status 404) | The requested pane id is not live on this host. | List `/api/panes`; do not reuse a closed pane id. |
@@ -52,7 +57,7 @@ HTTP-like `status` and a `details` object where the contract says so.
 | `E_VAULT_DECRYPT` | host (M2a) | The passphrase is wrong, or a salt/verifier/record is missing, malformed or tampered with. | Leave the vault locked; do not fall back to plaintext or retry the record. |
 | `E_AUTH_DENIED` | host (M2a/M2, status 401) | Login failed, or an HTTP/WebSocket/`/__update` request has no live session cookie. | Ask for credentials again; never log them. A relay/update Origin mismatch is a plain 403, not this code. |
 | `E_AUTH_CONFIG` | host (M2a) | The local-admin bootstrap is incomplete or violates the password policy. | Fix `SURE_TERM_ADMIN_*` for dev/test; never weaken the policy. |
-| `E_STALE_WRITE` | host (M2a, status 409) | A pane write is a duplicate, older, gapped or invalid sequence. `expected`/`got` (also in `details`) describe the fence. | Resynchronise from `expected`; do not apply the write. |
+| `E_STALE_WRITE` | host (M2a, status 409) | A pane write is a duplicate, older, gapped or invalid sequence. The relay reports `{type:"error",code:"stale",pane,expected,got}`; `expected`/`got` are also in `details`. | Resynchronise from `expected`; do not apply the write. The M3a shell resyncs and retries once, then reports the loss. |
 | `E_PTY_UNAVAILABLE` | host (M2a) | Neither `node-pty` nor a usable `script` fallback is available, or the platform path is unsupported. | Report the capability gap; do not emulate a PTY. |
 | `E_PTY_INVALID` | host (M2a) | A spawn or resize request has an empty command or non-positive cols/rows. | Correct the request. |
 | `E_PTY_CLOSED` | host (M2a) | A write ran after the PTY exited or its stdin closed. | Stop writing; mark the pane dead. |

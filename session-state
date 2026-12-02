@@ -1,8 +1,15 @@
 # Session state
 
-Phase: M2 complete — v0.2.0 merged. `main` at `427b35f` (PR #1), based on the
-M2a/M2b stack. All M2 deliverables are implemented and green; nothing is
-published. M3 (CRT UI) and M4 (federation/E2E) are next and remain plans.
+Phase: M3a browser shell implemented on `feat/m3a-ui-shell`, based on `main`
+at `19eca74` (v0.2.0 green). The version is deliberately still 0.2.0 until
+M3c. All M3a deliverables are in the tree; the final gate results are recorded
+below after the run. Nothing is merged or published.
+
+M3a is **shell only**: login, authenticated config, one relay socket, 1/2/4
+xterm panes, FIT resize, OSC 133/52 forwarding, themes and bounded reconnect.
+Dual-buffer clipboard, print/export, CRUD drawers, scriptlet approval and the
+updater UI are M3b. The full Playwright matrix is M3c. No document claims
+those features.
 
 ## Milestones
 
@@ -18,11 +25,83 @@ published. M3 (CRT UI) and M4 (federation/E2E) are next and remain plans.
 - [x] M2b-1 server and relay: core bridge, loopback HTTP API, cookie/Origin
       auth, WebSocket write/resize/group/close protocol, 409 fence and pane
       cleanup.
-- [x] M2b-2 CLI, `/__update`, SEA packaging and the real cold gate (v0.2.0):
-      the full CLI surface, the update boundary, the M2 status page, the
-      single-file SEA and the standalone smoke.
-- [ ] M3 CRT console UI (plan only).
-- [ ] M4 federation, real brain adapter and Playwright E2E (plan only).
+- [x] M2b-2 CLI, `/__update`, SEA packaging and the real cold gate (v0.2.0).
+- [x] M3a browser shell: UI build, themes, login/config, relay client, 1/2/4
+      xterm panes, FIT resize, addon, stale resync, reconnect and tests.
+- [ ] M3b clipboard/print/CRUD/scriptlet approval/updater UI (plan only).
+- [ ] M3c full Playwright matrix (plan only).
+- [ ] M4 federation, real brain adapter and remaining E2E (plan only).
+
+## M3a deliverables
+
+- `ui/src/main.ts` — login view, session/config boot, one WebSocket, hello
+  handshake, pane allocation, binary frame routing, input sequencer with stale
+  resync/retry, FIT resize, theme switching, bounded reconnect, logout.
+- `ui/src/protocol.ts` — pure frame decode, base64, write/resize envelopes,
+  `WriteSequencer`, pane layout plan, menu-label contract and relay-URL
+  hostname mapping.
+- `ui/src/sure-agent-addon.ts` — dependency-free `ITerminalAddon` with OSC
+  133/52 handlers forwarding typed events.
+- `ui/src/app.css` + `ui/index.html` — `.sure-console`,
+  `.sure-console__toolbar/status/actions/viewport/transcript`, `.sure-pane-grid`
+  with `data-layout`, `.sure-pane`, login and boot views.
+- `scripts/build-ui.mjs` — esbuild bundle, HTML copy, seven
+  `compose({theme, console:true})` theme files; `npm run build:ui` is part of
+  `npm run build`.
+- Host: authenticated `GET /api/config`, login failure
+  `details.adminConfigured`, `hello` greeting, `pane` on `stale` and
+  `buffer_limit` errors.
+- `sure-pack.json` `uiDir: ui/dist`; CLI default `ui/dist`; `--ui-dir` and
+  `SURE_TERM_UI_DIR` still override; package/bench fail clearly without the
+  built UI.
+- Docs: ADR-025 (UI build/themes/dist) and ADR-026 (shell and WebSocket
+  protocol), plus README/plan/errors/index/UI README updates.
+
+## Commands and results (M3a tree)
+
+```text
+npm ci                 exit 0 — 49 packages, 0 vulnerabilities
+npm run build          exit 0 — core 8958-byte wasm, host-node, cli + shebang,
+                       build:ui (7 themes, app.js 367,875 B, app.css 9,371 B)
+npm test               exit 0 — 110 tests, 110 pass, 0 fail, 0 skipped
+  core suite            9
+  host-node suite      73  (M2a/M2b + config and adminConfigured tests)
+  cli suite            15  (CLI surface + package/standalone/cold)
+  ui suite             13  (protocol/base64/sequences/layout/menu/URL/addon/build)
+npm run verify:docs    exit 0 — no orphan docs
+npm run verify:docs -- --base main
+                       exit 0 — currency mapping clean
+npm run package        exit 0 — 120.1 MB, 10 UI files, ui-86f5510f6028d772
+npm run bench:cold     exit 0 — 5 runs · median 169.6 ms · budget 350 ms · PASS
+```
+
+The first cold run was 11,839.5 ms while the page cache was cold; runs 2–5
+were 180.8, 168.5, 157.1 and 169.6 ms, so the median is 169.6 ms. The budget is
+unchanged.
+
+UI build artifacts (`ui/dist`, gitignored):
+
+```text
+index.html            3,673 B
+app.js              367,875 B
+app.css               9,371 B
+themes/positronic.css  42,883 B
+themes/nord.css        41,578 B
+themes/forest.css      41,741 B
+themes/dracula.css     42,049 B
+themes/dark.css        41,674 B
+themes/vision-system.css 41,378 B
+themes/vision-atkinson.css 41,750 B
+```
+
+## Browser smoke (temporary, not committed)
+
+A Playwright run against `google-chrome` exercised: login, one local pane
+running, a viewport change reaching the host as a resize (155 → 106 columns),
+typed `printf` reaching the PTY buffer, 1→2→4→1 layouts, theme link switch to
+`nord`, Clear, forced socket close → reconnect → pane reallocation, and logout.
+It passed; the full matrix remains M3c.
+
 
 ## M2b-2 deliverables
 
@@ -45,7 +124,8 @@ published. M3 (CRT UI) and M4 (federation/E2E) are next and remain plans.
   POSTs also require `x-sure-term: 1`, and a supplied Origin must be a
   loopback UI origin. `apply` returns `restarting` only in a packaged build and
   exits after the response flushes.
-- `ui/index.html` — 3.4 KiB M2 status page with SPDX, `/api/health`,
+- `ui/index.html` — the M2b-2 3.4 KiB M2 status page (historical; M3a replaced
+  it with the console source template), with SPDX, `/api/health`,
   `/__update` link and `.crt-console`/`.crt-pane`/`.crt-status`/`.crt-meta`
   placeholders. Explicitly not a terminal.
 - `sure-pack.json` — app `sure-agent-term`, entry `packages/cli/src/index.ts`,
@@ -140,6 +220,11 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 
 ## Decisions
 
+- ADR-025: esbuild UI build into gitignored `ui/dist`, seven Sure UI theme CSS
+  files from the static `compose` subpath, `sure-pack` embeds `ui/dist`.
+- ADR-026: one relay socket per shell, `hello` greeting, binary frame routing,
+  per-pane sequence with stale resync/retry, 1/2/4 pane layouts, bounded
+  reconnect and the sure-factor menu contract.
 - ADR-021: CLI verbs, the one-shot `--agent` envelope, stdin/env secrets and
   the core-backed bounded buffer.
 - ADR-022: SEA packaging with `sure-pack.json`; `node-pty` external, `script`
@@ -151,19 +236,22 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 
 ## Open gaps and risks
 
-- The CRT console, xterm panes and the pane tree are M3; the current UI is an
-  honest static status page.
+- M3b is not started: clipboard writes, print/export, CRUD drawers, scriptlet
+  approval and the updater UI remain plans. Toolbar Copy/Export/Print only
+  state that they are M3b.
+- M3c is not started: the full Playwright matrix is planned. A temporary
+  browser smoke covered login, input, 1/2/4 panes, theme, clear, reconnect and
+  logout, but it is not a committed E2E gate.
 - A truly bundled native `node-pty` inside the SEA is a follow-up. The package
   relies on the `script` fallback (Linux/macOS) and reports
   `E_PTY_UNAVAILABLE` on Windows without `node-pty`.
 - Sessions, SSH host keys and pane ownership are in memory. A restart signs
   clients out and forgets host keys; persistence is a later change.
-- `buffer` operates on a captured stream file in M2; live pane capture is M3.
 - `script` cannot resize the child terminal; resize is best effort there.
 - Scrypt is synchronous on the host thread (one call per unlock).
 - No ProxyJump, agent forwarding or known_hosts parsing.
 - `node:sqlite` is experimental in Node 22 and prints a warning in source
   runs; the packaged SEA suppresses Node-internal warnings.
-- The cold median is 180.2 ms on this machine; CI hardware may differ, but the
-  350 ms budget is not adjustable.
+- The cold median is recorded in the final gate section; CI hardware may
+  differ, but the 350 ms budget is not adjustable.
 - Nothing is merged or published; the master session owns release.

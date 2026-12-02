@@ -10,15 +10,16 @@
 //     ./dist/sure-agent-term
 //
 // No arguments: the launcher rewrites to `serve --ui --ui-dir <cache>` and
-// opens the status page. Flag-only launches (`--no-open --port 0 ...`) are
+// opens the console shell. Flag-only launches (`--no-open --port 0 ...`) are
 // mapped to `serve --ui` by the CLI itself.
 //
 //   node scripts/package.mjs [--out <path>]
 //
-// Requires `npm run build` first (core.wasm + CLI dist). The helper validates
-// each input and exits non-zero with E_PACKAGE_INPUT when one is missing.
+// Requires `npm run build` first (core.wasm + CLI dist + ui/dist). The helper
+// validates each input and exits non-zero with E_PACKAGE_INPUT when one is
+// missing; this wrapper adds a clear UI hint before that call.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,6 +30,13 @@ const ROOT = resolve(here, "..");
 const CONFIG = join(ROOT, "sure-pack.json");
 
 const config = JSON.parse(readFileSync(CONFIG, "utf8"));
+const uiIndex = resolve(ROOT, config.uiDir, "index.html");
+if (!existsSync(uiIndex)) {
+  console.error(
+    `E_PACKAGE_INPUT: ${uiIndex} is missing; run npm run build:ui (or npm run build) first`,
+  );
+  process.exit(1);
+}
 const outFlag = process.argv.indexOf("--out");
 if (outFlag > -1 && process.argv[outFlag + 1] === undefined) {
   console.error("E_CLI_USAGE: --out needs a path");

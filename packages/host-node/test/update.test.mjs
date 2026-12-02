@@ -187,7 +187,7 @@ test("/__update needs a session cookie and POST needs the CSRF header and origin
 
   const base = server.uiUrl.replace(/\/$/, "");
   const page = await fetch(`${base}/`);
-  assert.equal(page.status, 200, "the status page is public static content");
+  assert.equal(page.status, 200, "the UI is public static content");
 
   const anonymous = await fetch(`${base}/__update`);
   assert.equal(anonymous.status, 401);

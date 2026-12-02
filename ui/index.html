@@ -4,85 +4,84 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>sure-agent-term — M2 host status</title>
-    <style>
-      :root {
-        color-scheme: dark;
-        --bg: #07110d;
-        --fg: #9dffb0;
-        --dim: #4f8f63;
-        --line: #1d3a28;
-        --warn: #ffd479;
-      }
-      * { box-sizing: border-box; }
-      html, body { height: 100%; margin: 0; }
-      body {
-        background: radial-gradient(circle at 50% 40%, #0d2016 0%, var(--bg) 70%);
-        color: var(--fg);
-        font: 15px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        display: grid;
-        place-items: center;
-        padding: 2rem;
-      }
-      main {
-        width: min(46rem, 100%);
-        border: 1px solid var(--line);
-        border-radius: 0.6rem;
-        padding: 1.6rem 1.8rem;
-        background: rgba(4, 12, 8, 0.82);
-        box-shadow: 0 0 2rem rgba(43, 255, 128, 0.08), inset 0 0 3rem rgba(43, 255, 128, 0.03);
-      }
-      h1 { margin: 0 0 0.4rem; font-size: 1.15rem; letter-spacing: 0.08em; }
-      p { margin: 0.55rem 0; color: var(--dim); }
-      a { color: var(--fg); }
-      .crt-console { margin-top: 1.1rem; border-top: 1px solid var(--line); padding-top: 0.9rem; }
-      .crt-pane {
-        border-left: 2px solid var(--line);
-        background: rgba(0, 0, 0, 0.25);
-        padding: 0.9rem 1rem;
-        white-space: pre-wrap;
-        min-height: 6rem;
-      }
-      .crt-meta { color: var(--dim); font-size: 0.85rem; }
-      .crt-status { color: var(--warn); }
-      .cursor { display: inline-block; width: 0.6em; background: var(--fg); animation: blink 1.1s steps(2) infinite; }
-      @keyframes blink { 50% { opacity: 0; } }
-    </style>
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>sure-agent-term · terminal</title>
+    <!-- The build script rewrites this to ui/dist/themes/<name>.css. -->
+    <link id="theme-link" rel="stylesheet" href="./themes/positronic.css" />
+    <!-- The build script emits app.css (xterm + shell) and app.js next to this file. -->
+    <link rel="stylesheet" href="./app.css" />
+    <script type="module" src="./app.js" defer></script>
   </head>
   <body>
-    <main class="crt-console">
-      <h1>SURE / AGENT / TERM</h1>
-      <p>
-        The M2 host is running. This process serves this status page and the
-        binary WebSocket relay from the same loopback application; the terminal
-        host, store, vault and update boundary are live behind the API.
-      </p>
-      <p class="crt-meta">
-        API health: <a href="/api/health">/api/health</a> ·
-        update check: <a href="/__update">/__update</a> (authenticated)
-      </p>
-
-      <section class="crt-pane" aria-label="M2 status">
-        <div class="crt-status">M2 host: running</div>
-        <div>core     zero-I/O AssemblyScript, ABI v1</div>
-        <div>relay    binary frames, cookie + Origin auth</div>
-        <div>update   source-run refusal; packaged swap only</div>
-        <div>ui       static M2 status page — not a terminal emulator</div>
-        <div>
-          The CRT console, per-pane xterm and the pane tree are M3. These
-          elements (<span class="crt-console">.crt-console</span>,
-          <span class="crt-pane">.crt-pane</span>,
-          <span class="crt-status">.crt-status</span>,
-          <span class="crt-meta">.crt-meta</span>) are placeholders for that
-          layer; this page contains no terminal and owns no session.
-          <span class="cursor">&nbsp;</span>
-        </div>
+    <main class="sure-app">
+      <section id="boot-view" class="sure-boot" aria-live="polite">
+        <p class="sure-boot__title">SURE / AGENT / TERM</p>
+        <p class="sure-boot__detail">Checking the local host…</p>
       </section>
 
-      <p class="crt-meta">
-        v0.2.0 · loopback only · <code>sure-agent-term doctor</code> reports the
-        real capability set (node-pty or the POSIX <code>script</code> fallback).
-      </p>
+      <section id="login-view" class="sure-login" aria-labelledby="login-title" hidden>
+        <form id="login-form" class="sure-login__form" autocomplete="on">
+          <p class="sure-login__eyebrow">loopback terminal host</p>
+          <h1 id="login-title" class="sure-login__title">SURE / AGENT / TERM</h1>
+          <p class="sure-login__lead">
+            Sign in with the local admin account. Sessions use an HttpOnly
+            cookie; the relay accepts only this UI's origin.
+          </p>
+          <label class="sure-login__field" for="login-email">
+            <span>Email</span>
+            <input
+              id="login-email"
+              name="email"
+              type="email"
+              autocomplete="username"
+              inputmode="email"
+              required
+            />
+          </label>
+          <label class="sure-login__field" for="login-password">
+            <span>Password</span>
+            <input
+              id="login-password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              required
+            />
+          </label>
+          <button id="login-submit" class="sure-login__submit" type="submit">
+            Sign in
+          </button>
+          <p id="login-error" class="sure-login__error" role="alert" hidden></p>
+          <p class="sure-login__note">
+            No account yet? Set <code>SURE_TERM_ADMIN_EMAIL</code> and
+            <code>SURE_TERM_ADMIN_PASSWORD</code> before starting
+            <code>serve --ui</code>, then restart the host.
+          </p>
+        </form>
+      </section>
+
+      <section id="console-view" class="sure-console" aria-label="Terminal console" hidden>
+        <header class="sure-console__toolbar">
+          <p class="sure-console__brand">SURE / AGENT / TERM</p>
+          <p id="console-status" class="sure-console__status" role="status" aria-live="polite">
+            Connecting to the relay…
+          </p>
+          <div id="console-actions" class="sure-console__actions"></div>
+        </header>
+        <div id="console-viewport" class="sure-console__viewport">
+          <div id="pane-grid" class="sure-pane-grid" data-layout="1x1" aria-label="1 terminal pane">
+            <noscript>
+              <p class="sure-console__noscript">
+                This console needs JavaScript. The host API is still available at
+                <a href="/api/health">/api/health</a>.
+              </p>
+            </noscript>
+          </div>
+        </div>
+        <!-- Reserved for M3b: a readable transcript/export surface. -->
+        <div id="console-transcript" class="sure-console__transcript" aria-label="Transcript" hidden></div>
+      </section>
     </main>
   </body>
 </html>

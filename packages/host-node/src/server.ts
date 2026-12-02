@@ -28,6 +28,7 @@ import {
   type TermUpdateOptions,
 } from "./update.js";
 import { Vault } from "./vault.js";
+import { TERM_VERSION, currentBuild } from "./version.js";
 
 const COOKIE_NAME = "sure_term_session";
 const DEFAULT_UI_PORT = 8798;
@@ -334,6 +335,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         code: "E_AUTH_DENIED",
         status: 401,
         message: "authentication required",
+        details: { adminConfigured: auth.adminConfigured },
       });
       return null;
     }
@@ -470,7 +472,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
                   pane.bufferFull = true;
                   sendToPane(
                     pane,
-                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507 }),
+                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507, pane: pane.id }),
                   );
                   break;
                 }
@@ -522,7 +524,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
                   pane.bufferFull = true;
                   sendToPane(
                     pane,
-                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507 }),
+                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507, pane: pane.id }),
                   );
                   break;
                 }
@@ -626,7 +628,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     const pathname = url.pathname;
     const method = req.method ?? "GET";
 
-    // The status page and its assets are public static files served by the
+    // The console shell and its assets are public static files served by the
     // loopback helper; only the API and the update boundary are behind auth.
     if (!pathname.startsWith("/api/") && !pathname.startsWith("/__")) return false;
 
@@ -634,7 +636,27 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       const body = await readJson(req);
       const email = nonEmpty(body.email, "email");
       const password = requireString(body.password, "password");
-      const session = await auth.login(email, password);
+      let session: AuthSession;
+      try {
+        session = await auth.login(email, password);
+      } catch (error) {
+        if (error instanceof TermError && error.code === "E_AUTH_DENIED") {
+          // The browser needs to tell "wrong password" from "no local admin
+          // was bootstrapped"; the boolean is not a credential and the form
+          // otherwise looks broken on a fresh host.
+          throw new TermError(
+            "E_AUTH_DENIED",
+            auth.adminConfigured
+              ? "authentication denied"
+              : "no local admin is configured; set SURE_TERM_ADMIN_EMAIL and SURE_TERM_ADMIN_PASSWORD",
+            {
+              status: 401,
+              details: { adminConfigured: auth.adminConfigured },
+            },
+          );
+        }
+        throw error;
+      }
       const maxAge = Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000));
       res.setHeader("set-cookie", sessionCookie(session.token, maxAge));
       json(res, 200, { identity: session.identity });
@@ -664,6 +686,18 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
 
     if (method === "GET" && pathname === "/api/auth/session") {
       json(res, 200, { identity: session.identity, expiresAt: session.expiresAt });
+      return true;
+    }
+
+    if (method === "GET" && pathname === "/api/config") {
+      const bridge = await codecBridge();
+      json(res, 200, {
+        uiUrl: host.uiUrl,
+        relayUrl: host.relayUrl,
+        version: TERM_VERSION,
+        build: currentBuild(),
+        coreAbi: bridge.abiVersion,
+      });
       return true;
     }
 
@@ -947,6 +981,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
           send({ type: "status", socket: socket.id });
         }
 
+        if (message.type === "hello") return;
+
         if (message.type === "write") {
           let pane: PaneRecord;
           try {
@@ -963,6 +999,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
                 type: "error",
                 code: "stale",
                 status: 409,
+                pane: pane.id,
                 expected: error.expected,
                 got: error.got,
               });

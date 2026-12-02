@@ -1,7 +1,7 @@
 {
   "app": "sure-agent-term",
   "entry": "packages/cli/src/index.ts",
-  "uiDir": "ui",
+  "uiDir": "ui/dist",
   "core": "packages/core/dist/core.wasm",
   "out": "dist/sure-agent-term",
   "envCore": "SURE_TERM_CORE_WASM",

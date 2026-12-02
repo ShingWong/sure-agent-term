@@ -227,7 +227,7 @@ test("buffer export stays inside the 2000-line core bound and clears", (t) => {
   assert.equal(readFileSync(capture, "utf8"), "");
 });
 
-test("serve --ui publishes the M2 status page and the relay URL", async (t) => {
+test("serve --ui publishes the M3a console shell and the relay URL", async (t) => {
   const home = tempDir(t, "sure-term-cli-");
   const child = spawn(
     process.execPath,
@@ -278,9 +278,9 @@ test("serve --ui publishes the M2 status page and the relay URL", async (t) => {
   const page = await fetch(`${url}/`);
   const body = await page.text();
   assert.equal(page.status, 200);
-  assert.ok(Buffer.byteLength(body) > 1024, `status page was ${Buffer.byteLength(body)} bytes`);
-  assert.match(body, /M2 host is running/);
-  assert.match(body, /crt-console/);
+  assert.ok(Buffer.byteLength(body) > 1024, `console page was ${Buffer.byteLength(body)} bytes`);
+  assert.match(body, /sure-console/);
+  assert.match(body, /id="login-form"/);
   assert.match(body, /\/api\/health/);
   const health = await fetch(`${url}/api/health`);
   assert.equal(health.status, 200);
