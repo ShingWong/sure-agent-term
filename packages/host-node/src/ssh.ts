@@ -50,6 +50,8 @@ export type SshClientFactory = () => SshClientLike | Promise<SshClientLike>;
 export interface HostKeyStore {
   get(host: string, port: number): Promise<string | null>;
   set(host: string, port: number, fingerprint: string): Promise<void>;
+  /** Atomically record a first-use key; false means another writer won. */
+  setIfAbsent(host: string, port: number, fingerprint: string): Promise<boolean>;
 }
 
 export class MemoryHostKeyStore implements HostKeyStore {
@@ -66,6 +68,13 @@ export class MemoryHostKeyStore implements HostKeyStore {
   async set(host: string, port: number, fingerprint: string): Promise<void> {
     this.#keys.set(this.#id(host, port), fingerprint);
   }
+
+  async setIfAbsent(host: string, port: number, fingerprint: string): Promise<boolean> {
+    const id = this.#id(host, port);
+    if (this.#keys.has(id)) return false;
+    this.#keys.set(id, fingerprint);
+    return true;
+  }
 }
 
 /**
@@ -73,9 +82,17 @@ export class MemoryHostKeyStore implements HostKeyStore {
  * into the server and CLI so a restart does not silently re-run first-use trust.
  */
 export class StoreHostKeyStore implements HostKeyStore {
-  readonly #settings: { get(key: string): string | null; set(key: string, value: string): void };
+  readonly #settings: {
+    get(key: string): string | null;
+    set(key: string, value: string): void;
+    setIfAbsent(key: string, value: string): boolean;
+  };
 
-  constructor(settings: { get(key: string): string | null; set(key: string, value: string): void }) {
+  constructor(settings: {
+    get(key: string): string | null;
+    set(key: string, value: string): void;
+    setIfAbsent(key: string, value: string): boolean;
+  }) {
     this.#settings = settings;
   }
 
@@ -89,6 +106,10 @@ export class StoreHostKeyStore implements HostKeyStore {
 
   async set(host: string, port: number, fingerprint: string): Promise<void> {
     this.#settings.set(this.#id(host, port), fingerprint);
+  }
+
+  async setIfAbsent(host: string, port: number, fingerprint: string): Promise<boolean> {
+    return this.#settings.setIfAbsent(this.#id(host, port), fingerprint);
   }
 }
 
@@ -370,27 +391,24 @@ class HostSshPort implements SshPort {
         if (settled) return;
         if (pendingFingerprint !== null && known === null) {
           try {
-            await this.#store.set(options.host, port, pendingFingerprint);
-          } catch {
-            fail("E_SSH_HOST_KEY", "the SSH host key could not be recorded", {
-              host: options.host,
+            const inserted = await this.#store.setIfAbsent(
+              options.host,
               port,
-              reason: "store-failed",
-            });
-            return;
-          }
-          try {
-            const stored = await this.#store.get(options.host, port);
-            if (stored !== null && stored !== pendingFingerprint) {
-              fail("E_SSH_HOST_KEY", "the SSH host key changed during first use", {
-                host: options.host,
-                port,
-                reason: "race",
-              });
-              return;
+              pendingFingerprint,
+            );
+            if (!inserted) {
+              const stored = await this.#store.get(options.host, port);
+              if (stored !== pendingFingerprint) {
+                fail("E_SSH_HOST_KEY", "the SSH host key changed during first use", {
+                  host: options.host,
+                  port,
+                  reason: "race",
+                });
+                return;
+              }
             }
           } catch {
-            fail("E_SSH_HOST_KEY", "the SSH host key could not be verified", {
+            fail("E_SSH_HOST_KEY", "the SSH host key could not be recorded", {
               host: options.host,
               port,
               reason: "store-failed",

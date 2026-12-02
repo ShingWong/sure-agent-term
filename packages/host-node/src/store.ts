@@ -529,6 +529,18 @@ export class TermStore {
         )
         .run(settingKey, value);
     },
+
+    /** Insert only when absent; returns false when the key already existed. */
+    setIfAbsent: (key: string, value: string): boolean => {
+      const settingKey = required(key, "setting key");
+      if (typeof value !== "string") {
+        throw new TermError("E_STORE_INVALID", "setting value must be a string");
+      }
+      const result = this.#live()
+        .prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)")
+        .run(settingKey, value);
+      return number(result.changes) > 0;
+    },
   };
 
   /** Close the database. Idempotent; a closed store rejects later calls. */

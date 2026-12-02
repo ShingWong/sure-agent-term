@@ -105,3 +105,6 @@ invent a client-only failure namespace. The matrix decision is ADR-031.
 OSC 133 exit codes outside the signed 32-bit range are reported as `-1`
 (`E_OSC_INVALID` is reserved for malformed OSC 52 payloads; an out-of-range exit
 code is not a crash).
+
+A 20-digit OSC 133 exit code is rejected as `-1`; the digit loop enforces
+the signed 32-bit ceiling before the `i64` accumulator can wrap.

@@ -629,3 +629,11 @@ doctype/footer/empty-window text, proxy-free E2E health and dead imports.
 
 Evidence: 174/174 unit tests, 18/18 E2E, docs, package 121.0 MB, cold median
 201.2 ms, scans clean. Not merged.
+
+## v0.3.4 verification follow-ups (2026-12-02)
+
+Branch `fix/verification-followups` from `19d61eb`, version 0.3.4. Closes the
+three 19d61eb follow-ups: atomic host-key first use (`setIfAbsent` /
+`INSERT OR IGNORE`), print empty-buffer branch using computed `total`, and
+per-digit exit-code ceiling plus widened `memoryBytes()`. Tests: 175/175 unit,
+18/18 E2E, package 121.0 MB, cold gate, scans. Not merged.

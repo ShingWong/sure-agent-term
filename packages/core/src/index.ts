@@ -69,15 +69,15 @@ let bufError: i32 = 0;
 let fsmState: i32 = FSM_IDLE;
 
 @inline
-function memoryBytes(): u32 {
-  return <u32>memory.size() * 65536;
+function memoryBytes(): u64 {
+  return <u64>memory.size() * 65536;
 }
 
 @inline
 function inBounds(ptr: i32, len: i32): bool {
   if (ptr < 0 || len < 0) return false;
   const start: u64 = <u64>ptr;
-  return start + <u64>len <= <u64>memoryBytes();
+  return start + <u64>len <= memoryBytes();
 }
 
 @inline
@@ -209,6 +209,9 @@ function parseExitCode(ptr: i32, len: i32): i32 {
     if (byte == 0x3b) break;
     if (byte < 0x30 || byte > 0x39) return -1;
     value = value * 10 + <i64>(byte - 0x30);
+    // Reject as soon as the signed 32-bit ceiling is exceeded, before a later
+    // digit can wrap the i64 accumulator back into range.
+    if (value > 2147483648) return -1;
     digits += 1;
     index += 1;
   }

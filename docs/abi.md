@@ -129,7 +129,8 @@ unknown kind returns `-1` and leaves the previous decoded fields untouched.
 
 Companion exports: `at_osc_exit_code()` (the `D` code, or `-1` when absent or
 outside the signed 32-bit range; accumulation is in `i64`, so a value such as
-`-21474836480` cannot wrap to `0`), `at_osc_payload_ptr()` and
+`-21474836480` cannot wrap to `0`; the ceiling is checked after every digit so a
+20-digit value cannot wrap `i64` either), `at_osc_payload_ptr()` and
 `at_osc_payload_len()` (bytes after `133;X;`, empty when there is no third
 field). An embedded ESC that is not the ST terminator rejects the sequence.
 

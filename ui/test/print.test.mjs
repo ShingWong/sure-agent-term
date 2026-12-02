@@ -57,7 +57,7 @@ test("the layout splits at 50 rows per sheet and keeps the notice as an expr", (
 });
 
 test("an empty buffer still renders one sheet and says so", () => {
-  const { layout } = buildBufferLayout({ pane: null, lines: [], total: 0, truncated: false });
+  const { layout } = buildBufferLayout({ pane: null, lines: [], truncated: false });
   assert.equal(layout.panels.length, 1);
   const elements = layout.panels[0][0].elements;
   assert.equal(elements.length, 1);

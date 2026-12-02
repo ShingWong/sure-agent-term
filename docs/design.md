@@ -1064,3 +1064,11 @@ added permanent PTY-stdin/SSH-client error fallbacks, a host-key first-use
 recheck, `u64` core bounds, pre-header frame copies, CoreBridge scratch/export
 validation, sanitized updater errors, safer path decoding, print doctype/footer
 fixes, proxy-free E2E health checks and dead-import cleanup.
+
+### Verification follow-up 2 (v0.3.4)
+
+Host-key first use now writes through `setIfAbsent` (`INSERT OR IGNORE`) and
+re-reads only on a lost race, so two concurrent `accept-new` connections cannot
+overwrite each other. The print empty-window branch uses the computed `total`,
+and `parseExitCode` checks the 32-bit ceiling after every digit so a 20-digit
+input cannot wrap `i64`; `memoryBytes()` widens before multiplying.

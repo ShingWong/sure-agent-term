@@ -1,6 +1,6 @@
 {
   "name": "sure-agent-term",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "Headless WASM terminal core, host, CLI and CRT console UI",
   "type": "module",

@@ -87,7 +87,7 @@ export function buildBufferLayout(input: BufferDocumentInput): {
         w: 540,
         h: 14,
         size: 9,
-        text: input.total === 0 ? "(the buffer is empty)" : "(no lines in this window)",
+        text: total === 0 ? "(the buffer is empty)" : "(no lines in this window)",
       });
     } else {
       elements.push({

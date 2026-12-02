@@ -145,6 +145,13 @@ test("memory host keys normalize the hostname case", async () => {
   assert.equal(await keys.get("example.com", 22), "sha256:value");
 });
 
+test("first-use host-key writes are atomic", async () => {
+  const keys = new MemoryHostKeyStore();
+  assert.equal(await keys.setIfAbsent("Example.COM", 22, "sha256:first"), true);
+  assert.equal(await keys.setIfAbsent("example.com", 22, "sha256:second"), false);
+  assert.equal(await keys.get("example.com", 22), "sha256:first");
+});
+
 test("StoreHostKeyStore persists fingerprints across a store reopen", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "sure-term-hostkeys-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));

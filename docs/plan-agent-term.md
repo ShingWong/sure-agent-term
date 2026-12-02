@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.3).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.4).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -332,3 +332,14 @@ OOB error stickiness, CoreBridge scratch re-anchor and full `at_*` export
 validation, sanitized updater errors on every path, malformed key/approval ids
 as 400s, `X_OK`+`isFile` executable checks, print doctype/footer/empty-window
 text, proxy-free E2E health checks, and dead-import cleanup from WO-21.
+
+### Verification follow-ups 2026-12-02 (v0.3.4)
+
+- **Host-key first use is atomic.** `HostKeyStore.setIfAbsent` uses
+  `INSERT OR IGNORE`; a concurrent first-use connection can no longer overwrite
+  the winner and read back its own key.
+- **Empty print windows use the computed total.** A missing `total` on an empty
+  `lines: []` input renders "(the buffer is empty)" rather than the
+  end-of-window message.
+- **Exit-code ceiling is enforced per digit.** A 20-digit value cannot wrap the
+  `i64` accumulator back into range; `memoryBytes()` widens before multiplying.

@@ -1,6 +1,6 @@
 {
   "name": "@shing.wong/sure-agent-term-cli",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "CLI for sure-agent-term: serve, doctor, hosts, groups, vault keys, scriptlets and the bounded buffer",
   "type": "module",
   "license": "MIT",
@@ -25,7 +25,7 @@
     "build": "tsc -p tsconfig.json && node scripts/shebang.mjs"
   },
   "dependencies": {
-    "@shing.wong/sure-agent-term-host-node": "^0.3.3",
+    "@shing.wong/sure-agent-term-host-node": "^0.3.4",
     "@shing.wong/sure-wasm-helper": "^0.1.3"
   }
 }
