@@ -88,10 +88,13 @@ def _poll(fn, predicate=bool, timeout: float = 10.0, interval: float = 0.1, mess
     while time.time() < deadline:
         try:
             last = fn()
+            if predicate(last):
+                return last
         except Exception as error:  # noqa: BLE001 - retry transient DOM/timeout states
+            # An exception is never a satisfied assertion. The previous code
+            # evaluated the default bool() predicate outside this block, so a
+            # caught exception object made the poll report success.
             last = error
-        if predicate(last):
-            return last
         time.sleep(interval)
     raise AssertionError(f"{message or 'condition not met'} (last={last!r})")
 

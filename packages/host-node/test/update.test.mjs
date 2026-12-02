@@ -195,7 +195,7 @@ test("/__update needs a session cookie and POST needs the CSRF header and origin
 
   const login = await fetch(`${base}/api/auth/login`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-sure-term": "1" },
     body: JSON.stringify({ email: ADMIN_EMAIL, password: ADMIN_SECRET }),
   });
   assert.equal(login.status, 200);

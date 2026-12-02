@@ -14,6 +14,28 @@ import { delimiter, join } from "node:path";
 import { TermError } from "./errors.js";
 import type { PtyHandle, PtyPort, PtySpawnOptions } from "./ports.js";
 
+/**
+ * Host bootstrap secrets must never reach a child shell. `env` in a pane is
+ * readable by the user and is captured in the live buffer, so keep the host
+ * process's credentials out of it even when the caller passes no explicit env.
+ */
+const SENSITIVE_CHILD_ENV = new Set([
+  "SURE_TERM_ADMIN_PASSWORD",
+  "SURE_TERM_VAULT_PASSPHRASE",
+  "SURE_TERM_ADMIN_EMAIL",
+  "SURE_TERM_UPDATE_URL",
+]);
+
+function childEnvironment(extra: Readonly<Record<string, string>> | undefined): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined || SENSITIVE_CHILD_ENV.has(key)) continue;
+    env[key] = value;
+  }
+  for (const [key, value] of Object.entries(extra ?? {})) env[key] = value;
+  return env;
+}
+
 export interface NodePtyDisposable {
   dispose(): void;
 }
@@ -239,6 +261,9 @@ class ScriptHandle implements PtyHandle {
     child.stderr.on("data", onData);
     child.on("error", onError);
     child.on("close", onClose);
+    // Writing to a child that is exiting emits EPIPE on stdin; without a
+    // listener that is an uncaught event and takes down the host.
+    child.stdin.on("error", onError);
 
     this.#cleanup = (): void => {
       if (this.#cleaned) return;
@@ -247,6 +272,7 @@ class ScriptHandle implements PtyHandle {
       child.stderr.removeListener("data", onData);
       child.removeListener("error", onError);
       child.removeListener("close", onClose);
+      child.stdin.removeListener("error", onError);
     };
   }
 
@@ -257,7 +283,12 @@ class ScriptHandle implements PtyHandle {
     if (this.#child.stdin.destroyed) {
       throw new TermError("E_PTY_CLOSED", "the PTY stdin is closed");
     }
-    this.#child.stdin.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+    try {
+      this.#child.stdin.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+    } catch (error) {
+      this.#finish(null, null);
+      throw new TermError("E_PTY_CLOSED", "the PTY stdin is closed", { cause: error });
+    }
   }
 
   resize(cols: number, rows: number): void {
@@ -340,11 +371,7 @@ class HostPtyPort implements PtyPort {
     const backend = await this.#resolve();
 
     if (backend.kind === "node-pty") {
-      const env: Record<string, string> = {};
-      for (const [key, value] of Object.entries(process.env)) {
-        if (value !== undefined) env[key] = value;
-      }
-      for (const [key, value] of Object.entries(options.env ?? {})) env[key] = value;
+      const env = childEnvironment(options.env);
       try {
         const child = backend.module.spawn(options.command, [...(options.args ?? [])], {
           name: "xterm-256color",
@@ -366,11 +393,7 @@ class HostPtyPort implements PtyPort {
         this.#platform === "darwin"
           ? ["-q", "/dev/null", options.command, ...(options.args ?? [])]
           : ["-qefc", commandString(options.command, options.args ?? []), "/dev/null"];
-      const env: Record<string, string> = {};
-      for (const [key, value] of Object.entries(process.env)) {
-        if (value !== undefined) env[key] = value;
-      }
-      for (const [key, value] of Object.entries(options.env ?? {})) env[key] = value;
+      const env = childEnvironment(options.env);
 
       try {
         const child = spawn(backend.path, args, {

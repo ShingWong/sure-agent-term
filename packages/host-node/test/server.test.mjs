@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -153,7 +154,7 @@ function base(server) {
 }
 
 async function api(server, path, options = {}) {
-  const headers = {};
+  const headers = { "x-sure-term": "1" };
   if (options.cookie) headers.cookie = options.cookie;
   if (options.body !== undefined) headers["content-type"] = "application/json";
   const response = await fetch(`${base(server)}${path}`, {
@@ -475,6 +476,51 @@ test("hosts, groups and scriptlets validate input and never interpolate SQL", as
   assert.equal(missing.status, 404);
 });
 
+test("pane ids recycle within 1..255 and a huge chunk does not crash the host", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const origin = `http://127.0.0.1:${server.uiPort}`;
+  const client = await openClient(server, cookie, origin);
+  t.after(() => client.ws.terminate());
+
+  const ids = new Set();
+  for (let index = 0; index < 260; index += 1) {
+    const created = await api(server, "/api/panes", {
+      method: "POST",
+      cookie,
+      body: { kind: "local", cols: 80, rows: 24 },
+    });
+    assert.equal(created.status, 201);
+    const id = created.json.pane.id;
+    assert.ok(Number.isInteger(id) && id >= 1 && id <= 255, `pane id ${id}`);
+    ids.add(id);
+    assert.equal(ids.size <= 255, true);
+    const closed = await api(server, `/api/panes/${id}`, { method: "DELETE", cookie });
+    assert.equal(closed.status, 200);
+  }
+  assert.equal(ids.size, 1, "closing the only pane reuses id 1 instead of overflowing");
+
+  const created = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  const paneId = created.json.pane.id;
+  const handle = parts.pty.handles.at(-1);
+  client.ws.send(JSON.stringify({ type: "write", pane: paneId, seq: 1, b64: "" }));
+  await client.json((message) => message.type === "status" && typeof message.socket === "string");
+
+  // The PTY can emit an arbitrarily large burst; the host must chunk it and
+  // stay alive rather than throwing E_FRAME_INVALID out of onData.
+  handle.emitData("x".repeat(1_200_000));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const health = await api(server, "/api/health");
+  assert.equal(health.status, 200);
+  const panes = await api(server, "/api/panes", { cookie });
+  assert.equal(panes.json.panes.length, 1);
+});
+
 test("SSH panes expose their saved host identity", async (t) => {
   const parts = fixture(t);
   const server = await start(t, parts);
@@ -520,6 +566,77 @@ test("SSH panes expose their saved host identity", async (t) => {
   ]);
   const closed = await api(server, "/api/panes/1", { method: "DELETE", cookie });
   assert.equal(closed.status, 200);
+});
+
+test("mutating API routes require CSRF headers, JSON and the loopback Host", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const body = JSON.stringify({ kind: "local", cols: 80, rows: 24 });
+
+  const missingHeader = await fetch(`${base(server)}/api/panes`, {
+    method: "POST",
+    headers: { cookie, "content-type": "application/json" },
+    body,
+  });
+  assert.equal(missingHeader.status, 403);
+  assert.equal((await missingHeader.json()).code, "E_HTTP_FORBIDDEN");
+
+  const textPlain = await fetch(`${base(server)}/api/panes`, {
+    method: "POST",
+    headers: { cookie, "x-sure-term": "1", "content-type": "text/plain" },
+    body,
+  });
+  assert.equal(textPlain.status, 403);
+
+  const foreignOrigin = await fetch(`${base(server)}/api/panes`, {
+    method: "POST",
+    headers: {
+      cookie,
+      "x-sure-term": "1",
+      "content-type": "application/json",
+      origin: "http://evil.example:9999",
+    },
+    body,
+  });
+  assert.equal(foreignOrigin.status, 403);
+
+  // Node fetch overrides Host from the URL; use a raw request to prove the
+  // DNS-rebinding guard sees a foreign Host.
+  const foreignHost = await new Promise((resolvePromise, reject) => {
+    const request = httpRequest(
+      {
+        host: "127.0.0.1",
+        port: server.uiPort,
+        path: "/api/panes",
+        method: "POST",
+        headers: {
+          cookie,
+          "x-sure-term": "1",
+          "content-type": "application/json",
+          host: "evil.example",
+          "content-length": Buffer.byteLength(body),
+        },
+      },
+      (response) => {
+        let text = "";
+        response.on("data", (chunk) => {
+          text += chunk;
+        });
+        response.on("end", () => resolvePromise({ status: response.statusCode, body: text }));
+      },
+    );
+    request.on("error", reject);
+    request.end(body);
+  });
+  assert.equal(foreignHost.status, 403);
+
+  const allowed = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  assert.equal(allowed.status, 201);
 });
 
 test("vault keys never return plaintext and stay locked until unlocked", async (t) => {

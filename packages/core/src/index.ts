@@ -57,6 +57,9 @@ const clipboard = new Uint8Array(MAX_CLIP);
 let clipboardLen: i32 = 0;
 const primary = new Uint8Array(MAX_CLIP);
 let primaryLen: i32 = 0;
+// Decode staging: a malformed OSC 52 must never partially overwrite the live
+// selection. Only a fully validated decode is copied into clipboard/primary.
+const b64Stage = new Uint8Array(MAX_CLIP);
 
 const buf = new Uint8Array(MAX_LINE_BYTES);
 const lineOffsets = new Int32Array(MAX_LINES);
@@ -324,8 +327,11 @@ function parseOsc52(): i32 {
   }
   const dataPtr: i32 = oscContentPtr + 5;
   const dataLen: i32 = oscContentLen - 5;
-  const decoded: i32 = decodeBase64(dataPtr, dataLen, target);
+  const decoded: i32 = decodeBase64(dataPtr, dataLen, b64Stage);
   if (decoded < 0) return 0;
+  for (let index: i32 = 0; index < decoded; index += 1) {
+    target[index] = b64Stage[index];
+  }
   if (which == 5) clipboardLen = decoded;
   else primaryLen = decoded;
   oscKind = which;

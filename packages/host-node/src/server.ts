@@ -375,7 +375,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     .filter((value) => value.length > 0);
   for (const origin of extraOrigins) allowedOrigins.add(origin);
 
-  let nextPaneId = 1;
+  const usedPaneIds = new Set<number>();
   let uiPort = options.port ?? DEFAULT_UI_PORT;
   let codec: CoreBridge | null = null;
 
@@ -457,6 +457,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     pane.sends.clear();
     fence.reset(pane.id);
     panes.delete(pane.id);
+    usedPaneIds.delete(pane.id);
     try {
       if (pane.pty) pane.pty.kill("SIGTERM");
       else if (pane.ssh) await pane.ssh.close();
@@ -518,6 +519,52 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
   };
 
+  const allocatePaneId = (): number => {
+    for (let candidate = 1; candidate <= MAX_PANES; candidate += 1) {
+      if (!usedPaneIds.has(candidate)) {
+        usedPaneIds.add(candidate);
+        return candidate;
+      }
+    }
+    throw new TermError("E_PANE_LIMIT", "the pane table is full", { status: 409 });
+  };
+
+  /** One core data frame carries at most MAX_OUT - 2 bytes. */
+  const RELAY_CHUNK_BYTES = (1 << 20) - 2;
+
+  const handlePaneOutput = (pane: PaneRecord, chunk: Buffer): void => {
+    if (pane.closed || chunk.length === 0) return;
+    try {
+      for (let offset = 0; offset < chunk.length; offset += RELAY_CHUNK_BYTES) {
+        const end = Math.min(offset + RELAY_CHUNK_BYTES, chunk.length);
+        sendToPane(pane, pane.bridge.encodeData(pane.id, chunk.subarray(offset, end)));
+      }
+      forwardOsc(pane, chunk);
+      const { lines, rest } = splitLines(pane.pending, chunk);
+      pane.pending = Buffer.from(rest);
+      if (pane.bufferFull) return;
+      for (const line of lines) {
+        try {
+          pane.bridge.appendLine(line);
+        } catch (error) {
+          if (error instanceof TermError && error.code === "E_BUFFER_LIMIT") {
+            pane.bufferFull = true;
+            sendToPane(
+              pane,
+              JSON.stringify({ type: "error", code: "buffer_limit", status: 507, pane: pane.id }),
+            );
+            break;
+          }
+          throw error;
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log(`pane ${pane.id} output failed: ${message}`);
+      void closePane(pane).catch(() => {});
+    }
+  };
+
   const addPane = async (
     kind: unknown,
     hostId: unknown,
@@ -525,7 +572,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     rows: unknown,
     socketId: unknown,
   ): Promise<PaneRecord> => {
-    if (panes.size >= MAX_PANES) {
+    if (usedPaneIds.size >= MAX_PANES) {
       throw new TermError("E_PANE_LIMIT", "the pane table is full", { status: 409 });
     }
     if (kind !== "local" && kind !== "ssh") {
@@ -533,8 +580,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
     const sizeCols = integer(cols, "cols", 1, 65535);
     const sizeRows = integer(rows, "rows", 1, 65535);
-    const id = nextPaneId;
-    nextPaneId += 1;
+    // Reserve synchronously so concurrent addPane calls cannot collide.
+    const id = allocatePaneId();
     const bridge = await CoreBridge.open(coreOptions);
     const pane: PaneRecord = {
       id,
@@ -559,30 +606,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         });
         (pane as { pty?: PtyHandle }).pty = handle;
         pane.detach.push(
-          handle.onData((data) => {
-            if (pane.closed) return;
-            const chunk = Buffer.from(data);
-            sendToPane(pane, pane.bridge.encodeData(pane.id, chunk));
-            forwardOsc(pane, chunk);
-            const { lines, rest } = splitLines(pane.pending, chunk);
-            pane.pending = Buffer.from(rest);
-            if (pane.bufferFull) return;
-            for (const line of lines) {
-              try {
-                pane.bridge.appendLine(line);
-              } catch (error) {
-                if (error instanceof TermError && error.code === "E_BUFFER_LIMIT") {
-                  pane.bufferFull = true;
-                  sendToPane(
-                    pane,
-                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507, pane: pane.id }),
-                  );
-                  break;
-                }
-                throw error;
-              }
-            }
-          }),
+          handle.onData((data) => handlePaneOutput(pane, Buffer.from(data))),
         );
         pane.detach.push(handle.onExit((exitCode) => {
           if (pane.closed) return;
@@ -613,30 +637,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         });
         (pane as { ssh?: SshSession }).ssh = session;
         pane.detach.push(
-          session.onData((data) => {
-            if (pane.closed) return;
-            const chunk = Buffer.from(data);
-            sendToPane(pane, pane.bridge.encodeData(pane.id, chunk));
-            forwardOsc(pane, chunk);
-            const { lines, rest } = splitLines(pane.pending, chunk);
-            pane.pending = Buffer.from(rest);
-            if (pane.bufferFull) return;
-            for (const line of lines) {
-              try {
-                pane.bridge.appendLine(line);
-              } catch (error) {
-                if (error instanceof TermError && error.code === "E_BUFFER_LIMIT") {
-                  pane.bufferFull = true;
-                  sendToPane(
-                    pane,
-                    JSON.stringify({ type: "error", code: "buffer_limit", status: 507, pane: pane.id }),
-                  );
-                  break;
-                }
-                throw error;
-              }
-            }
-          }),
+          session.onData((data) => handlePaneOutput(pane, Buffer.from(data))),
         );
         pane.detach.push(session.onExit((reason) => {
           if (pane.closed) return;
@@ -659,6 +660,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       }
       return pane;
     } catch (error) {
+      usedPaneIds.delete(id);
       pane.bridge.close();
       throw error;
     }
@@ -670,6 +672,38 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     `http://[::1]:${uiPort}`,
     ...extraOrigins,
   ];
+
+  /**
+   * A Host header is part of the DNS-rebinding defence: the loopback API must
+   * only answer for the loopback UI host and the explicit extra origins. The
+   * listener already refuses non-loopback binds, but an attacker-controlled
+   * DNS name resolving to 127.0.0.1 would otherwise carry a foreign Host.
+   */
+  const allowedHosts = (): Set<string> => {
+    const hosts = new Set([
+      `127.0.0.1:${uiPort}`,
+      `localhost:${uiPort}`,
+      `[::1]:${uiPort}`,
+    ]);
+    for (const origin of extraOrigins) {
+      try {
+        hosts.add(new URL(origin).host.toLowerCase());
+      } catch {
+        // An invalid extra origin is ignored for Host matching; the Origin
+        // check still compares the raw entry and will reject it.
+      }
+    }
+    return hosts;
+  };
+
+  const forbidden = (res: ServerResponse, message: string): void => {
+    json(res, 403, {
+      error: "E_HTTP_FORBIDDEN",
+      code: "E_HTTP_FORBIDDEN",
+      status: 403,
+      message,
+    });
+  };
 
   /**
    * `/__update` is part of the authenticated surface: a live session cookie is
@@ -736,6 +770,43 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     // The console shell and its assets are public static files served by the
     // loopback helper; only the API and the update boundary are behind auth.
     if (!pathname.startsWith("/api/") && !pathname.startsWith("/__")) return false;
+
+    const hostHeader = req.headers.host;
+    if (typeof hostHeader !== "string" || !allowedHosts().has(hostHeader.toLowerCase())) {
+      forbidden(res, "Host header not allowed");
+      return true;
+    }
+
+    /**
+     * Same-site cookies are port-agnostic, so a page on any other loopback
+     * port could otherwise POST here with the session cookie. Mutations must
+     * carry the header an HTML form cannot set, an allowed (or absent) Origin,
+     * and a JSON content type when a body is present. This covers login and
+     * logout as well as every pane/scriptlet/key/host mutation.
+     */
+    const mutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+    if (mutating) {
+      if (req.headers["x-sure-term"] !== "1") {
+        forbidden(res, "the x-sure-term header is required");
+        return true;
+      }
+      const origin = req.headers.origin;
+      if (typeof origin === "string" && !allowedUiOrigins().includes(origin)) {
+        forbidden(res, "origin not allowed");
+        return true;
+      }
+      const contentType = req.headers["content-type"];
+      const hasBody =
+        Number(req.headers["content-length"] ?? 0) > 0 ||
+        req.headers["transfer-encoding"] !== undefined;
+      if (
+        hasBody &&
+        (typeof contentType !== "string" || !/^application\/json\b/i.test(contentType))
+      ) {
+        forbidden(res, "content-type must be application/json");
+        return true;
+      }
+    }
 
     if (method === "POST" && pathname === "/api/auth/login") {
       const body = await readJson(req);

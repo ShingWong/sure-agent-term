@@ -174,6 +174,15 @@ test("OSC 52 decodes clipboard and primary into independent buffers", async () =
     "hello",
   );
 
+  // A valid first quartet followed by invalid bytes used to write "AAA" into
+  // the live clipboard before the decoder failed.
+  const partial = host.write("\x1b]52;c;QUFB!!!=\x07");
+  assert.equal(instance.exports.at_osc_parse(partial.ptr, partial.len), 0);
+  assert.equal(
+    read(instance, instance.exports.at_clipboard_ptr(), instance.exports.at_clipboard_len()).toString(),
+    "hello",
+  );
+
   const selector = host.write(`\x1b]52;s0;${Buffer.from("x").toString("base64")}\x07`);
   assert.equal(instance.exports.at_osc_parse(selector.ptr, selector.len), 0);
 });

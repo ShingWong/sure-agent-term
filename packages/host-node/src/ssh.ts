@@ -109,6 +109,10 @@ class SshSessionImpl implements SshSession {
   constructor(client: SshClientLike, id: string) {
     this.#client = client;
     this.id = id;
+    // Keep one no-op error listener for the whole client lifetime. Teardown
+    // removes the stateful listener; a late socket error after end() must not
+    // become an uncaught EventEmitter 'error'.
+    this.#client.on("error", () => {});
   }
 
   attach(stream: SshStreamLike): void {
@@ -123,17 +127,20 @@ class SshSessionImpl implements SshSession {
         typeof code === "number" ? `exit:${code}` : signal ? `signal:${signal}` : "closed";
       this.#finish(reason);
     };
+    const onStreamError = (): void => this.#finish("error");
     const onClientClose = (): void => this.#finish("closed");
     const onClientError = (): void => this.#finish("error");
 
     stream.on("data", onData);
     stream.on("close", onClose);
+    stream.on("error", onStreamError);
     this.#client.on("close", onClientClose);
     this.#client.on("error", onClientError);
 
     this.#detach = () => {
       stream.removeListener("data", onData);
       stream.removeListener("close", onClose);
+      stream.removeListener("error", onStreamError);
       this.#client.removeListener("close", onClientClose);
       this.#client.removeListener("error", onClientError);
     };

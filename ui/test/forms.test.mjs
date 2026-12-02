@@ -28,7 +28,9 @@ test("every resource starts with valid empty state", () => {
   assert.deepEqual(emptyValues("scriptlet"), { name: "", mode: "semi-auto", body: "" });
   assert.equal(RESOURCE_FIELDS.host.length, 5);
   assert.equal(RESOURCE_FIELDS.scriptlet.some((field) => field.control === "textarea"), true);
-  assert.equal(RESOURCE_FIELDS.key.some((field) => field.control === "password"), true);
+  const keyValue = RESOURCE_FIELDS.key.find((field) => field.name === "value");
+  assert.equal(keyValue?.control, "textarea");
+  assert.equal(keyValue?.inputType, undefined);
 });
 
 test("required fields produce inline, field-specific errors", () => {

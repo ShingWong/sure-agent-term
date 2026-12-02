@@ -763,3 +763,10 @@ dialog.sure-dialog {
   font: inherit;
   font-size: 0.82rem;
 }
+
+/* The key value control is a textarea so PEM private keys keep their newlines;
+   mask it locally without turning the value into an HTML attribute. */
+.sure-form__secret-input {
+  -webkit-text-security: disc;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}

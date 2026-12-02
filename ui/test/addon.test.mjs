@@ -86,6 +86,25 @@ test("forwards OSC 52 clipboard and primary selectors and rejects others", () =>
   addon.dispose();
 });
 
+test("OSC 52 queries and combined selectors are handled safely", () => {
+  const fake = fakeTerminal();
+  const events = [];
+  const addon = new SureAgentAddon({ onOsc: (event) => events.push(event) });
+  addon.activate(fake.terminal);
+
+  assert.equal(fake.fire(52, "c;?"), false);
+  assert.equal(fake.fire(52, "s0;YWJj"), false);
+  assert.equal(fake.fire(52, "cp;YWJj"), true);
+  assert.deepEqual(events, [
+    { kind: "52:c", payload: "YWJj" },
+    { kind: "52:p", payload: "YWJj" },
+  ]);
+  assert.equal(fake.fire(52, ";YWJj"), true);
+  assert.deepEqual(events.at(-1), { kind: "52:c", payload: "YWJj" });
+
+  addon.dispose();
+});
+
 test("reports mouse-tracking mode changes without consuming them", () => {
   const fake = fakeTerminal();
   const events = [];

@@ -62,6 +62,58 @@ function fakeModule() {
   };
 }
 
+test("child shells never inherit host bootstrap secrets", async () => {
+  const module = fakeModule();
+  const port = createPtyPort({
+    platform: "linux",
+    importer: async () => module,
+    scriptPath: null,
+  });
+  const saved = {
+    password: process.env.SURE_TERM_ADMIN_PASSWORD,
+    passphrase: process.env.SURE_TERM_VAULT_PASSPHRASE,
+    email: process.env.SURE_TERM_ADMIN_EMAIL,
+    update: process.env.SURE_TERM_UPDATE_URL,
+  };
+  process.env.SURE_TERM_ADMIN_PASSWORD = "admin-secret";
+  process.env.SURE_TERM_VAULT_PASSPHRASE = "vault-secret";
+  process.env.SURE_TERM_ADMIN_EMAIL = "admin@example.com";
+  process.env.SURE_TERM_UPDATE_URL = "https://updates.example/manifest.json";
+  try {
+    const handle = await port.spawn({
+      command: "sh",
+      cwd: "/data",
+      env: { TERM_EXTRA: "1" },
+      cols: 80,
+      rows: 24,
+    });
+    const env = module.spawned[0].spawned.options.env;
+    assert.equal(env.TERM_EXTRA, "1");
+    for (const key of [
+      "SURE_TERM_ADMIN_PASSWORD",
+      "SURE_TERM_VAULT_PASSPHRASE",
+      "SURE_TERM_ADMIN_EMAIL",
+      "SURE_TERM_UPDATE_URL",
+    ]) {
+      assert.equal(env[key], undefined, `${key} leaked into the child`);
+    }
+    await handle.kill("SIGTERM");
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      const name =
+        key === "password"
+          ? "SURE_TERM_ADMIN_PASSWORD"
+          : key === "passphrase"
+            ? "SURE_TERM_VAULT_PASSPHRASE"
+            : key === "email"
+              ? "SURE_TERM_ADMIN_EMAIL"
+              : "SURE_TERM_UPDATE_URL";
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 test("node-pty adapter wires data, write, resize, kill and listener removal", async () => {
   const module = fakeModule();
   const port = createPtyPort({

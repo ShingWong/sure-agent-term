@@ -47,10 +47,9 @@ export const RESOURCE_FIELDS: Readonly<Record<ResourceKind, readonly FormField[]
     {
       name: "value",
       label: "Key value",
-      control: "password",
-      inputType: "password",
+      control: "textarea",
       required: true,
-      help: "Sealed in the vault and cleared from this form after saving.",
+      help: "Sealed in the vault and cleared after saving; newlines are preserved for a private key.",
     },
   ],
   scriptlet: [

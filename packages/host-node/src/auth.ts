@@ -118,6 +118,9 @@ export class TermAuth {
           throw new TermError("E_AUTH_CONFIG", "local admin bootstrap failed", { cause: error });
         }
       }
+      // The password has done its one job (bootstrap). Keeping it in the host
+      // environment would hand it to every local PTY and any env dump.
+      if (env === process.env) delete env.SURE_TERM_ADMIN_PASSWORD;
     }
 
     return new TermAuth(adapter, adminEmail);

@@ -402,7 +402,7 @@ async function api(
   path: string,
   options: { method?: string; body?: unknown } = {},
 ): Promise<Record<string, unknown>> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { "x-sure-term": "1" };
   if (options.body !== undefined) headers["content-type"] = "application/json";
   let response: Response;
   try {
@@ -1632,7 +1632,34 @@ function renderResourceForm(): void {
     },
     onCancel: closeResourceForm,
   });
+  syncRenderedForm(form);
   formModalBody.append(form);
+}
+
+/**
+ * The sure-factor template applies `value` as an HTML attribute. That is
+ * ignored by textarea, clobbers a select before its options exist, and puts a
+ * secret into outerHTML. Re-apply the live form state after the control tree
+ * exists and keep secrets out of attributes.
+ */
+function syncRenderedForm(form: HTMLElement): void {
+  if (formState === null) return;
+  for (const control of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+    "input, select, textarea",
+  )) {
+    const value = formState.values[control.name] ?? "";
+    if (control instanceof HTMLSelectElement) {
+      control.value = value;
+      continue;
+    }
+    control.value = value;
+    if (formState.kind === "key" && control.name === "value") {
+      control.removeAttribute("value");
+      control.classList.add("sure-form__secret-input");
+    } else if (control instanceof HTMLInputElement && control.type === "password") {
+      control.removeAttribute("value");
+    }
+  }
 }
 
 function openResourceForm(
@@ -2184,6 +2211,10 @@ function handleOscEvent(
       return;
     }
     const target = clipboard.writeOsc(kind, text);
+    // A remote application asked for the system clipboard, not just the
+    // in-memory mirror. The write is quiet: a denied permission must not turn
+    // a working terminal action into an error toast.
+    if (kind === "52:c") void writeClipboard(text, true);
     setStatus(`OSC 52 updated ${target.toUpperCase()} (${text.length} characters).`, "info");
     return;
   }
@@ -2254,10 +2285,17 @@ function handleServerMessage(message: Record<string, unknown>): void {
     const b64 = readString(message, "b64");
     let payload = "";
     if (b64 !== null) {
-      try {
-        payload = new TextDecoder().decode(base64ToBytes(b64));
-      } catch {
-        payload = "";
+      if (kind === "52:c" || kind === "52:p") {
+        // The WS envelope already carries OSC 52 as base64, exactly like the
+        // addon path. Decoding here made handleOscEvent decode it a second
+        // time, corrupting base64-looking text and breaking deduplication.
+        payload = b64;
+      } else {
+        try {
+          payload = new TextDecoder().decode(base64ToBytes(b64));
+        } catch {
+          payload = "";
+        }
       }
     }
     handleOscEvent(pane, kind, payload, exitCode);

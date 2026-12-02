@@ -39,6 +39,23 @@ test("bootstraps a local admin, logs in and elevates the role", async () => {
   assert.equal(await auth.identity("not-a-token"), null);
 });
 
+test("removes the bootstrap password from the default host environment", async (t) => {
+  const saved = {
+    email: process.env.SURE_TERM_ADMIN_EMAIL,
+    password: process.env.SURE_TERM_ADMIN_PASSWORD,
+  };
+  process.env.SURE_TERM_ADMIN_EMAIL = `bootstrap-${Date.now()}@example.com`;
+  process.env.SURE_TERM_ADMIN_PASSWORD = "Bootstrap1";
+  t.after(() => {
+    if (saved.email === undefined) delete process.env.SURE_TERM_ADMIN_EMAIL;
+    else process.env.SURE_TERM_ADMIN_EMAIL = saved.email;
+    if (saved.password === undefined) delete process.env.SURE_TERM_ADMIN_PASSWORD;
+    else process.env.SURE_TERM_ADMIN_PASSWORD = saved.password;
+  });
+  await TermAuth.create();
+  assert.equal(process.env.SURE_TERM_ADMIN_PASSWORD, undefined);
+});
+
 test("denies a wrong password with E_AUTH_DENIED and no user enumeration", async () => {
   const auth = await TermAuth.create({ env: env() });
   await assert.rejects(auth.login(EMAIL, "WrongPass1"), code("E_AUTH_DENIED"));

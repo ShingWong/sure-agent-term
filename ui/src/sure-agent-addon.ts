@@ -28,6 +28,7 @@ export interface SureAgentAddonOptions {
 const OSC_133 = 133;
 const OSC_52 = 52;
 const MOUSE_TRACKING_MODES = new Set([1000, 1002, 1003]);
+const MAX_OSC52_PAYLOAD = 512 * 1024;
 
 type CsiParams = readonly (number | number[])[];
 
@@ -153,7 +154,18 @@ export class SureAgentAddon implements ITerminalAddon {
 
   #on52(data: string): boolean {
     const [selector, payload] = splitOnce(data, ";");
-    if (selector !== "c" && selector !== "p") return false;
-    return this.#emit({ kind: selector === "c" ? "52:c" : "52:p", payload });
+    // '?' is a query, not a value; never base64-decode it.
+    if (payload === "?") return false;
+    if (payload.length > MAX_OSC52_PAYLOAD) return false;
+    if (selector === "" || selector === "c") {
+      return this.#emit({ kind: "52:c", payload });
+    }
+    if (selector === "p") return this.#emit({ kind: "52:p", payload });
+    if (selector === "cp" || selector === "pc") {
+      const clipboard = this.#emit({ kind: "52:c", payload });
+      const primary = this.#emit({ kind: "52:p", payload });
+      return clipboard && primary;
+    }
+    return false;
   }
 }
