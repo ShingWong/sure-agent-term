@@ -30,6 +30,10 @@ if (!existsSync(uiIndex)) {
 }
 
 const flag = process.argv.indexOf("--binary");
+if (flag > -1 && (process.argv[flag + 1] === undefined || process.argv[flag + 1].startsWith("-"))) {
+  console.error("E_BENCH_FAILED: --binary needs a path");
+  process.exit(1);
+}
 const defaultName = process.platform === "win32" ? `${config.out}.exe` : config.out;
 const binary = flag > -1 ? resolve(process.argv[flag + 1]) : resolve(ROOT, defaultName);
 

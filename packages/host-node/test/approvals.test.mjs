@@ -41,6 +41,17 @@ test("a pending summary never contains the scriptlet body", () => {
   assert.equal(approvals.ttlMs, 1000);
 });
 
+test("closing a pane cancels only its pending approvals", () => {
+  const clock = { value: 1000 };
+  const approvals = storeAt(clock);
+  const first = approvals.create(request({ pane: 3 }));
+  const second = approvals.create(request({ pane: 4, scriptletId: 8 }));
+  assert.equal(approvals.cancelForPane(3), 1);
+  assert.deepEqual(approvals.list().map((item) => item.id), [second.id]);
+  assert.equal(approvals.cancelForPane(3), 0);
+  assert.equal(approvals.list().some((item) => item.id === first.id), false);
+});
+
 test("take returns the body once and removes the approval", () => {
   const clock = { value: 1000 };
   const approvals = storeAt(clock);

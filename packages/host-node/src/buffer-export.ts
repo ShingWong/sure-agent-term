@@ -156,7 +156,7 @@ export function buildBufferLayout(input: BufferDocumentInput): {
             kind: "footer",
             zones: {
               left: notice === null ? "complete" : "bounded export",
-              right: `offset ${input.offset}`,
+              center: `offset ${input.offset}`,
             },
             rule: true,
           },
@@ -200,5 +200,5 @@ html,body{margin:0;background:#fff;color:var(--text)}
 export function renderBufferDocument(input: BufferDocumentInput): string {
   const { layout, data } = buildBufferLayout(input);
   const result = renderDocument({ layout, data });
-  return `${BUFFER_DOCUMENT_CSS}\n${result.html}`;
+  return `<!doctype html>\n<meta charset="utf-8">\n${BUFFER_DOCUMENT_CSS}\n${result.html}`;
 }

@@ -5,6 +5,6 @@ set -eu
 
 cd "$(git rev-parse --show-toplevel)"
 
-npm run verify:docs
+npm run verify:docs -- --base HEAD
 npm run build
 node --test packages/core/test/core.test.mjs

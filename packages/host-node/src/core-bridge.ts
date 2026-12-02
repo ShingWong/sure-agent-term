@@ -16,10 +16,25 @@ import { mountWasmCore, type CoreHandle } from "@shing.wong/sure-wasm-helper/was
 
 import { TermError } from "./errors.js";
 
+const MAX_FRAME_PAYLOAD = (1 << 20) - 2;
+const MAX_LINE_BYTES = 1 << 20;
 const DEFAULT_CORE_URL = new URL("../../core/dist/core.wasm", import.meta.url);
+const CORE_PACKAGE_SPECIFIER = "@shing.wong/sure-agent-term-core/wasm";
 
-/** Default on-disk core path, resolved relative to this module (src or dist). */
-export const defaultCoreWasmPath = fileURLToPath(DEFAULT_CORE_URL);
+function resolvedCorePackagePath(): string | null {
+  try {
+    return fileURLToPath(import.meta.resolve(CORE_PACKAGE_SPECIFIER));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Default on-disk core path. A published install resolves the core package's
+ * `./wasm` export; a monorepo checkout falls back to the relative dist path.
+ */
+export const defaultCoreWasmPath =
+  resolvedCorePackagePath() ?? fileURLToPath(DEFAULT_CORE_URL);
 
 /** A decoded core frame, with the payload copied out of wasm memory. */
 export interface DecodedFrame {
@@ -117,12 +132,29 @@ export class CoreBridge {
     if (!(this.#memory instanceof WebAssembly.Memory)) {
       throw new TermError("E_ABI_MISMATCH", "core does not export its linear memory");
     }
+    for (const name of [
+      "at_frame_decode",
+      "at_frame_encode_data",
+      "at_frame_encode_resize",
+      "at_frame_encode_group",
+      "at_out_ptr",
+      "at_out_len",
+      "at_osc_parse",
+      "at_buf_append",
+      "at_buf_lines",
+      "at_buf_line_ptr",
+      "at_buf_line_len",
+    ]) {
+      if (typeof (this.#exports as unknown as Record<string, unknown>)[name] !== "function") {
+        throw new TermError("E_ABI_MISMATCH", `core is missing export ${name}`);
+      }
+    }
   }
 
   /** Mount the core, complete the `sure_*` handshake and return a bridge. */
   static async open(options: CoreBridgeOptions = {}): Promise<CoreBridge> {
-    const wasm = await loadWasm(options.wasm);
     try {
+      const wasm = await loadWasm(options.wasm);
       const handle = await mountWasmCore<WebAssembly.Instance>({
         wasmBytes: wasm,
         instantiate: async (module, imports) =>
@@ -155,11 +187,15 @@ export class CoreBridge {
     if (bytes.length === 0) return { ptr: 0, len: 0 };
     const memory = this.#memory;
     const currentSize = memory.buffer.byteLength;
-    if (
-      this.#scratchMemorySize !== currentSize ||
-      this.#scratchCapacity < bytes.length
-    ) {
-      const pages = Math.max(1, Math.ceil(bytes.length / 65536));
+    // Re-anchor only if something else grew memory; otherwise extend the
+    // existing scratch by the delta instead of abandoning whole page runs.
+    if (this.#scratchPtr === 0 || this.#scratchPtr + this.#scratchCapacity > currentSize) {
+      this.#scratchPtr = currentSize;
+      this.#scratchCapacity = 0;
+    }
+    if (this.#scratchCapacity < bytes.length) {
+      const extra = bytes.length - this.#scratchCapacity;
+      const pages = Math.max(1, Math.ceil(extra / 65536));
       try {
         memory.grow(pages);
       } catch (error) {
@@ -167,8 +203,7 @@ export class CoreBridge {
           cause: error,
         });
       }
-      this.#scratchPtr = currentSize;
-      this.#scratchCapacity = pages * 65536;
+      this.#scratchCapacity += pages * 65536;
       this.#scratchMemorySize = memory.buffer.byteLength;
     }
     new Uint8Array(memory.buffer, this.#scratchPtr, bytes.length).set(bytes);
@@ -196,6 +231,12 @@ export class CoreBridge {
   /** Encode `0x00 pane bytes` through the core encoder. */
   encodeData(pane: number, bytes: Uint8Array): Buffer {
     const exports = this.#live();
+    if (!Number.isInteger(pane) || pane < 0 || pane > 255) {
+      throw new TermError("E_FRAME_INVALID", "pane must be an integer in 0..255");
+    }
+    if (bytes.length > MAX_FRAME_PAYLOAD) {
+      throw new TermError("E_FRAME_INVALID", "data frame is too large");
+    }
     const input = asBytes(bytes);
     const region = this.#write(input);
     if (exports.at_frame_encode_data(pane, region.ptr, region.len) !== 0) {
@@ -207,6 +248,12 @@ export class CoreBridge {
   /** Encode `0x01 pane cols-be rows-be`. */
   encodeResize(pane: number, cols: number, rows: number): Buffer {
     const exports = this.#live();
+    if (!Number.isInteger(pane) || pane < 0 || pane > 255) {
+      throw new TermError("E_FRAME_INVALID", "pane must be an integer in 0..255");
+    }
+    if (!Number.isInteger(cols) || cols < 0 || cols > 65535 || !Number.isInteger(rows) || rows < 0 || rows > 65535) {
+      throw new TermError("E_FRAME_INVALID", "cols and rows must be integers in 0..65535");
+    }
     if (exports.at_frame_encode_resize(pane, cols, rows) !== 0) {
       throw new TermError("E_FRAME_INVALID", "the core rejected a resize frame");
     }
@@ -216,6 +263,12 @@ export class CoreBridge {
   /** Encode `0x02 group bytes`. */
   encodeGroup(group: number, bytes: Uint8Array): Buffer {
     const exports = this.#live();
+    if (!Number.isInteger(group) || group < 0 || group > 255) {
+      throw new TermError("E_FRAME_INVALID", "group must be an integer in 0..255");
+    }
+    if (bytes.length > MAX_FRAME_PAYLOAD) {
+      throw new TermError("E_FRAME_INVALID", "group frame is too large");
+    }
     const input = asBytes(bytes);
     const region = this.#write(input);
     if (exports.at_frame_encode_group(group, region.ptr, region.len) !== 0) {
@@ -257,6 +310,12 @@ export class CoreBridge {
    */
   appendLine(bytes: Uint8Array): void {
     const exports = this.#live();
+    if (bytes.length > MAX_LINE_BYTES) {
+      throw new TermError("E_BUFFER_LIMIT", "the scrollback buffer is full", {
+        status: 507,
+        details: { limit: 2000 },
+      });
+    }
     const region = this.#write(asBytes(bytes));
     if (exports.at_buf_append(region.ptr, region.len) !== 0) {
       throw new TermError("E_BUFFER_LIMIT", "the scrollback buffer is full", {

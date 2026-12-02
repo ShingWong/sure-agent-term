@@ -6,7 +6,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,7 +59,18 @@ function envFor(extra = {}) {
 test("the standalone binary answers --version without a checkout", () => {
   const result = spawnSync(binary, ["--version"], { cwd: isolated, encoding: "utf8", env: envFor() });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout.trim(), /^0\.3\.1/);
+  assert.match(result.stdout.trim(), /^0\.3\.2/);
+});
+
+test("the standalone binary embeds the SSH client and a fixed default port", () => {
+  const bytes = readFileSync(binary);
+  assert.equal(
+    bytes.includes(Buffer.from("ssh2/lib/client")),
+    true,
+    "ssh2 must be bundled, not left as a runtime import",
+  );
+  const config = readFileSync(CONFIG, "utf8");
+  assert.match(config, /"noArgsArgs":\s*"serve --ui --port 8798/);
 });
 
 test("the standalone binary runs doctor with the script PTY fallback", () => {

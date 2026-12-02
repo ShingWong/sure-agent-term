@@ -85,6 +85,7 @@ export { createPtyPort, type CreatePtyPortOptions } from "./pty.js";
 export {
   createSshPort,
   MemoryHostKeyStore,
+  StoreHostKeyStore,
   hostKeyFingerprint,
   type CreateSshPortOptions,
   type HostKeyStore,

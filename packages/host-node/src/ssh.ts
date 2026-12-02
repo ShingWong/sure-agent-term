@@ -56,7 +56,7 @@ export class MemoryHostKeyStore implements HostKeyStore {
   readonly #keys = new Map<string, string>();
 
   #id(host: string, port: number): string {
-    return `${host}:${port}`;
+    return `${host.toLowerCase()}:${port}`;
   }
 
   async get(host: string, port: number): Promise<string | null> {
@@ -65,6 +65,30 @@ export class MemoryHostKeyStore implements HostKeyStore {
 
   async set(host: string, port: number, fingerprint: string): Promise<void> {
     this.#keys.set(this.#id(host, port), fingerprint);
+  }
+}
+
+/**
+ * Persist host-key fingerprints in the store's settings table. M2b wires this
+ * into the server and CLI so a restart does not silently re-run first-use trust.
+ */
+export class StoreHostKeyStore implements HostKeyStore {
+  readonly #settings: { get(key: string): string | null; set(key: string, value: string): void };
+
+  constructor(settings: { get(key: string): string | null; set(key: string, value: string): void }) {
+    this.#settings = settings;
+  }
+
+  #id(host: string, port: number): string {
+    return `hostkey:${host.toLowerCase()}:${port}`;
+  }
+
+  async get(host: string, port: number): Promise<string | null> {
+    return this.#settings.get(this.#id(host, port));
+  }
+
+  async set(host: string, port: number, fingerprint: string): Promise<void> {
+    this.#settings.set(this.#id(host, port), fingerprint);
   }
 }
 
@@ -105,6 +129,8 @@ class SshSessionImpl implements SshSession {
   #detach: (() => void) | null = null;
   readonly #data = new Set<(data: Uint8Array) => void>();
   readonly #exit = new Set<(reason: string) => void>();
+  readonly #pending: Uint8Array[] = [];
+  #pendingBytes = 0;
 
   constructor(client: SshClientLike, id: string) {
     this.#client = client;
@@ -120,6 +146,15 @@ class SshSessionImpl implements SshSession {
     const onData = (data: Buffer | Uint8Array): void => {
       if (this.#finished) return;
       const chunk = toBytes(data);
+      if (this.#data.size === 0) {
+        // The SSH banner/MOTD can arrive before the caller attaches onData.
+        // Hold a bounded prefix rather than dropping the first prompt.
+        if (this.#pendingBytes < 64 * 1024) {
+          this.#pending.push(chunk);
+          this.#pendingBytes += chunk.length;
+        }
+        return;
+      }
       for (const listener of [...this.#data]) listener(chunk);
     };
     const onClose = (code?: number | null, signal?: string | null): void => {
@@ -178,6 +213,11 @@ class SshSessionImpl implements SshSession {
   onData(listener: (data: Uint8Array) => void): () => void {
     if (this.#finished) return () => {};
     this.#data.add(listener);
+    if (this.#pending.length > 0) {
+      const pending = this.#pending.splice(0);
+      this.#pendingBytes = 0;
+      for (const chunk of pending) listener(chunk);
+    }
     return () => this.#data.delete(listener);
   }
 
@@ -198,6 +238,8 @@ class SshSessionImpl implements SshSession {
     this.#detach = null;
     this.#stream = null;
     this.#data.clear();
+    this.#pending.length = 0;
+    this.#pendingBytes = 0;
     const listeners = [...this.#exit];
     this.#exit.clear();
     for (const listener of listeners) listener(reason);
@@ -242,6 +284,8 @@ class HostSshPort implements SshPort {
     }
 
     let pendingFingerprint: string | null = null;
+    // Pin the first accepted key for the whole connection, including a rekey.
+    let expected = known;
     let hostKeyRejected = false;
     let settled = false;
 
@@ -288,7 +332,14 @@ class HostSshPort implements SshPort {
       };
 
       const onClose = (): void => {
-        if (!settled) fail("E_SSH_CONNECT", "SSH connection closed before the shell opened");
+        if (!settled) {
+          fail(
+            hostKeyRejected ? "E_SSH_HOST_KEY" : "E_SSH_CONNECT",
+            hostKeyRejected
+              ? "the SSH host key was rejected"
+              : "SSH connection closed before the shell opened",
+          );
+        }
       };
 
       const openShell = (): void => {
@@ -325,6 +376,7 @@ class HostSshPort implements SshPort {
             });
             return;
           }
+          if (settled) return;
         }
         openShell();
       };
@@ -339,11 +391,12 @@ class HostSshPort implements SshPort {
       ): boolean => {
         const fingerprint = hostKeyFingerprint(key);
         let valid: boolean;
-        if (known !== null) {
-          valid = known === fingerprint;
+        if (expected !== null) {
+          valid = expected === fingerprint;
         } else if (options.hostKey === "accept-new") {
           valid = true;
           pendingFingerprint = fingerprint;
+          expected = fingerprint;
         } else {
           valid = false;
         }
@@ -382,8 +435,15 @@ let ssh2Module: Promise<{ Client: new () => SshClientLike }> | null = null;
 
 async function defaultClientFactory(): Promise<SshClientLike> {
   if (ssh2Module === null) {
-    const specifier = "ssh2";
-    ssh2Module = import(specifier) as Promise<{ Client: new () => SshClientLike }>;
+    // Keep the specifier a literal: a variable makes esbuild leave a runtime
+    // import behind, so the SEA cannot bundle ssh2.
+    ssh2Module = import("ssh2").then(
+      (module) => module as { Client: new () => SshClientLike },
+      (error) => {
+        ssh2Module = null;
+        throw new TermError("E_SSH_UNAVAILABLE", "ssh2 could not be loaded", { cause: error });
+      },
+    );
   }
   const module = await ssh2Module;
   if (typeof module.Client !== "function") {

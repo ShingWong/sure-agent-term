@@ -30,7 +30,6 @@ const REQUIRED_DOCS = new Map([
   ["scripts/bench-cold.mjs", ["docs/design.md"]],
   ["scripts/package.mjs", ["docs/design.md"]],
   ["sure-pack.json", ["docs/design.md"]],
-  ["bench/entry.mjs", ["docs/design.md"]],
   ["ui/index.html", ["docs/plan-agent-term.md"]],
   ["ui/README.md", ["docs/plan-agent-term.md"]],
   ["package.json", ["docs/design.md"]],
@@ -94,6 +93,18 @@ function checkCurrency(base) {
     if (file.startsWith("docs/") || file.startsWith("packages/core/test/")) continue;
     let required = REQUIRED_DOCS.get(file);
     if (!required && file.startsWith("packages/") && file.includes("/src/")) {
+      required = ["docs/design.md"];
+    }
+    if (!required && file.startsWith("ui/src/")) {
+      required = ["docs/plan-agent-term.md"];
+    }
+    if (!required && file.startsWith("ui/test/")) {
+      required = ["docs/plan-agent-term.md"];
+    }
+    if (!required && file.startsWith("e2e/")) {
+      required = ["docs/design.md", "docs/plan-agent-term.md"];
+    }
+    if (!required && file.startsWith("scripts/")) {
       required = ["docs/design.md"];
     }
     if (!required) continue;

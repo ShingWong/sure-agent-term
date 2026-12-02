@@ -9,7 +9,7 @@
 // verifier lets unlock() reject a wrong passphrase before any record is read;
 // it contains a fixed marker, never a user secret.
 
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scrypt as scryptCallback } from "node:crypto";
 
 import { TermError } from "./errors.js";
 import type { TermStore } from "./store.js";
@@ -23,6 +23,7 @@ const SALT_KEY = "vault.kdf.salt";
 const VERIFIER_KEY = "vault.verifier";
 const VERIFIER_MARKER = "sure-agent-term:vault:v1";
 
+
 function b64(value: Uint8Array): string {
   return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("base64");
 }
@@ -33,6 +34,20 @@ function unb64(value: string): Buffer {
   } catch (error) {
     throw new TermError("E_VAULT_DECRYPT", "vault record is not valid base64", { cause: error });
   }
+}
+
+function scryptAsync(
+  passphrase: string,
+  salt: Buffer,
+  keylen: number,
+  options: { N: number; r: number; p: number; maxmem: number },
+): Promise<Buffer> {
+  return new Promise((resolvePromise, reject) => {
+    scryptCallback(passphrase, salt, keylen, options, (error, key) => {
+      if (error) reject(error);
+      else resolvePromise(key);
+    });
+  });
 }
 
 function validName(name: string): string {
@@ -79,30 +94,35 @@ export class Vault {
       throw new TermError("E_VAULT_DECRYPT", "vault salt has the wrong length");
     }
 
-    const key = scryptSync(passphrase, salt, KEY_BYTES, {
+    // Async scrypt keeps a hostile passphrase guess from freezing every
+    // attached terminal; the key is zeroized on every failure path.
+    const key = await scryptAsync(passphrase, salt, KEY_BYTES, {
       N: SCRYPT.N,
       r: SCRYPT.r,
       p: SCRYPT.p,
       maxmem: SCRYPT.maxmem,
     });
 
-    const verifier = this.#store.settings.get(VERIFIER_KEY);
-    if (verifier === null) {
-      if (this.#store.secrets.list().length > 0) {
-        key.fill(0);
-        throw new TermError("E_VAULT_DECRYPT", "vault verifier is missing");
+    try {
+      const verifier = this.#store.settings.get(VERIFIER_KEY);
+      if (verifier === null) {
+        if (this.#store.secrets.list().length > 0) {
+          throw new TermError("E_VAULT_DECRYPT", "vault verifier is missing");
+        }
+        this.#store.settings.set(VERIFIER_KEY, this.#sealWith(key, VERIFIER_MARKER, VERIFIER_KEY));
+        this.#replaceKey(key);
+        return;
       }
-      this.#store.settings.set(VERIFIER_KEY, this.#sealWith(key, VERIFIER_MARKER, VERIFIER_KEY));
-      this.#replaceKey(key);
-      return;
-    }
 
-    const marker = this.#openWith(key, verifier, VERIFIER_KEY);
-    if (!marker.equals(Buffer.from(VERIFIER_MARKER, "utf8"))) {
+      const marker = this.#openWith(key, verifier, VERIFIER_KEY);
+      if (!marker.equals(Buffer.from(VERIFIER_MARKER, "utf8"))) {
+        throw new TermError("E_VAULT_DECRYPT", "vault verifier did not match");
+      }
+      this.#replaceKey(key);
+    } catch (error) {
       key.fill(0);
-      throw new TermError("E_VAULT_DECRYPT", "vault verifier did not match");
+      throw error;
     }
-    this.#replaceKey(key);
   }
 
   async lock(): Promise<void> {
@@ -121,7 +141,9 @@ export class Vault {
       `${record.iv}.${record.tag}.${record.ciphertext}`,
       recordName,
     );
-    return new Uint8Array(plaintext);
+    const out = new Uint8Array(plaintext);
+    plaintext.fill(0);
+    return out;
   }
 
   async set(name: string, value: Uint8Array | string): Promise<void> {
@@ -170,8 +192,9 @@ export class Vault {
     const input =
       typeof plaintext === "string"
         ? Buffer.from(plaintext, "utf8")
-        : Buffer.from(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength);
+        : Buffer.from(plaintext); // copy: never zeroize the caller's buffer
     const body = Buffer.concat([cipher.update(input), cipher.final()]);
+    input.fill(0);
     const tag = cipher.getAuthTag();
     return `${b64(iv)}.${b64(tag)}.${b64(body)}`;
   }

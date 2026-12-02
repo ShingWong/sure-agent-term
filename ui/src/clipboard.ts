@@ -119,6 +119,7 @@ export type ConsoleKeyAction =
   | "export"
   | "print-screen"
   | "print-buffer"
+  | "open-approvals"
   | null;
 
 export interface KeyLike {
@@ -145,7 +146,13 @@ export function consoleKeyAction(input: KeyLike): ConsoleKeyAction {
   if (input.altKey) {
     return key === "p" && !input.shiftKey ? "print-buffer" : null;
   }
-  if (key === "c") return input.shiftKey ? "copy-selection" : "copy-smart";
+  if (key === "c") {
+    // Cmd+C on macOS is always a copy gesture, never a SIGINT. With no
+    // selection it is a no-op, not \x03.
+    if (input.metaKey === true && input.ctrlKey !== true) return "copy-selection";
+    return input.shiftKey ? "copy-selection" : "copy-smart";
+  }
+  if (key === "r" && input.shiftKey) return "open-approvals";
   if (key === "v" && input.shiftKey) return "paste-clipboard";
   if (key === "a" && input.shiftKey) return "copy-whole";
   if (key === "l" && input.shiftKey) return "clear";

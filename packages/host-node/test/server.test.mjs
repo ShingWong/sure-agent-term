@@ -356,7 +356,7 @@ test("config is authenticated and reports the relay, version and core ABI", asyn
   assert.equal(config.status, 200);
   assert.equal(config.json.uiUrl, server.uiUrl);
   assert.equal(config.json.relayUrl, server.relayUrl);
-  assert.equal(config.json.version, "0.3.1");
+  assert.equal(config.json.version, "0.3.2");
   assert.equal(typeof config.json.build, "string");
   assert.equal(config.json.coreAbi, 1);
   assert.equal(config.text.includes("token"), false);
@@ -539,6 +539,8 @@ test("SSH panes expose their saved host identity", async (t) => {
   });
   assert.equal(createdHost.status, 201);
   const hostId = createdHost.json.host.id;
+  // The host now refuses to guess when the vault is locked; unlock it first.
+  await parts.vault.unlock("test-passphrase");
 
   const created = await api(server, "/api/panes", {
     method: "POST",
@@ -566,6 +568,33 @@ test("SSH panes expose their saved host identity", async (t) => {
   ]);
   const closed = await api(server, "/api/panes/1", { method: "DELETE", cookie });
   assert.equal(closed.status, 200);
+});
+
+test("logout revokes relay sockets and closes their panes", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const origin = `http://127.0.0.1:${server.uiPort}`;
+  const client = await openClient(server, cookie, origin);
+  t.after(() => client.ws.terminate());
+
+  const created = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  assert.equal(created.status, 201);
+  client.ws.send(JSON.stringify({ type: "hello" }));
+  await client.json((message) => message.type === "status" && typeof message.socket === "string");
+
+  const logout = await api(server, "/api/auth/logout", { method: "POST", cookie });
+  assert.equal(logout.status, 200);
+  const revoked = await client.json((message) => message.code === "E_AUTH_DENIED");
+  assert.equal(revoked.status, 401);
+
+  const fresh = await login(server);
+  const panes = await api(server, "/api/panes", { cookie: fresh });
+  assert.deepEqual(panes.json.panes, []);
 });
 
 test("mutating API routes require CSRF headers, JSON and the loopback Host", async (t) => {

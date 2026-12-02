@@ -4,7 +4,7 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 + M3 (version 0.3.1).**
+**Status: M0 + M1 + M2 + M3 (version 0.3.2).**
 The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
 host-side security/port foundation (SQLite store, encrypted vault, local auth,
 write fencing, PTY, SSH and a deterministic fake brain), the loopback host
@@ -21,8 +21,10 @@ adds the committed Playwright matrix in `e2e/` and the 0.3.0 release candidate:
 login, panes, clipboard, print/export, approvals, updates, reconnect and
 shutdown against the real host. v0.3.1 adds the GUI Connections panel
 (Connect/Disconnect, active panes, credentials), `host connect`/`host test`,
-a host-key `mouse` badge and the single-write middle-click fix. Real federation
-and the explicit SSH host-key trust UX are M4.
+a host-key `mouse` badge and the single-write middle-click fix. v0.3.2 closes
+the independent security/correctness review (CSRF/Host, child env, crash paths,
+OSC 52, forms, SEA/SSH, sessions, vault, core and CLI hardening). Real
+federation and the explicit SSH host-key trust UX are M4.
 
 ## Packages
 

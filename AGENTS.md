@@ -42,7 +42,9 @@ bounded reconnect) at the same version. M3b adds the live buffer,
 clipboard/print, settings/CRUD drawer, generated forms, scriptlet approvals and
 the updater UI. M3c adds the committed real-host browser matrix in `e2e/` and
 ships v0.3.0. v0.3.1 adds the GUI/CLI connection manager, the `mouse` badge and
-the single-write middle-click fix. M4 (real Positronic adapter, explicit SSH
+the single-write middle-click fix. v0.3.2 closes the independent review findings
+(CSRF/Host, child env, crash paths, OSC 52, forms, SEA/SSH, sessions, vault,
+core and CLI hardening). M4 (real Positronic adapter, explicit SSH
 host-key trust UX, persistent sessions and federation) is the next plan. Do
 not claim M4 when only its plan exists.
 

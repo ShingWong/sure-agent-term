@@ -947,7 +947,7 @@ do not rediscover them incorrectly.
   boundary. A real Positronic CLI/HTTP adapter is M4. M2a ships the fake
   runtime; there is still no network adapter.
 - **Version map.** M2 is v0.2.0, M3 is v0.3.0, the connection/mouse follow-up
-  is v0.3.1 and M4 is v0.4.0. M2 and the committed M3 scope are complete in
+  is v0.3.1, the review remediation is v0.3.2 and M4 is v0.4.0. M2 and the committed M3 scope are complete in
   v0.3.0; v0.3.1 adds the GUI/CLI connection manager and the middle-click
   selection fix. M4 remains the real Positronic adapter, explicit SSH
   host-key trust UX, persistent sessions and federation. `README.md`, this
@@ -980,3 +980,73 @@ check on every push and pull request.
   `send: Send | null`, panes bind socket ids, and `sendToPane` resolves the
   current sender. A regression test asserts exactly one binary frame after
   several client messages.
+
+## ADR-034 — Code-review remediation for the v0.3.1 audit
+
+**Decision.** The 2026-12-02 review findings are closed in the product tree with
+regression tests; generic-component fixes stay upstream. The concrete changes:
+
+- **CSRF and DNS rebinding.** Every mutating `/api/*` route (including login
+  and logout) now requires `x-sure-term: 1`, an allowed or absent Origin, and
+  `application/json` when a body is present. Every API/update request must
+  carry a loopback `Host` (or an explicit `SURE_TERM_ALLOWED_ORIGINS` host).
+  `ui/src/main.ts` sends the header on every `api()` call.
+- **Child environment.** `pty.ts` builds a child env without
+  `SURE_TERM_ADMIN_PASSWORD`, `SURE_TERM_VAULT_PASSPHRASE`,
+  `SURE_TERM_ADMIN_EMAIL` or `SURE_TERM_UPDATE_URL`; `TermAuth.create()` deletes
+  the bootstrap password from the process env after registering the admin.
+- **Availability.** Pane ids are allocated from the lowest free slot in
+  `1..255` and released on close/error. PTY/SSH output is chunked to the core's
+  `MAX_OUT - 2` limit and the whole handler is guarded; a failing pane closes
+  instead of crashing the host. `ScriptHandle` listens for stdin `error`, and
+  `SshSessionImpl` listens for stream errors plus a permanent no-op client
+  error listener during teardown.
+- **OSC 52.** The core decodes into a staging buffer and copies only after full
+  validation (a malformed `QUFB!!!=` cannot partially overwrite the clipboard).
+  The UI passes the server's base64 through once, deduplicates addon/WS events,
+  and calls `writeClipboard` for `52:c`. The addon ignores `?`, supports
+  `cp`/`pc`/empty selectors and caps the payload.
+- **Forms.** The generated renderer's attribute-only `value` is followed by a
+  live `.value` sync for `<select>`, `<textarea>` and `<input>`; secret fields
+  remove their `value` attribute. The key form uses a masked textarea so PEM
+  private keys keep newlines and are not truncated at 4096 bytes.
+- **E2E truth.** `_poll()` only satisfies a predicate inside the `try`; an
+  exception is retried, never treated as a pass. The 15-step matrix was rerun
+  and genuinely passes.
+- **Packaging and SSH.** `ssh2` is a static literal import; optional native
+  `cpu-features` and `sshcrypto.node` are esbuild externals with pure-JS
+  fallbacks, so the SEA embeds the SSH client. `noArgsArgs` passes `--port
+  8798`, and `defaultCoreWasmPath` resolves the core package's `./wasm` export
+  before the monorepo fallback.
+- **Host keys and sessions.** A `StoreHostKeyStore` persists fingerprints in
+  the settings table; first acceptance pins the key for the connection, host
+  names are lowercased, initial SSH bytes are buffered up to 64 KiB, and a
+  rejected key maps to `E_SSH_HOST_KEY` on close. Logout revokes all relay
+  sockets for the token, closes their panes and locks the vault; every relay
+  message re-checks the HTTP session.
+- **Vault and shell.** `unlock()` uses async scrypt, zeroizes the key on failure
+  and copies plaintext before sealing; unlock is rate-limited after five
+  failures. The `script` fallback forces `SHELL=/bin/sh` for the outer
+  invocation; CLI key/host helpers lock the vault in `finally`.
+- **Core and bridge.** Exit codes reject i32 overflow, `at_buf_append` keeps an
+  overflow sticky and only strips `\r` after `\n`, embedded ESC in OSC bodies is
+  rejected, resize payload pointers are zero, bounds use `u32`, and
+  `copyIntoOut` uses `memory.copy`. The bridge validates pane/size/frame limits
+  before growing memory, extends scratch by delta pages, and checks required
+  `at_*` exports.
+- **CLI/UI/updater.** `--agent -`/`--agent-stdin` read envelopes from stdin and
+  argv secrets are rejected; CRLF passphrases, `--no-open`, raw-mode cleanup,
+  `E_SCRIPTLET_NOT_FOUND`, prototype-safe agent positionals and the shebang
+  mode are fixed. The UI guards pane allocation, replays only the exact stale
+  sequence, starts middle-click fallback on mouseup, tracks mouse modes as a
+  set, and resets them on reuse. Update checks are wrapped, package detection
+  uses `isSea()`, and downloads/applies are single-flight.
+- **Defence in depth.** HTML buffer exports carry a CSP and a doctype/meta;
+  the print iframe is sandboxed without scripts; the vault passphrase input is
+  `autocomplete="off"`; group/footer offsets no longer collide with page
+  numbers.
+
+**Limits.** `ui/src/main.ts` is still one module; WO-21's split and the
+sure-factor/sure-wasm-helper upstream patches remain follow-ups (the product
+uses local post-sync and explicit externals meanwhile). The full WO-23 E2E
+expansion is not claimed beyond the committed 15-step matrix.

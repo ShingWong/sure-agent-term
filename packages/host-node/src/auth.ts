@@ -148,7 +148,7 @@ export class TermAuth {
       throw new TermError("E_AUTH_DENIED", "authentication denied", { status: 401 });
     }
     try {
-      const session = await this.#adapter.login({ email, password });
+      const session = await this.#adapter.login({ email: normaliseEmail(email), password });
       return asAuthSession({ ...session, identity: this.#elevate(session.identity) });
     } catch (error) {
       throw new TermError("E_AUTH_DENIED", "authentication denied", {

@@ -118,11 +118,15 @@ test("reports mouse-tracking mode changes without consuming them", () => {
 
   assert.equal(fake.fireCsi("?", "h", [1000]), false);
   assert.deepEqual(events, [true]);
-  // A second enable is not a state change.
+  // A second tracking mode keeps the pane active.
   assert.equal(fake.fireCsi("?", "h", [1002]), false);
   assert.deepEqual(events, [true]);
 
   assert.equal(fake.fireCsi("?", "l", [1000]), false);
+  assert.deepEqual(events, [true]);
+  assert.equal(fake.fireCsi("?", "l", [1002]), false);
+  assert.deepEqual(events, [true, false]);
+  addon.resetMouseMode();
   assert.deepEqual(events, [true, false]);
 
   addon.dispose();

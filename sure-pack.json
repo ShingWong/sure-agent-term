@@ -8,6 +8,10 @@
   "envBuild": "SURE_TERM_BUILD",
   "envUi": "SURE_TERM_UI_DIR",
   "envLaunch": "SURE_TERM_LAUNCH_ARGS",
-  "noArgsArgs": "serve --ui --ui-dir {uiDir}",
-  "external": ["node-pty"]
+  "noArgsArgs": "serve --ui --port 8798 --ui-dir {uiDir}",
+  "external": [
+    "node-pty",
+    "cpu-features",
+    "./crypto/build/Release/sshcrypto.node"
+  ]
 }

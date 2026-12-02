@@ -136,6 +136,17 @@ export class ApprovalStore {
    * Remove and return an approval. The caller writes the body exactly once and
    * must not call this again for the same id: a second call is a 409.
    */
+  /** Drop pending approvals bound to a pane that has closed. */
+  cancelForPane(pane: number): number {
+    let removed = 0;
+    for (const [id, record] of this.#pending) {
+      if (record.pane !== pane) continue;
+      this.#pending.delete(id);
+      removed += 1;
+    }
+    return removed;
+  }
+
   take(id: string): ApprovalExecution {
     this.sweep();
     const record = this.#pending.get(id);

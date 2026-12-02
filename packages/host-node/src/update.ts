@@ -12,6 +12,7 @@
 //     after the helper has spawned `apply-update`.
 
 import { basename } from "node:path";
+import { isSea } from "node:sea";
 
 import {
   createSelfUpdater,
@@ -65,8 +66,12 @@ export function resolveUpdateManifestUrl(options: TermUpdateOptions = {}): strin
  * real executable, while `node dist/index.js` starts node itself.
  */
 export function updateIsPackaged(options: TermUpdateOptions = {}): boolean {
-  const execPath = options.execPath ?? process.execPath;
-  return !/^node(\.exe)?$/i.test(basename(execPath));
+  if (options.execPath === undefined) return isSea();
+  return !/^(node|nodejs)(\d[\w.-]*)?(\.exe)?$/i.test(basename(options.execPath));
+}
+
+function sanitizeUpdateError(message: string): string {
+  return message.replace(/https?:\/\/[^\s)'"\]]+/gi, "[url]");
 }
 
 function updaterFor(options: TermUpdateOptions, manifestUrl: string): SelfUpdater {
@@ -132,7 +137,23 @@ export async function checkTermUpdate(
       error: `no update URL is configured (set ${UPDATE_URL_ENV})`,
     };
   }
-  const info = await updaterFor(options, manifestUrl).check();
+  let info;
+  try {
+    info = await updaterFor(options, manifestUrl).check();
+  } catch (error) {
+    return {
+      ok: false,
+      current,
+      currentVersion,
+      currentBuild: current,
+      latest: "",
+      updateAvailable: false,
+      selfUpdate,
+      asset: null,
+      code: "E_UPDATE_MANIFEST",
+      error: sanitizeUpdateError(messageOf(error)),
+    };
+  }
   const result: TermUpdateCheck = {
     ok: info.ok,
     current: info.current,

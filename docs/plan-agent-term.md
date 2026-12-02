@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.1).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.2).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -292,3 +292,19 @@ Delivered:
 Still M4: explicit SSH host-key trust, agent/ProxyJump, persisted sessions and
 a connection manager for a running `serve` process from the CLI. The pane table
 and host keys stay in host memory.
+
+### Code-review remediation 2026-12-02
+
+The independent v0.3.1 review is closed for the product tree. P0: the CSRF/Host
+gate, child-env secret stripping, pane-id/chunk/error crash paths, OSC 52
+staging and single decode, generated-form state/secret handling and the E2E
+`_poll` false pass. P1/P2: SEA `ssh2` bundling and port, persistent host keys
+and session revocation, script-shell quoting, async scrypt/rate limiting,
+core/CoreBridge hardening, CLI stdin/argv secrets and raw-mode cleanup, UI
+allocation/stale/middle-click/mouse-mode fixes, updater single-flight, HTML
+export CSP/sandbox, keybinding and CSS/a11y corrections, and CI docs currency.
+
+Evidence: 169 unit tests, 15/15 real browser E2E, package/SEA with bundled
+`ssh2`, structural + private history scans. Remaining follow-ups are the
+`ui/src/main.ts` module split (WO-21), upstream sure-factor/sure-wasm-helper
+patches (WO-22), and the additional WO-23 E2E/unit cases.

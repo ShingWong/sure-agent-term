@@ -54,7 +54,7 @@ export class SureAgentAddon implements ITerminalAddon {
   readonly #options: SureAgentAddonOptions;
   #terminal: Terminal | null = null;
   #disposables: IDisposable[] = [];
-  #mouseTracking = false;
+  readonly #mouseModes = new Set<number>();
 
   constructor(options: SureAgentAddonOptions = {}) {
     this.#options = options;
@@ -107,26 +107,38 @@ export class SureAgentAddon implements ITerminalAddon {
     return true;
   }
 
+  /** Clear tracking when a pane is reset/reused, and report the change. */
+  resetMouseMode(): void {
+    const wasActive = this.#mouseModes.size > 0;
+    this.#mouseModes.clear();
+    if (wasActive) {
+      try {
+        this.#options.onMouseMode?.(false);
+      } catch {
+        // A shell callback must never break terminal parsing.
+      }
+    }
+  }
+
   /**
    * Watch DEC private mode set/reset for mouse tracking (1000/1002/1003).
    * Return false so xterm still applies the mode; the shell only needs to
    * know that a plain drag now belongs to the application, not to selection.
    */
   #onMouseMode(params: CsiParams, enabled: boolean): boolean {
-    let changed = false;
+    const wasActive = this.#mouseModes.size > 0;
     for (const param of params) {
       const modes = Array.isArray(param) ? param : [param];
       for (const mode of modes) {
         if (!MOUSE_TRACKING_MODES.has(mode)) continue;
-        if (this.#mouseTracking !== enabled) {
-          this.#mouseTracking = enabled;
-          changed = true;
-        }
+        if (enabled) this.#mouseModes.add(mode);
+        else this.#mouseModes.delete(mode);
       }
     }
-    if (changed) {
+    const active = this.#mouseModes.size > 0;
+    if (active !== wasActive) {
       try {
-        this.#options.onMouseMode?.(enabled);
+        this.#options.onMouseMode?.(active);
       } catch {
         // A shell callback must never break terminal parsing.
       }

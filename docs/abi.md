@@ -101,7 +101,7 @@ columns and rows are read big-endian even on a little-endian host.
 | `at_frame_pane` | `() -> i32` | Pane id (or group id for kind `2`) of the last decoded frame, or `0`. |
 | `at_frame_cols` | `() -> i32` | Resize columns, else `0`. |
 | `at_frame_rows` | `() -> i32` | Resize rows, else `0`. |
-| `at_frame_payload_ptr` | `() -> i32` | Payload pointer in the caller's buffer, else `0`. |
+| `at_frame_payload_ptr` | `() -> i32` | Payload pointer in the caller's buffer, else `0`. A resize frame has no payload, so this is `0`. |
 | `at_frame_payload_len` | `() -> i32` | Payload length, else `0`. |
 | `at_frame_encode_data` | `(pane, ptr, len) -> i32` | Writes `0x00` + pane + bytes to the output buffer. `0` ok, `-1` invalid. |
 | `at_frame_encode_resize` | `(pane, cols, rows) -> i32` | Writes a 6-byte resize frame. |
@@ -127,9 +127,10 @@ unknown kind returns `-1` and leaves the previous decoded fields untouched.
 | `4` | `D` — command finished |
 | `0` | Not an OSC 133 sequence, malformed, or unterminated |
 
-Companion exports: `at_osc_exit_code()` (the `D` code, or `-1` when absent),
-`at_osc_payload_ptr()` and `at_osc_payload_len()` (bytes after `133;X;`, empty
-when there is no third field).
+Companion exports: `at_osc_exit_code()` (the `D` code, or `-1` when absent or
+outside the signed 32-bit range), `at_osc_payload_ptr()` and
+`at_osc_payload_len()` (bytes after `133;X;`, empty when there is no third
+field). An embedded ESC that is not the ST terminator rejects the sequence.
 
 ### OSC 52 (clipboard)
 
@@ -140,7 +141,9 @@ base64 or an overflow.
 
 The decoded bytes go to separate module-owned buffers. Parsing a `c` sequence
 updates only the clipboard; a `p` sequence updates only the primary selection.
-A failed decode leaves the previous value intact.
+Decoding uses a staging buffer and copies only after the whole payload is
+valid, so a valid first quartet followed by invalid bytes cannot partially
+overwrite the previous value.
 
 | Export | Signature |
 | --- | --- |
@@ -153,7 +156,7 @@ A failed decode leaves the previous value intact.
 
 | Export | Signature | Contract |
 | --- | --- | --- |
-| `at_buf_append` | `(ptr, len) -> i32` | Appends one line. `0` ok, `-1` limit (2000 lines or 1 MiB). One trailing LF and optional CR are stripped. |
+| `at_buf_append` | `(ptr, len) -> i32` | Appends one line. `0` ok, `-1` limit (2000 lines or 1 MiB). One trailing LF and its optional CR are stripped; a bare trailing CR is preserved. |
 | `at_buf_lines` | `() -> i32` | Number of stored lines. |
 | `at_buf_line_ptr` | `(index) -> i32` | Pointer to a stored line, or `0` when out of range. |
 | `at_buf_line_len` | `(index) -> i32` | Length of a stored line, or `0` when out of range. |
@@ -161,7 +164,8 @@ A failed decode leaves the previous value intact.
 | `at_buf_error` | `() -> i32` | `0` none, `1` `E_BUFFER_LIMIT`. |
 
 The buffer rejects at capacity; it does not overwrite the oldest line. This is
-a deliberate M1 policy (ADR-007).
+a deliberate M1 policy (ADR-007). The `at_buf_error` slot is sticky after an
+overflow until `at_buf_clear`, so a later smaller line cannot hide the failure.
 
 ### Scriptlet FSM
 

@@ -348,7 +348,7 @@ code {
 }
 
 .sure-pane__mouse {
-  color: var(--warning, #e0b25c);
+  color: var(--warning, var(--warn, #e0b25c));
   font-size: 0.6rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -605,6 +605,8 @@ dialog.sure-dialog {
 }
 
 .sure-settings__tab {
+  width: auto;
+  height: auto;
   justify-content: flex-start;
   text-align: start;
   padding: 0.45rem 0.6rem;

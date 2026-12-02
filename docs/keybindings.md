@@ -14,7 +14,7 @@ not the same as typing an uppercase `C`.
 
 | Binding | Action |
 | --- | --- |
-| `Ctrl+Shift+P` | Command palette |
+| `Ctrl+Shift+K` | Command palette (not implemented in v0.3.1) |
 | `Ctrl+Shift+T` | New terminal pane |
 | `Ctrl+Shift+W` | Close focused pane (confirm if a child is running) |
 | `Ctrl+Shift+Q` | Quit the host |

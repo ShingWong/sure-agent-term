@@ -5,9 +5,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   MemoryHostKeyStore,
+  StoreHostKeyStore,
+  TermStore,
   createSshPort,
   hostKeyFingerprint,
 } from "../dist/index.js";
@@ -108,6 +113,8 @@ test("accept-new stores the key and wires the shell, data, resize and close", as
   assert.equal(client.config.password, TEST_PASSWORD);
   assert.deepEqual(client.shellOptions, { term: "xterm-256color", cols: 80, rows: 24 });
   assert.equal(await keys.get(HOST, 2222), hostKeyFingerprint(Buffer.from(client.key)));
+  // A rekey to a different key after first acceptance must be refused.
+  assert.equal(client.config.hostVerifier(Buffer.from("different-key")), false);
 
   const chunks = [];
   session.onData((data) => chunks.push(Buffer.from(data)));
@@ -129,6 +136,59 @@ test("accept-new stores the key and wires the shell, data, resize and close", as
 
   await session.close();
   assert.equal(session.id.includes(`${HOST}:2222:`), true);
+});
+
+test("memory host keys normalize the hostname case", async () => {
+  const keys = new MemoryHostKeyStore();
+  await keys.set("Example.COM", 22, "sha256:value");
+  assert.equal(await keys.get("example.com", 22), "sha256:value");
+});
+
+test("StoreHostKeyStore persists fingerprints across a store reopen", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "sure-term-hostkeys-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const store = new TermStore({ home });
+  const keys = new StoreHostKeyStore(store.settings);
+  const fake = factory();
+  const port = createSshPort({ clientFactory: fake.create, hostKeyStore: keys });
+  const session = await port.connect({
+    host: HOST,
+    port: 2222,
+    username: "dev",
+    hostKey: "accept-new",
+    cols: 80,
+    rows: 24,
+    password: TEST_PASSWORD,
+  });
+  await session.close();
+  const fingerprint = hostKeyFingerprint(Buffer.from("fake-host-key"));
+  assert.equal(await keys.get(HOST, 2222), fingerprint);
+  store.close();
+
+  const reopened = new TermStore({ home });
+  t.after(() => reopened.close());
+  const persisted = new StoreHostKeyStore(reopened.settings);
+  assert.equal(await persisted.get(HOST, 2222), fingerprint);
+});
+
+test("SSH bytes that arrive before onData are buffered, not dropped", async () => {
+  const fake = factory();
+  const port = createSshPort({ clientFactory: fake.create, hostKeyStore: new MemoryHostKeyStore() });
+  const session = await port.connect({
+    host: HOST,
+    port: 2222,
+    username: "dev",
+    hostKey: "accept-new",
+    cols: 80,
+    rows: 24,
+    password: TEST_PASSWORD,
+  });
+  const client = fake.clients[0];
+  client.stream.emit("data", Buffer.from("banner-before-listener"));
+  const chunks = [];
+  session.onData((data) => chunks.push(Buffer.from(data)));
+  assert.equal(Buffer.concat(chunks).toString(), "banner-before-listener");
+  await session.close();
 });
 
 test("strict mode rejects an unknown key before connecting", async () => {

@@ -143,6 +143,33 @@ test("OSC 133 parses A/B/C/D with BEL and ST", async () => {
   assert.equal(instance.exports.at_osc_parse(notOsc.ptr, notOsc.len), 0);
 });
 
+test("core rejects overflow, embedded ESC and keeps buffer overflow sticky", async () => {
+  const instance = await instantiate();
+  const host = scratch(instance);
+
+  const overflow = host.write("\x1b]133;D;4294967296\x07");
+  assert.equal(instance.exports.at_osc_parse(overflow.ptr, overflow.len), 4);
+  assert.equal(instance.exports.at_osc_exit_code(), -1);
+
+  const embedded = host.write("\x1b]133;B;a\x1bb\x07");
+  assert.equal(instance.exports.at_osc_parse(embedded.ptr, embedded.len), 0);
+
+  const resize = host.write("\x01\x02\x00\x50\x00\x18");
+  assert.equal(instance.exports.at_frame_decode(resize.ptr, resize.len), 1);
+  assert.equal(instance.exports.at_frame_payload_ptr(), 0);
+
+  for (let index = 0; index < 2000; index += 1) {
+    const line = host.write(`line ${index}`);
+    assert.equal(instance.exports.at_buf_append(line.ptr, line.len), 0);
+  }
+  const overflowLine = host.write("line 2000");
+  assert.equal(instance.exports.at_buf_append(overflowLine.ptr, overflowLine.len), -1);
+  assert.equal(instance.exports.at_buf_error(), 1);
+  const small = host.write("ok");
+  assert.equal(instance.exports.at_buf_append(small.ptr, small.len), -1);
+  assert.equal(instance.exports.at_buf_error(), 1);
+});
+
 test("OSC 52 decodes clipboard and primary into independent buffers", async () => {
   const instance = await instantiate();
   const host = scratch(instance);

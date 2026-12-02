@@ -26,6 +26,7 @@ import {
   TermError,
   TermStore,
   Vault,
+  StoreHostKeyStore,
   createPtyPort,
   createSshPort,
   currentBuild,
@@ -103,7 +104,6 @@ const VALUE_FLAGS = new Set([
   "address",
   "username",
   "mode",
-  "body",
   "body-file",
   "format",
   "out",
@@ -118,6 +118,7 @@ const FIRST_ARG_PASSTHROUGH = new Set([
   "-v",
   "-V",
   "--agent",
+  "--agent-stdin",
 ]);
 
 interface Flags {
@@ -483,7 +484,7 @@ async function serve(flags: Flags, ctx: Context): Promise<void> {
       port,
       relayPort,
       host,
-      noOpen: true,
+      noOpen: bool(flags, "no-open"),
       coreWasm: coreWasmPath(ctx.env),
       update: updateOptions(ctx.env),
     });
@@ -593,12 +594,16 @@ async function hostCredentials(
   const passphrase = envPassphrase(ctx);
   if (passphrase === undefined) return {};
   const vault = new Vault(store);
-  await vault.unlock(passphrase);
-  const read = async (field: "password" | "privateKey"): Promise<string | undefined> => {
-    const value = await vault.get(`host:${host.id}:${field}`);
-    return value === null ? undefined : Buffer.from(value).toString("utf8");
-  };
-  return { password: await read("password"), privateKey: await read("privateKey") };
+  try {
+    await vault.unlock(passphrase);
+    const read = async (field: "password" | "privateKey"): Promise<string | undefined> => {
+      const value = await vault.get(`host:${host.id}:${field}`);
+      return value === null ? undefined : Buffer.from(value).toString("utf8");
+    };
+    return { password: await read("password"), privateKey: await read("privateKey") };
+  } finally {
+    await vault.lock();
+  }
 }
 
 interface InteractiveSession {
@@ -652,11 +657,19 @@ async function runInteractiveSession(session: InteractiveSession): Promise<void>
     resolveDone();
   };
   const onData = (chunk: Buffer): void => {
-    session.write(chunk);
+    try {
+      session.write(chunk);
+    } catch {
+      close();
+    }
   };
   const onResize = (): void => {
     const { cols, rows } = terminalSize();
-    session.resize(cols, rows);
+    try {
+      session.resize(cols, rows);
+    } catch {
+      close();
+    }
   };
   session.onData((data) => {
     stdout.write(Buffer.from(data));
@@ -680,6 +693,11 @@ async function runInteractiveSession(session: InteractiveSession): Promise<void>
     process.off("SIGINT", close);
     process.off("SIGTERM", close);
     stdin.pause();
+    try {
+      await session.close();
+    } catch {
+      // The remote side may already be gone.
+    }
   }
 }
 
@@ -692,15 +710,18 @@ async function openHostSession(
 ): Promise<InteractiveSession> {
   if (host.kind === "local") {
     const handle = await createPtyPort().spawn({
-      command: process.env.SURE_TERM_SHELL ?? process.env.SHELL ?? "/bin/sh",
+      command: ctx.env.SURE_TERM_SHELL ?? ctx.env.SHELL ?? "/bin/sh",
       cwd: process.cwd(),
+      env: Object.fromEntries(
+        Object.entries(ctx.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+      ),
       cols,
       rows,
     });
     return asPtyHandle(handle);
   }
   const credentials = await hostCredentials(store, host, ctx);
-  const session = await createSshPort().connect({
+  const session = await createSshPort({ hostKeyStore: new StoreHostKeyStore(store.settings) }).connect({
     host: host.address,
     port: host.port,
     username: host.username,
@@ -846,7 +867,7 @@ async function keySet(flags: Flags, ctx: Context): Promise<unknown> {
     if (newline === -1) {
       throw new CliError("E_CLI_INPUT", "stdin must contain the passphrase line, then the value");
     }
-    passphrase = stripOneNewline(text.slice(0, newline));
+    passphrase = stripOneNewline(text.slice(0, newline)).replace(/\r$/, "");
     value = text.slice(newline + 1).replace(/\r?\n$/, "");
     if (passphrase.length === 0) throw new CliError("E_CLI_INPUT", "no passphrase on stdin");
   } else {
@@ -855,13 +876,15 @@ async function keySet(flags: Flags, ctx: Context): Promise<unknown> {
     else value = stripOneNewline(await readStdinText());
   }
   const store = openStore(ctx.env);
+  let vault: Vault | null = null;
   try {
-    const vault = new Vault(store);
+    vault = new Vault(store);
     await vault.unlock(passphrase);
     await vault.set(name, Buffer.from(value, "utf8"));
     if (!ctx.json) console.log(`stored key ${name} (masked; the value is never printed)`);
     return { ok: true, name, masked: "••••••" };
   } finally {
+    await vault?.lock();
     store.close();
   }
 }
@@ -869,8 +892,9 @@ async function keySet(flags: Flags, ctx: Context): Promise<unknown> {
 async function keyList(flags: Flags, ctx: Context): Promise<unknown> {
   const passphrase = await vaultPassphrase(flags, ctx);
   const store = openStore(ctx.env);
+  let vault: Vault | null = null;
   try {
-    const vault = new Vault(store);
+    vault = new Vault(store);
     await vault.unlock(passphrase);
     const keys = (await vault.list()).map((name) => ({ name, masked: "••••••" }));
     if (!ctx.json) {
@@ -879,6 +903,7 @@ async function keyList(flags: Flags, ctx: Context): Promise<unknown> {
     }
     return { keys };
   } finally {
+    await vault?.lock();
     store.close();
   }
 }
@@ -888,14 +913,16 @@ async function keyRemove(flags: Flags, ctx: Context): Promise<unknown> {
   if (name === undefined) failUsage("key remove needs a name");
   const passphrase = await vaultPassphrase(flags, ctx);
   const store = openStore(ctx.env);
+  let vault: Vault | null = null;
   try {
-    const vault = new Vault(store);
+    vault = new Vault(store);
     await vault.unlock(passphrase);
     const removed = await vault.delete(name);
     if (!removed) throw new TermError("E_VAULT_DECRYPT", `key '${name}' does not exist`);
     if (!ctx.json) console.log(`removed key ${name}`);
     return { removed: name };
   } finally {
+    await vault?.lock();
     store.close();
   }
 }
@@ -953,7 +980,7 @@ async function scriptletRemove(flags: Flags, ctx: Context): Promise<unknown> {
   const store = openStore(ctx.env);
   try {
     if (!store.scriptlets.remove(Number(token))) {
-      throw new TermError("E_STORE_INVALID", `scriptlet ${token} does not exist`);
+      throw new TermError("E_SCRIPTLET_NOT_FOUND", `scriptlet ${token} does not exist`);
     }
     if (!ctx.json) console.log(`removed scriptlet ${token}`);
     return { removed: Number(token) };
@@ -1146,7 +1173,9 @@ function agentArgv(args: unknown, command: string): string[] {
   if (typeof args !== "object" || args === null) return [];
   const record = args as Record<string, unknown>;
   const positionalRaw = record.positional ?? record._;
-  const mapped = AGENT_POSITIONALS[command] ?? [];
+  const mapped = Object.prototype.hasOwnProperty.call(AGENT_POSITIONALS, command)
+    ? AGENT_POSITIONALS[command]
+    : [];
   const consumed = new Set<string>(["positional", "_", "value", "passphrase", "body"]);
   const positional = Array.isArray(positionalRaw)
     ? positionalRaw.map((item) => String(item))
@@ -1211,19 +1240,71 @@ function errorCode(error: unknown): string {
 async function main(argv: string[]): Promise<number> {
   const env = process.env;
   const agentAt = argv.indexOf("--agent");
-  if (agentAt !== -1) {
-    const raw = argv[agentAt + 1];
-    if (raw === undefined) {
-      writeJson({ ok: false, code: "E_CLI_AGENT", error: "--agent needs a JSON envelope" });
-      return 2;
-    }
-    const extras = argv.filter((_arg, index) => index !== agentAt && index !== agentAt + 1);
-    if (extras.length > 0) {
-      writeJson({ ok: false, code: "E_CLI_AGENT", error: "--agent does not take other arguments" });
-      return 2;
+  const agentStdin = argv.includes("--agent-stdin");
+  if (agentAt !== -1 || agentStdin) {
+    let raw: string | undefined;
+    let fromStdin = false;
+    if (agentStdin) {
+      if (argv.length !== 1) {
+        writeJson({ ok: false, code: "E_CLI_AGENT", error: "--agent-stdin does not take other arguments" });
+        return 2;
+      }
+      try {
+        requireStdin("agent envelope");
+        raw = await readStdin();
+      } catch (error) {
+        writeJson({ ok: false, code: errorCode(error), error: messageOf(error) });
+        return 2;
+      }
+      fromStdin = true;
+    } else {
+      raw = argv[agentAt + 1];
+      if (raw === undefined) {
+        writeJson({ ok: false, code: "E_CLI_AGENT", error: "--agent needs a JSON envelope" });
+        return 2;
+      }
+      if (raw === "-") {
+        try {
+          requireStdin("agent envelope");
+          raw = await readStdin();
+        } catch (error) {
+          writeJson({ ok: false, code: errorCode(error), error: messageOf(error) });
+          return 2;
+        }
+        fromStdin = true;
+      }
+      const extras = argv.filter((_arg, index) => index !== agentAt && index !== agentAt + 1);
+      if (extras.length > 0) {
+        writeJson({ ok: false, code: "E_CLI_AGENT", error: "--agent does not take other arguments" });
+        return 2;
+      }
     }
     let envelope: { command: string; argv: string[]; inputs: Record<string, unknown> };
     try {
+      if (!fromStdin) {
+        let probe: Record<string, unknown>;
+        try {
+          probe = JSON.parse(raw) as Record<string, unknown>;
+        } catch (error) {
+          throw new CliError("E_CLI_AGENT", `--agent is not valid JSON: ${messageOf(error)}`, 2);
+        }
+        const argsProbe =
+          typeof probe.args === "object" && probe.args !== null && !Array.isArray(probe.args)
+            ? (probe.args as Record<string, unknown>)
+            : {};
+        for (const key of ["passphrase", "value", "body"]) {
+          if (
+            Object.prototype.hasOwnProperty.call(probe, key) ||
+            Object.prototype.hasOwnProperty.call(argsProbe, key)
+          ) {
+            throw new CliError(
+              "E_CLI_AGENT",
+              `${key} must not travel in argv; use --agent - and pipe the envelope on stdin`,
+              2,
+            );
+          }
+        }
+      }
       envelope = applyAgentEnvelope(raw);
     } catch (error) {
       writeJson({ ok: false, code: errorCode(error), error: messageOf(error) });
@@ -1271,6 +1352,11 @@ async function main(argv: string[]): Promise<number> {
   // `serve --ui`. The shared packager only rewrites the zero-argument case, so
   // the CLI owns this mapping.
   if (first.startsWith("-") && !FIRST_ARG_PASSTHROUGH.has(first)) {
+    const serveFlags = new Set(["--port", "--relay-port", "--host", "--ui-dir", "--no-open"]);
+    if (!serveFlags.has(first)) {
+      console.error(`E_CLI_USAGE: unknown option '${first}'`);
+      return 2;
+    }
     return main(["serve", "--ui", ...argv]);
   }
 
@@ -1289,6 +1375,14 @@ async function main(argv: string[]): Promise<number> {
       resolved.name === "apply-update"
         ? { positional: resolved.rest, values: new Map<string, string | true>() }
         : parseArgs(resolved.rest);
+    if (bool(flags, "help")) {
+      process.stdout.write(USAGE);
+      return 0;
+    }
+    if (bool(flags, "version")) {
+      console.log(versionLine(env));
+      return 0;
+    }
     const result = await command.run(flags, ctx);
     if (isRecord(result) && result.ok === false) return 1;
     return 0;

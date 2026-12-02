@@ -39,14 +39,12 @@ const EV_RESET: i32 = 6;
 const out = new Uint8Array(MAX_OUT);
 let outLen: i32 = 0;
 
-let frameKind: i32 = -1;
 let framePane: i32 = 0;
 let frameCols: i32 = 0;
 let frameRows: i32 = 0;
 let framePayloadPtr: i32 = 0;
 let framePayloadLen: i32 = 0;
 
-let oscKind: i32 = 0;
 let oscExitCode: i32 = -1;
 let oscPayloadPtr: i32 = 0;
 let oscPayloadLen: i32 = 0;
@@ -71,22 +69,24 @@ let bufError: i32 = 0;
 let fsmState: i32 = FSM_IDLE;
 
 @inline
-function memoryBytes(): i32 {
-  return memory.size() * 65536;
+function memoryBytes(): u32 {
+  return <u32>memory.size() * 65536;
 }
 
 @inline
 function inBounds(ptr: i32, len: i32): bool {
   if (ptr < 0 || len < 0) return false;
-  if (ptr > 0x7fffffff - len) return false;
-  return ptr + len <= memoryBytes();
+  const start: u32 = <u32>ptr;
+  const end: u32 = start + <u32>len;
+  if (end < start) return false;
+  return end <= memoryBytes();
 }
 
 @inline
 function copyIntoOut(dstOffset: i32, srcPtr: i32, len: i32): void {
-  for (let index: i32 = 0; index < len; index += 1) {
-    out[dstOffset + index] = load<u8>(srcPtr + index);
-  }
+  // memmove semantics: the source can point into the same linear memory as
+  // the module-owned out buffer.
+  memory.copy(out.dataStart + dstOffset, srcPtr, len);
 }
 
 // ---------------------------------------------------------------------------
@@ -102,15 +102,13 @@ export function at_frame_decode(ptr: i32, len: i32): i32 {
     if (len != 6) return -1;
     const cols: i32 = (load<u8>(ptr + 2) << 8) | load<u8>(ptr + 3);
     const rows: i32 = (load<u8>(ptr + 4) << 8) | load<u8>(ptr + 5);
-    frameKind = kind;
     framePane = pane;
     frameCols = cols;
     frameRows = rows;
-    framePayloadPtr = ptr + 6;
-    framePayloadLen = len - 6;
+    framePayloadPtr = 0;
+    framePayloadLen = 0;
     return kind;
   }
-  frameKind = kind;
   framePane = pane;
   frameCols = 0;
   frameRows = 0;
@@ -185,7 +183,6 @@ export function at_out_len(): i32 {
 
 @inline
 function resetOsc(): void {
-  oscKind = 0;
   oscExitCode = -1;
   oscPayloadPtr = 0;
   oscPayloadLen = 0;
@@ -196,16 +193,6 @@ function resetOsc(): void {
 @inline
 function contentByte(index: i32): i32 {
   return load<u8>(oscContentPtr + index);
-}
-
-@inline
-function semiAt(index: i32): i32 {
-  let cursor: i32 = index;
-  while (cursor < oscContentLen) {
-    if (contentByte(cursor) == 0x3b) return cursor;
-    cursor += 1;
-  }
-  return -1;
 }
 
 function parseExitCode(ptr: i32, len: i32): i32 {
@@ -223,7 +210,10 @@ function parseExitCode(ptr: i32, len: i32): i32 {
     const byte: i32 = load<u8>(ptr + index);
     if (byte == 0x3b) break;
     if (byte < 0x30 || byte > 0x39) return -1;
-    value = value * 10 + (byte - 0x30);
+    const digit: i32 = byte - 0x30;
+    const limit: i32 = sign == 1 ? 214748364 : 214748364;
+    if (value > limit || (value == limit && digit > (sign == 1 ? 7 : 8))) return -1;
+    value = value * 10 + digit;
     digits += 1;
     index += 1;
   }
@@ -254,7 +244,6 @@ function parseOsc133(): i32 {
     if (contentByte(payloadStart) != 0x3b) return 0;
     payloadStart += 1;
   }
-  oscKind = kind;
   oscExitCode = -1;
   oscPayloadPtr = oscContentPtr + payloadStart;
   oscPayloadLen = oscContentLen - payloadStart;
@@ -334,7 +323,6 @@ function parseOsc52(): i32 {
   }
   if (which == 5) clipboardLen = decoded;
   else primaryLen = decoded;
-  oscKind = which;
   oscExitCode = -1;
   oscPayloadPtr = dataPtr;
   oscPayloadLen = dataLen;
@@ -360,6 +348,9 @@ export function at_osc_parse(ptr: i32, len: i32): i32 {
         end = index;
         break;
       }
+      // An ESC inside the OSC body is not a second introducer; reject it
+      // rather than treating it as content.
+      return 0;
     }
     index += 1;
   }
@@ -410,8 +401,10 @@ export function at_buf_append(ptr: i32, len: i32): i32 {
     return -1;
   }
   let length: i32 = len;
-  if (length > 0 && load<u8>(ptr + length - 1) == 0x0a) length -= 1;
-  if (length > 0 && load<u8>(ptr + length - 1) == 0x0d) length -= 1;
+  if (length > 0 && load<u8>(ptr + length - 1) == 0x0a) {
+    length -= 1;
+    if (length > 0 && load<u8>(ptr + length - 1) == 0x0d) length -= 1;
+  }
   if (lineCount >= MAX_LINES || length > MAX_LINE_BYTES - bufUsed) {
     bufError = 1;
     return -1;
@@ -424,7 +417,8 @@ export function at_buf_append(ptr: i32, len: i32): i32 {
   lineLengths[lineCount] = length;
   lineCount += 1;
   bufUsed += length;
-  bufError = 0;
+  // Once the budget is exhausted, keep reporting it until an explicit clear;
+  // a later smaller line must not hide the overflow.
   return 0;
 }
 

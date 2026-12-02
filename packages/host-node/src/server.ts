@@ -27,7 +27,7 @@ import { TermError } from "./errors.js";
 import { WriteFence } from "./fencing.js";
 import type { BrainPort, PtyHandle, PtyPort, SshPort, SshSession, VaultPort } from "./ports.js";
 import { createPtyPort } from "./pty.js";
-import { createSshPort } from "./ssh.js";
+import { StoreHostKeyStore, createSshPort } from "./ssh.js";
 import { TermStore } from "./store.js";
 import {
   applyTermUpdate,
@@ -108,14 +108,17 @@ interface PaneRecord {
   hostName?: string;
   pending: Buffer;
   bufferFull: boolean;
+  exited: boolean;
   closed: boolean;
 }
 
 interface SocketState {
   readonly id: string;
+  readonly sessionToken: string;
   send: Send | null;
   readonly panes: Set<number>;
   greeted: boolean;
+  revoked: boolean;
 }
 
 const STATUS_BY_CODE = new Map<string, number>([
@@ -127,6 +130,7 @@ const STATUS_BY_CODE = new Map<string, number>([
   ["E_STORE_CLOSED", 500],
   ["E_VAULT_LOCKED", 423],
   ["E_VAULT_DECRYPT", 401],
+  ["E_VAULT_RATE_LIMIT", 429],
   ["E_STALE_WRITE", 409],
   ["E_PTY_INVALID", 400],
   ["E_PTY_UNAVAILABLE", 501],
@@ -362,7 +366,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   const store = options.store ?? new TermStore({ home: options.home });
   const vault = options.vault ?? new Vault(store);
   const pty = options.pty ?? createPtyPort();
-  const ssh = options.ssh ?? createSshPort();
+  const ssh = options.ssh ?? createSshPort({ hostKeyStore: new StoreHostKeyStore(store.settings) });
   const auth = options.auth ?? (await TermAuth.create());
   const fence = new WriteFence();
   const approvals = options.approvals ?? new ApprovalStore();
@@ -376,13 +380,30 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   for (const origin of extraOrigins) allowedOrigins.add(origin);
 
   const usedPaneIds = new Set<number>();
+  const vaultFailures = { count: 0, until: 0 };
   let uiPort = options.port ?? DEFAULT_UI_PORT;
   let codec: CoreBridge | null = null;
+  let codecPending: Promise<CoreBridge> | null = null;
+  let shutdown: (() => Promise<void>) | null = null;
+  let updateBusy = false;
 
   const coreOptions = { wasm: options.coreWasm };
   const codecBridge = async (): Promise<CoreBridge> => {
-    if (codec === null) codec = await CoreBridge.open(coreOptions);
-    return codec;
+    if (codec !== null) return codec;
+    if (codecPending === null) {
+      codecPending = CoreBridge.open(coreOptions).then(
+        (bridge) => {
+          codec = bridge;
+          codecPending = null;
+          return bridge;
+        },
+        (error) => {
+          codecPending = null;
+          throw error;
+        },
+      );
+    }
+    return codecPending;
   };
 
   const sessionOf = async (req: IncomingMessage): Promise<AuthSession | null> => {
@@ -456,6 +477,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     pane.detach.length = 0;
     pane.sends.clear();
     fence.reset(pane.id);
+    approvals.cancelForPane(pane.id);
+    for (const socket of sockets.values()) socket.panes.delete(pane.id);
     panes.delete(pane.id);
     usedPaneIds.delete(pane.id);
     try {
@@ -465,6 +488,29 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       // The child may already be gone.
     }
     pane.bridge.close();
+  };
+
+  const revokeSocket = async (socket: SocketState): Promise<void> => {
+    if (socket.revoked) return;
+    socket.revoked = true;
+    sockets.delete(socket.id);
+    const owned = [...socket.panes]
+      .map((id) => panes.get(id))
+      .filter((pane): pane is PaneRecord => pane !== undefined);
+    socket.panes.clear();
+    for (const pane of owned) {
+      try {
+        await closePane(pane);
+      } catch {
+        // Revocation must not fail because one pane is already gone.
+      }
+    }
+    socket.send?.({
+      type: "error",
+      code: "E_AUTH_DENIED",
+      status: 401,
+      message: "session revoked",
+    });
   };
 
   const paneById = (value: unknown): PaneRecord => {
@@ -540,9 +586,9 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         sendToPane(pane, pane.bridge.encodeData(pane.id, chunk.subarray(offset, end)));
       }
       forwardOsc(pane, chunk);
+      if (pane.bufferFull) return;
       const { lines, rest } = splitLines(pane.pending, chunk);
       pane.pending = Buffer.from(rest);
-      if (pane.bufferFull) return;
       for (const line of lines) {
         try {
           pane.bridge.appendLine(line);
@@ -593,12 +639,13 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       sends: new Set(),
       pending: Buffer.alloc(0),
       bufferFull: false,
+      exited: false,
       closed: false,
     };
     try {
       if (kind === "local") {
         const handle = await pty.spawn({
-          command: process.env.SURE_TERM_SHELL ?? process.env.SHELL ?? "/bin/sh",
+          command: process.env.SURE_TERM_SHELL || process.env.SHELL || "/bin/sh",
           args: [],
           cwd: options.home,
           cols: sizeCols,
@@ -609,6 +656,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
           handle.onData((data) => handlePaneOutput(pane, Buffer.from(data))),
         );
         pane.detach.push(handle.onExit((exitCode) => {
+          pane.exited = true;
           if (pane.closed) return;
           sendToPane(
             pane,
@@ -640,6 +688,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
           session.onData((data) => handlePaneOutput(pane, Buffer.from(data))),
         );
         pane.detach.push(session.onExit((reason) => {
+          pane.exited = true;
           if (pane.closed) return;
           sendToPane(
             pane,
@@ -750,20 +799,42 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       json(res, 200, await checkTermUpdate(optionsUpdate));
       return;
     }
-    const result =
-      pathname === "/__update/apply"
-        ? await applyTermUpdate(optionsUpdate)
-        : await downloadTermUpdate(optionsUpdate);
+    if (updateBusy) {
+      json(res, 409, {
+        error: "E_UPDATE_BUSY",
+        code: "E_UPDATE_BUSY",
+        status: 409,
+        message: "an update operation is already in progress",
+      });
+      return;
+    }
+    updateBusy = true;
+    let result;
+    try {
+      result =
+        pathname === "/__update/apply"
+          ? await applyTermUpdate(optionsUpdate)
+          : await downloadTermUpdate(optionsUpdate);
+    } finally {
+      updateBusy = false;
+    }
     json(res, result.ok ? 200 : 500, result);
     // The process owns the image being replaced: exit only after the response
     // has flushed, and only when the packaged updater really reported a swap.
     if (pathname === "/__update/apply" && result.ok && "restarting" in result && result.restarting === true) {
-      setTimeout(() => process.exit(0), 400).unref();
+      setTimeout(() => {
+        void (shutdown?.() ?? Promise.resolve()).finally(() => process.exit(0));
+      }, 400).unref();
     }
   };
 
   const route = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      throw new TermError("E_HTTP_BODY", "request URL is malformed", { status: 400 });
+    }
     const pathname = url.pathname;
     const method = req.method ?? "GET";
 
@@ -855,6 +926,16 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     if (method === "POST" && pathname === "/api/auth/logout") {
       const token = parseCookies(req.headers.cookie).get(COOKIE_NAME);
       if (token !== undefined) await auth.logout(token);
+      for (const socket of [...sockets.values()]) {
+        if (socket.sessionToken === token) await revokeSocket(socket);
+      }
+      // The vault is host-wide state; a logout is an explicit end of the
+      // browser session, so do not leave decrypted material resident.
+      try {
+        await vault.lock();
+      } catch {
+        // A vault that was already locked is not an error.
+      }
       res.setHeader("set-cookie", clearCookie());
       json(res, 200, { ok: true });
       return true;
@@ -883,9 +964,13 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
     if (method === "POST" && pathname === "/api/hosts") {
       const body = await readJson(req);
+      const kind = nonEmpty(body.kind, "kind");
+      if (kind !== "local" && kind !== "ssh") {
+        throw new TermError("E_HTTP_BODY", "host kind must be 'local' or 'ssh'", { status: 400 });
+      }
       const host = store.hosts.add({
         name: nonEmpty(body.name, "name"),
-        kind: nonEmpty(body.kind, "kind"),
+        kind,
         address: nonEmpty(body.address, "address"),
         port: integer(body.port, "port", 1, 65535),
         username: nonEmpty(body.username, "username"),
@@ -1024,8 +1109,25 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
 
     if (method === "POST" && pathname === "/api/vault/unlock") {
+      const now = Date.now();
+      if (vaultFailures.until > now) {
+        throw new TermError("E_VAULT_RATE_LIMIT", "too many unlock attempts; try again shortly", {
+          status: 429,
+        });
+      }
       const body = await readJson(req);
-      await vault.unlock(requireString(body.passphrase, "passphrase"));
+      try {
+        await vault.unlock(requireString(body.passphrase, "passphrase"));
+        vaultFailures.count = 0;
+        vaultFailures.until = 0;
+      } catch (error) {
+        vaultFailures.count += 1;
+        if (vaultFailures.count >= 5) {
+          vaultFailures.count = 0;
+          vaultFailures.until = now + 30_000;
+        }
+        throw error;
+      }
       json(res, 200, { unlocked: true });
       return true;
     }
@@ -1053,7 +1155,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       if (method === "DELETE") {
         const removed = await vault.delete(name);
         if (!removed) {
-          throw new TermError("E_VAULT_DECRYPT", "key does not exist", { status: 404 });
+          throw new TermError("E_HTTP_NOT_FOUND", "key does not exist", { status: 404 });
         }
         json(res, 200, { ok: true });
         return true;
@@ -1069,7 +1171,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
           hostName: pane.hostName ?? null,
           cols: pane.cols,
           rows: pane.rows,
-          alive: !pane.closed,
+          alive: !pane.closed && !pane.exited,
         })),
       });
       return true;
@@ -1184,7 +1286,10 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       }
       if (format === "html") {
         const html = renderBufferDocument(slice);
-        text(res, 200, html, "text/html; charset=utf-8", metadata);
+        text(res, 200, html, "text/html; charset=utf-8", {
+          ...metadata,
+          "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+        });
         return true;
       }
       const notice = slice.truncated
@@ -1201,11 +1306,13 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         const pane = paneById(body.pane);
         pane.bridge.clearBuffer();
         pane.bufferFull = false;
+        pane.pending = Buffer.alloc(0);
         cleared = 1;
       } else {
         for (const pane of panes.values()) {
           pane.bridge.clearBuffer();
           pane.bufferFull = false;
+          pane.pending = Buffer.alloc(0);
           cleared += 1;
         }
       }
@@ -1258,17 +1365,30 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         }
         const socket: SocketState = {
           id: randomSocketId(),
+          sessionToken: session.token,
           send: null,
           panes: new Set(),
           greeted: false,
+          revoked: false,
         };
         sockets.set(socket.id, socket);
         return { context: socket };
       },
       onWsMessage: async ({ data, isBinary, context, send }) => {
         const socket = context as SocketState;
-        if (socket === undefined || !sockets.has(socket.id)) return;
+        if (socket === undefined || !sockets.has(socket.id) || socket.revoked) return;
         socket.send = send;
+        // A revoked/expired HTTP session must not keep driving panes through
+        // an already-open relay socket.
+        try {
+          if ((await auth.session(socket.sessionToken)) === null) {
+            await revokeSocket(socket);
+            return;
+          }
+        } catch {
+          await revokeSocket(socket);
+          return;
+        }
         if (isBinary) {
           send({ type: "error", code: "invalid", status: 400, message: "binary client frames are not supported" });
           return;
@@ -1303,6 +1423,17 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
             send({ type: "error", code: "invalid", status: 404, message: "unknown pane" });
             return;
           }
+          let bytes: Buffer;
+          try {
+            bytes = decodeBase64(message.b64, "b64");
+          } catch {
+            send({ type: "error", code: "invalid", status: 400, message: "b64 must be base64" });
+            return;
+          }
+          if (pane.closed) {
+            send({ type: "error", code: "E_PTY_CLOSED", status: 409, message: "the pane is closed" });
+            return;
+          }
           try {
             fence.accept(pane.id, message.seq as number);
           } catch (error) {
@@ -1318,13 +1449,6 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
               return;
             }
             throw error;
-          }
-          let bytes: Buffer;
-          try {
-            bytes = decodeBase64(message.b64, "b64");
-          } catch {
-            send({ type: "error", code: "invalid", status: 400, message: "b64 must be base64" });
-            return;
           }
           bindPane(pane, socket);
           try {
@@ -1400,7 +1524,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
           .map((id) => panes.get(id))
           .filter((pane): pane is PaneRecord => pane !== undefined);
         for (const pane of owned) {
-          await closePane(pane);
+          pane.sends.delete(socket.id);
+          if (pane.sends.size === 0 || pane.createdBy === socket.id) await closePane(pane);
         }
       },
     });
@@ -1416,22 +1541,24 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   uiPort = host.uiPort;
 
   let closed = false;
+  const closeAll = async (): Promise<void> => {
+    if (closed) return;
+    closed = true;
+    for (const pane of [...panes.values()]) await closePane(pane);
+    if (codec !== null) {
+      codec.close();
+      codec = null;
+    }
+    await host.close();
+    if (ownsStore) store.close();
+  };
+  shutdown = closeAll;
   return {
     uiPort: host.uiPort,
     relayPort: host.relayPort,
     uiUrl: host.uiUrl,
     relayUrl: host.relayUrl,
-    async close() {
-      if (closed) return;
-      closed = true;
-      for (const pane of [...panes.values()]) await closePane(pane);
-      if (codec !== null) {
-        codec.close();
-        codec = null;
-      }
-      await host.close();
-      if (ownsStore) store.close();
-    },
+    close: closeAll,
   };
 }
 
@@ -1452,7 +1579,9 @@ async function sshCredentials(
       const value = await vault.get(name);
       return value === null ? null : Buffer.from(value).toString("utf8");
     } catch (error) {
-      if (error instanceof TermError && error.code === "E_VAULT_LOCKED") return null;
+      // A locked vault is actionable: the UI must prompt to unlock rather than
+      // silently attempting an SSH connection with no credentials.
+      if (error instanceof TermError && error.code === "E_VAULT_LOCKED") throw error;
       throw error;
     }
   };

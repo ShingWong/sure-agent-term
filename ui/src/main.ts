@@ -14,7 +14,6 @@ import { SureAgentAddon, type AgentOscEvent } from "./sure-agent-addon";
 import {
   CONSOLE_ACTIONS,
   EXPORT_FORMATS,
-  actionLabel,
   exportFilename,
   exportMime,
   type ExportFormat,
@@ -65,7 +64,6 @@ import {
   approvalLabel,
   connectionErrorMessage,
   credentialKey,
-  isSettingsSection,
   parseApprovals,
   parseGroups,
   parseHosts,
@@ -149,6 +147,7 @@ interface PaneState {
   id: number | null;
   exited: boolean;
   disposed: boolean;
+  allocating: boolean;
   mouseReporting: boolean;
   mouseHintShown: boolean;
   lastCols: number;
@@ -275,7 +274,6 @@ const consoleStatus = byId<HTMLElement>("console-status");
 const actionsHost = byId<HTMLElement>("console-actions");
 const viewport = byId<HTMLElement>("console-viewport");
 const paneGrid = byId<HTMLElement>("pane-grid");
-const transcript = byId<HTMLElement>("console-transcript");
 const themeLink = byId<HTMLLinkElement>("theme-link");
 const pasteDialog = byId<HTMLDialogElement>("paste-confirm");
 const pasteDialogSummary = byId<HTMLElement>("paste-confirm-summary");
@@ -1104,6 +1102,9 @@ async function connectHost(host: HostSummary): Promise<void> {
     pane.target = target;
     pane.exited = false;
     pane.status.textContent = "waiting for relay";
+    pane.addon.resetMouseMode();
+    pane.mouseReporting = false;
+    pane.mouse.hidden = true;
     pane.terminal.reset();
   } else if (state.panes.length < 4) {
     pane = createPane(target);
@@ -1821,6 +1822,7 @@ function createPane(target: ConnectionTarget = { ...LOCAL_TARGET }): PaneState {
     id: null,
     exited: false,
     disposed: false,
+    allocating: false,
     mouseReporting: false,
     mouseHintShown: false,
     lastCols: 0,
@@ -1864,19 +1866,33 @@ function createPane(target: ConnectionTarget = { ...LOCAL_TARGET }): PaneState {
     clearMiddlePasteTimer();
     void pasteText(pane, clipboard.primary, "PRIMARY");
   };
+  const startMiddlePasteTimer = (): void => {
+    if (!middlePastePending) return;
+    clearMiddlePasteTimer();
+    // The fallback starts after mouseup, not on mousedown: a slow middle click
+    // must not outrun the native paste and write twice.
+    middlePasteTimer = setTimeout(fallbackMiddlePaste, 250);
+  };
   host.addEventListener(
     "mousedown",
     (event) => {
       if (event.button !== 1) return;
+      if (pane.mouseReporting && !event.shiftKey) {
+        // The application owns mouse events; let xterm forward this one.
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
-      // xterm also forwards the browser's native Linux PRIMARY paste into the
-      // terminal. This handler owns multi-line confirmation and OSC 52
-      // PRIMARY, so the native paste event is consumed below and replayed once
-      // through pasteText instead of pasting the same text twice.
       middlePastePending = true;
       clearMiddlePasteTimer();
-      middlePasteTimer = setTimeout(fallbackMiddlePaste, 250);
+      focusPane(pane);
+    },
+    true,
+  );
+  host.addEventListener(
+    "mouseup",
+    (event) => {
+      if (event.button === 1 && middlePastePending) startMiddlePasteTimer();
     },
     true,
   );
@@ -1894,7 +1910,10 @@ function createPane(target: ConnectionTarget = { ...LOCAL_TARGET }): PaneState {
     true,
   );
   host.addEventListener("auxclick", (event) => {
-    if (event.button === 1) event.preventDefault();
+    if (event.button === 1) {
+      event.preventDefault();
+      startMiddlePasteTimer();
+    }
   });
   // xterm 6 treats Shift+drag as a local selection even when the application
   // has enabled mouse reporting; the shell does not preventDefault that path.
@@ -2016,7 +2035,16 @@ async function syncPanes(targetCount: number, allocate: boolean): Promise<void> 
 }
 
 async function allocatePane(pane: PaneState): Promise<void> {
-  if (state.stopping || pane.disposed || state.socketId === null || pane.id !== null) return;
+  if (
+    state.stopping ||
+    pane.disposed ||
+    pane.allocating ||
+    state.socketId === null ||
+    pane.id !== null
+  ) {
+    return;
+  }
+  pane.allocating = true;
   const socketId = state.socketId;
   const { cols, rows } = fitPane(pane);
   pane.status.textContent = "allocating";
@@ -2062,6 +2090,8 @@ async function allocatePane(pane: PaneState): Promise<void> {
         `${pane.target.name}: ${errorMessage(error)}`,
       ),
     );
+  } finally {
+    pane.allocating = false;
   }
 }
 
@@ -2121,16 +2151,22 @@ function handleStale(message: Record<string, unknown>): void {
     notify("error", "The host rejected input with a stale sequence and no pane context.");
     return;
   }
+  if (expected < 1) {
+    notify("error", "The host sent an invalid stale-sequence expectation.");
+    return;
+  }
   state.sequencer.resync(pane.id as number, expected);
   const queue = state.pendingWrites.get(pane.id as number) ?? [];
-  let failed: PendingWrite | undefined;
-  if (got !== null) {
-    const at = queue.findIndex((entry) => entry.seq === got);
-    if (at >= 0) failed = queue.splice(at, 1)[0];
-  }
-  if (failed === undefined) failed = queue.shift();
-  if (failed === undefined || failed.retried) {
+  const failed =
+    got === null ? undefined : queue.find((entry) => entry.seq === got);
+  if (failed === undefined) {
+    // Never replay an older already-executed keystroke just because the exact
+    // sequence is not in the queue.
     notify("error", "Input was rejected by the host (stale sequence) and was not delivered.");
+    return;
+  }
+  if (failed.retried) {
+    notify("error", "Input was rejected twice by the host and was not delivered.");
     return;
   }
   if (state.socket === null || state.socket.readyState !== WebSocket.OPEN || pane.id === null) {
@@ -2139,7 +2175,12 @@ function handleStale(message: Record<string, unknown>): void {
   }
   const seq = state.sequencer.next(pane.id);
   queueWrite(pane.id, seq, failed.b64, true);
-  state.socket.send(JSON.stringify({ type: "write", pane: pane.id, seq, b64: failed.b64 }));
+  try {
+    state.socket.send(JSON.stringify({ type: "write", pane: pane.id, seq, b64: failed.b64 }));
+  } catch {
+    notify("error", "The stale input could not be resent; the relay is not connected.");
+    return;
+  }
   notify("info", "Input resynchronised after a stale sequence.");
 }
 
@@ -2362,6 +2403,9 @@ function preparePanesForReconnect(): void {
     pane.lastRows = 0;
     pane.sentCols = 0;
     pane.sentRows = 0;
+    pane.addon.resetMouseMode();
+    pane.mouseReporting = false;
+    pane.mouse.hidden = true;
     pane.terminal.reset();
     pane.terminal.write("\r\n[relay disconnected]\r\n");
     pane.status.textContent = "reconnecting";
@@ -2470,6 +2514,12 @@ function stopConsole(): void {
   pendingApproval = null;
   if (formState !== null) closeResourceForm();
   if (typeof approvalModal.close === "function" && approvalModal.open) approvalModal.close();
+  if (typeof pasteDialog.close === "function" && pasteDialog.open) pasteDialog.close();
+  if (typeof pasteFallbackDialog.close === "function" && pasteFallbackDialog.open) {
+    pasteFallbackDialog.close();
+  }
+  if (typeof updateConfirm.close === "function" && updateConfirm.open) updateConfirm.close();
+  recentOsc.clear();
   if (state.socket !== null) {
     const socket = state.socket;
     state.socket = null;
@@ -2521,7 +2571,6 @@ async function loadConsole(): Promise<void> {
   await loadTheme(stored !== null && isThemeName(stored) ? stored : DEFAULT_THEME);
   makeToolbar();
   setClipboardMode(clipboard.syncPrimaryToClipboard, false);
-  transcript.hidden = true;
   showConsole();
   await syncPanes(1, false);
   setStatus(`sure-agent-term ${config.version} · core ABI ${config.coreAbi}`, "info");
@@ -2640,6 +2689,9 @@ function runConsoleKey(pane: PaneState, action: ReturnType<typeof consoleKeyActi
   }
   if (action === "print-buffer") {
     void printBuffer(pane);
+  }
+  if (action === "open-approvals") {
+    openSettings("scriptlets");
   }
 }
 
@@ -2810,6 +2862,7 @@ function printHtml(html: string, label: string): void {
   frame.className = "sure-print-frame";
   frame.title = `Print ${label}`;
   frame.setAttribute("aria-hidden", "true");
+  frame.setAttribute("sandbox", "allow-same-origin allow-modals");
   frame.srcdoc = html;
   frame.addEventListener(
     "load",
@@ -2890,7 +2943,7 @@ function downloadBlob(filename: string, mime: string, text: string): void {
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 async function exportBuffer(format: ExportFormat): Promise<void> {

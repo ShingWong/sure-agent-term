@@ -104,6 +104,25 @@ function commandString(command: string, args: readonly string[]): string {
   return [command, ...args].map(quotePosixArg).join(" ");
 }
 
+/**
+ * util-linux `script -c` executes the command through `$SHELL -c`; if that is
+ * fish/csh, POSIX single-quoting can break out. Force `/bin/sh` for the outer
+ * invocation. macOS takes the command and argv separately and does not need it.
+ */
+export function scriptInvocation(
+  platform: NodeJS.Platform,
+  command: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string>>,
+): { args: string[]; env: Record<string, string> } {
+  const childEnv: Record<string, string> = { ...env };
+  if (platform === "darwin") {
+    return { args: ["-q", "/dev/null", command, ...args], env: childEnv };
+  }
+  childEnv.SHELL = "/bin/sh";
+  return { args: ["-qefc", commandString(command, args), "/dev/null"], env: childEnv };
+}
+
 function validSize(cols: number, rows: number): void {
   if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) {
     throw new TermError("E_PTY_INVALID", "cols and rows must be positive integers");
@@ -389,16 +408,18 @@ class HostPtyPort implements PtyPort {
     }
 
     if (backend.kind === "script") {
-      const args =
-        this.#platform === "darwin"
-          ? ["-q", "/dev/null", options.command, ...(options.args ?? [])]
-          : ["-qefc", commandString(options.command, options.args ?? []), "/dev/null"];
       const env = childEnvironment(options.env);
+      const invocation = scriptInvocation(
+        this.#platform,
+        options.command,
+        options.args ?? [],
+        env,
+      );
 
       try {
-        const child = spawn(backend.path, args, {
+        const child = spawn(backend.path, invocation.args, {
           cwd: options.cwd ?? process.cwd(),
-          env,
+          env: invocation.env,
           stdio: ["pipe", "pipe", "pipe"],
         });
         return new ScriptHandle(child);

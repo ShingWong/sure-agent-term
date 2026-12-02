@@ -12,15 +12,17 @@ const MAX_LIMIT = 100;
 function tokens(text: string): Set<string> {
   const words = text
     .toLowerCase()
-    .split(/[^a-z0-9_]+/)
+    .split(/[^\p{L}\p{N}_]+/u)
     .filter((word) => word.length > 0);
   return new Set(words);
 }
 
 function boundedLimit(limit: number | undefined): number {
   if (limit === undefined) return DEFAULT_LIMIT;
-  if (!Number.isFinite(limit)) return DEFAULT_LIMIT;
-  return Math.max(0, Math.min(MAX_LIMIT, Math.floor(limit)));
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new TermError("E_BRAIN_INVALID", "brain query limit must be a non-negative integer");
+  }
+  return Math.min(MAX_LIMIT, limit);
 }
 
 export class FakeBrain implements FakeBrainPort {
@@ -35,6 +37,8 @@ export class FakeBrain implements FakeBrainPort {
       turn.id.length === 0 ||
       typeof turn.text !== "string" ||
       typeof turn.paneId !== "number" ||
+      !Number.isInteger(turn.paneId) ||
+      turn.paneId < 0 ||
       !["user", "assistant", "system"].includes(turn.role) ||
       typeof turn.at !== "string"
     ) {

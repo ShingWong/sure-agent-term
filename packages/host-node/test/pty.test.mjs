@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createPtyPort } from "../dist/index.js";
-import { quotePosixArg } from "../dist/pty.js";
+import { quotePosixArg, scriptInvocation } from "../dist/pty.js";
 
 class FakeIpty {
   constructor() {
@@ -61,6 +61,18 @@ function fakeModule() {
     },
   };
 }
+
+test("the script fallback forces a POSIX outer shell", () => {
+  const env = { SHELL: "/usr/bin/fish", PATH: "/bin" };
+  const linux = scriptInvocation("linux", "/usr/bin/fish", ["-l"], env);
+  assert.equal(linux.env.SHELL, "/bin/sh");
+  assert.deepEqual(linux.args, ["-qefc", "'/usr/bin/fish' '-l'", "/dev/null"]);
+  assert.equal(env.SHELL, "/usr/bin/fish", "the caller env is not mutated");
+
+  const mac = scriptInvocation("darwin", "/usr/bin/fish", ["-l"], env);
+  assert.deepEqual(mac.args, ["-q", "/dev/null", "/usr/bin/fish", "-l"]);
+  assert.equal(mac.env.SHELL, "/usr/bin/fish");
+});
 
 test("child shells never inherit host bootstrap secrets", async () => {
   const module = fakeModule();

@@ -2,7 +2,7 @@
 
 # UI
 
-`ui/` is the M3a/M3b/M3c browser shell (version 0.3.1). It is a real terminal
+`ui/` is the M3a/M3b/M3c browser shell (version 0.3.2). It is a real terminal
 surface, not the old M2 status page: login, authenticated config, a single relay
 socket, 1/2/4 xterm panes, the live buffer/clipboard/print work, the M3b-2
 settings/CRUD drawer and the v0.3.1 Connections panel. `ui/index.html` is the

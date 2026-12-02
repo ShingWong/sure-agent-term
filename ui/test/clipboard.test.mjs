@@ -87,6 +87,14 @@ test("the key contract maps smart copy, explicit copy and paste bindings", () =>
   assert.equal(consoleKeyAction(key("p", { ctrlKey: true, shiftKey: true })), "print-screen");
   assert.equal(consoleKeyAction(key("p", { ctrlKey: true, altKey: true })), "print-buffer");
   assert.equal(consoleKeyAction(key("c")), null);
+  assert.equal(
+    consoleKeyAction(key("c", { ctrlKey: false, metaKey: true })),
+    "copy-selection",
+  );
+  assert.equal(
+    consoleKeyAction(key("r", { ctrlKey: true, shiftKey: true })),
+    "open-approvals",
+  );
   assert.equal(consoleKeyAction(key("c", { ctrlKey: true, altKey: true })), null);
 });
 

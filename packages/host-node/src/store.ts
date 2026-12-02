@@ -213,7 +213,12 @@ export class TermStore {
   #closed = false;
 
   constructor(options: TermStoreOptions = {}) {
-    this.home = options.home ?? process.env.SURE_TERM_HOME ?? join(homedir(), ".sure-agent-term");
+    const configuredHome = process.env.SURE_TERM_HOME;
+    this.home =
+      options.home ??
+      (typeof configuredHome === "string" && configuredHome.length > 0
+        ? configuredHome
+        : join(homedir(), ".sure-agent-term"));
     this.path = join(this.home, options.filename ?? "sure.db");
 
     try {
@@ -227,16 +232,28 @@ export class TermStore {
       // Best effort: Windows and some filesystems do not expose POSIX modes.
     }
 
+    let opened = false;
+    let db: DatabaseSync | null = null;
     try {
-      this.#db = new DatabaseSync(this.path);
+      db = new DatabaseSync(this.path);
+      this.#db = db;
+      opened = true;
       try {
         chmodSync(this.path, 0o600);
       } catch {
         // Best effort: some filesystems (and Windows) do not expose POSIX modes.
       }
+      // busy_timeout must be in force before the WAL switch, which can block.
+      this.#db.exec("PRAGMA busy_timeout = 5000");
       this.#db.exec("PRAGMA journal_mode = WAL");
       this.#db.exec("PRAGMA foreign_keys = ON");
-      this.#db.exec("PRAGMA busy_timeout = 5000");
+      for (const sidecar of [`${this.path}-wal`, `${this.path}-shm`]) {
+        try {
+          chmodSync(sidecar, 0o600);
+        } catch {
+          // The sidecar may not exist yet, or the platform has no POSIX modes.
+        }
+      }
 
       const version = Number(
         (this.#db.prepare("PRAGMA user_version").get() as { user_version?: number | bigint })
@@ -253,6 +270,13 @@ export class TermStore {
       this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       this.#db.exec("PRAGMA synchronous = NORMAL");
     } catch (error) {
+      if (opened && db !== null) {
+        try {
+          db.close();
+        } catch {
+          // Preserve the original open error.
+        }
+      }
       if (error instanceof TermError) throw error;
       throw new TermError("E_STORE_OPEN", "cannot open the store", { cause: error });
     }

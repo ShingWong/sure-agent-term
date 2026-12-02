@@ -19,7 +19,7 @@ function readU32(bytes, state, label) {
     result |= (byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) break;
     shift += 7;
-    if (shift > 35) fail(`overlong ${label}`);
+    if (shift >= 35) fail(`overlong ${label}`);
   }
   return result >>> 0;
 }
@@ -109,8 +109,8 @@ export function scanImports(bytes) {
 
 export function assertOnlyAbortImport(imports) {
   for (const entry of imports) {
-    if (entry.module !== "env" || entry.field !== "abort") {
-      fail(`forbidden import '${entry.module}.${entry.field}'`);
+    if (entry.kind !== 0 || entry.module !== "env" || entry.field !== "abort") {
+      fail(`forbidden import '${entry.module}.${entry.field}' (kind ${entry.kind})`);
     }
   }
   return imports;

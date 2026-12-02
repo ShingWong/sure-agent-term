@@ -46,7 +46,7 @@ test("version and help match the manifest version", (t) => {
   assert.equal(manifest.version, TERM_VERSION);
   const version = run(t, ["--version"]);
   assert.equal(version.code, 0);
-  assert.equal(version.stdout.trim(), "0.3.1");
+  assert.equal(version.stdout.trim(), "0.3.2");
   const help = run(t, ["--help"]);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /serve --ui/);
@@ -259,7 +259,7 @@ test("serve --ui publishes the M3a console shell and the relay URL", async (t) =
   const home = tempDir(t, "sure-term-cli-");
   const child = spawn(
     process.execPath,
-    [CLI, "serve", "--ui", "--port", "0", "--relay-port", "0"],
+    [CLI, "serve", "--ui", "--port", "0", "--relay-port", "0", "--no-open"],
     {
       cwd: ROOT,
       env: {
@@ -329,6 +329,21 @@ test("--agent rejects unknown commands and malformed envelopes as JSON", (t) => 
   const malformed = run(t, ["--agent", "{"]);
   assert.equal(malformed.code, 2);
   assert.equal(JSON.parse(malformed.stdout).code, "E_CLI_AGENT");
+});
+
+test("--agent - reads secrets from stdin and rejects secrets in argv", (t) => {
+  const piped = run(t, ["--agent", "-"], {
+    input: JSON.stringify({ command: "doctor" }),
+  });
+  assert.equal(piped.code, 0, piped.stderr);
+  assert.equal(JSON.parse(piped.stdout).command, "doctor");
+
+  const argSecret = run(
+    t,
+    ["--agent", JSON.stringify({ command: "key.set", args: { name: "x" }, passphrase: "pw" })],
+  );
+  assert.equal(argSecret.code, 2);
+  assert.equal(JSON.parse(argSecret.stdout).code, "E_CLI_AGENT");
 });
 
 test("apply-update without a pid is a usage error and changes nothing", (t) => {

@@ -32,7 +32,8 @@ repository root for the rules that keep it that way.
 - MIT licensed; all first-party files carry an SPDX header.
 - M0 + M1 + M2 + M3 (v0.3.0) are implemented, including the committed
   Playwright matrix. v0.3.1 adds the GUI/CLI connection manager and the mouse
-  selection fix. M4 (real Positronic adapter, explicit SSH host-key trust UX
-  and federation) is planned, not claimed.
+  selection fix; v0.3.2 closes the independent review findings. M4 (real
+  Positronic adapter, explicit SSH host-key trust UX and federation) is
+  planned, not claimed.
 - The SEA ships `node-pty` as an external optional dependency and falls back to
   the POSIX `script` PTY; a bundled native addon is a follow-up.

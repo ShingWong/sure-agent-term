@@ -4,7 +4,7 @@
 // error. `npm run build` (tsc) produces the package's executable entry, so this
 // step restores the shebang on dist/index.js for npm's bin shim.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,3 +14,4 @@ const source = readFileSync(entry, "utf8");
 if (!source.startsWith("#!")) {
   writeFileSync(entry, `#!/usr/bin/env node\n${source}`);
 }
+chmodSync(entry, 0o755);

@@ -1,13 +1,12 @@
 # Session state
 
-Phase: v0.3.1 connection/mouse follow-up on `feat/connection-manager`, branched
-from `main` `4faa623` (v0.3.0). It adds the GUI/CLI connection manager, SSH
-pane metadata, the `mouse` badge and the single-write middle-click fix. The
-version is 0.3.1 in the root, core, host-node and CLI manifests, the lockfile
-and `TERM_VERSION`. Nothing is merged or published. M3a shell, M3b
-clipboard/print/forms/approval/updater and M3c E2E remain the released v0.3.0
-scope; M4 (real Positronic adapter, explicit SSH host-key trust, persistent
-sessions and federation) is next.
+Phase: v0.3.2 independent-review remediation on `fix/review-remediation`,
+branched from `main` `540035c` (v0.3.1). It closes the P0/P1/P2 findings in
+`/tmp/sure-agent-term-work-order.md` and keeps the v0.3.1 connection manager
+and mouse fixes. The version is 0.3.2 in the root, core, host-node and CLI
+manifests, the lockfile and `TERM_VERSION`. Nothing is merged or published.
+M4 (real Positronic adapter, explicit SSH host-key trust, persistent
+sessions and federation) remains next.
 
 M3c is **browser proof and release only**: `e2e/run_tests.py` starts the real
 CLI host with a temporary home and a loopback mock release manifest, drives
@@ -570,3 +569,42 @@ ProxyJump, persisted sessions and a CLI view of a running `serve` pane table
 are M4. `host connect` is its own client, so its session is not in another
 process's `/api/panes`. The vault passphrase for connect comes from the
 environment, never argv.
+
+
+## v0.3.2 review remediation (2026-12-02)
+
+Branch `fix/review-remediation` from `540035c` (v0.3.1). Closed in the product
+tree:
+
+- **WO-01/02/03:** all mutating `/api/*` routes require `x-sure-term: 1`, an
+  allowed/absent Origin, JSON bodies and a loopback `Host`; child PTYs no longer
+  inherit bootstrap secrets; pane ids recycle in `1..255`; PTY/SSH output is
+  chunked and guarded; stdin/stream error listeners prevent EPIPE crashes.
+- **WO-04/05/06:** core OSC 52 decodes into staging; the UI forwards base64
+  once, deduplicates addon/WS events and writes `52:c`; generated forms sync
+  live values and keep secrets out of attributes; the key form is a masked
+  textarea for PEM keys; `_poll()` can no longer treat an exception as a pass.
+- **WO-07/08/09/10/11:** SEA embeds `ssh2` with native optionals external,
+  no-args passes `--port 8798`, core resolves via its package export; host keys
+  persist in settings, pin on first use and buffer initial bytes; logout
+  revokes relay sockets, closes panes and locks the vault; `script` forces a
+  POSIX outer shell; scrypt is async, zeroizes and is rate-limited; CLI helpers
+  lock the vault.
+- **WO-12/13/14:** core overflow/CRLF/sticky-buffer/OSC-ESC fixes; CoreBridge
+  validates before growth and extends scratch; CLI `--agent -`, argv-secret
+  rejection, CRLF, `--no-open`, raw-mode cleanup and shebang mode; UI allocation
+  guard, exact stale replay, mouseup middle-click timer and mouse-mode Set.
+- **WO-15..20:** fence-before-base64, multi-socket ownership, approval pane
+  cancellation, codec promise, graceful update shutdown, store pragmas/modes,
+  updater `isSea`/errors/single-flight, HTML CSP/sandbox/doctype, footer offset,
+  vault autocomplete, Ctrl+Shift+R/Cmd+C, download revoke delay, settings tab
+  CSS, brain/auth/check-imports validation, CI docs currency and script bounds.
+
+Evidence: **171/171** unit tests, **15/15** real browser E2E, docs currency,
+package **121.0 MB** with bundled `ssh2`, cold median **266.8 ms** (budget
+350), structural + private history scans clean.
+
+Not closed: the `ui/src/main.ts` module split (WO-21), upstream
+sure-factor/sure-wasm-helper patches (WO-22) and the wider WO-23 E2E/unit
+expansion. `main.ts` still carries the local post-sync and external-native
+mitigations.
