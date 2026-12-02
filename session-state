@@ -272,15 +272,16 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 
 ## Security scan
 
-- Structural scan with the private denylist (`/usr/local/devel/sure-master/
+- M3b-1 structural scan with the private denylist (`/usr/local/devel/sure-master/
   security/denylist.txt`, 7 active terms), using the external
   `/tmp/opencode/sure-ci-gate/scripts/security-check.mjs` over the staged tree:
   `Security check passed — no keys, credentials, PII, IPs, host paths or card
   numbers found.`
-- Full-history scan with the same denylist and
-  `/tmp/opencode/sure-ci-gate/scripts/history-check.mjs`: 145 blob/path pairs,
+- M3b-1 full-history scan with the same denylist and
+  `/tmp/opencode/sure-ci-gate/scripts/history-check.mjs`: 172 blob/path pairs,
   0 skipped, `History check passed — no reachable blob or identity matches the
-  gate.` The distinct identities were printed for review.
+  gate.` The distinct identities were printed for review. The M3a tree had 145
+  pairs; M3b-1 adds the new modules, tests and docs.
 - No `/srv`, `/opt`, `/home/<user>`, Windows user-profile paths, internal hosts,
   real email addresses or named password/secret literals added. Tests use
   computed values and `example.com`; the pre-existing M2a vault passphrase
