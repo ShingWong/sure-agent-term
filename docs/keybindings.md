@@ -62,6 +62,14 @@ selection it copies, and with no selection it sends `\x03` exactly as before.
 the PTY untouched. Multi-line pastes first raise `E_PASTE_MULTILINE`; the
 confirmation dialog may remember the choice for the session.
 
+**Mouse selection.** A drag selects text and updates PRIMARY, whether or not
+the browser's native Linux middle-click paste exists. Middle click pastes
+PRIMARY exactly once (the native X11 paste event is consumed and routed through
+the same multi-line confirmation path). When an application enables DEC mouse
+tracking (1000/1002/1003), the pane header shows a `mouse` badge and the first
+enable raises a hint: hold **Shift** and drag to select instead of sending the
+drag to the application.
+
 ## Agent and scriptlet controls
 
 | Binding | Action |

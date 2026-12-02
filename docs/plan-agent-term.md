@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.0).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.1).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -237,7 +237,9 @@ are explicit post-M3 follow-ups; they are not claimed by v0.3.0.
 Planned:
 
 - Brain federation through `BrainPort`, sibling queries, session summaries.
-- SSH panes and host-key trust UX.
+- SSH host-key trust UX, agent/ProxyJump and persistent sessions. Connection
+  profiles, Connect/Disconnect, active panes and `host connect`/`host test`
+  ship in the v0.3.1 follow-up with the existing `accept-new` policy.
 - Extend the M3c matrix only where federation and SSH UX add real surfaces.
 - Packaging: the M2 SEA binary already embeds the core and UI; M4 extends it
   only if federation adds assets. Update/rollback follows the Sure helper
@@ -261,3 +263,32 @@ in flow because sure-ui's `.sure-dialog` overrides native `dialog` display, and
 the relay accumulated a `send` closure per client message, duplicating PTY
 output. Both were fixed in `fix/m3b1-dialog-input` and are merged into the
 M3b-2 branch, with the regression test and the closed-dialog CSS rule intact.
+
+### Connection management and mouse fix 2026-12-02 (v0.3.1)
+
+The v0.3.0 console exposed host CRUD but no way to open a host connection, and
+middle-click could paste the same PRIMARY text twice on Linux.
+
+Delivered:
+
+- GUI Connections section: saved hosts with `Connect`/`Credential`/`Remove`,
+  an Active connections table from `GET /api/panes` with `Focus`/`Disconnect`,
+  and `New local pane`. Connecting reuses an unallocated pane, adds one up to
+  four, or replaces the focused pane; the pane header carries the profile name.
+  The vault-unlock check routes to Keys & Vault before an SSH attempt.
+- `GET /api/panes` and the create response expose nullable `hostId`/`hostName`
+  for SSH panes; the host still owns the PTY/SSH session.
+- CLI `host connect <id|name>` pipes an interactive PTY/SSH session through
+  the current terminal with SIGWINCH resize, and `host test <id|name>` connects
+  once and closes. SSH credentials come from the vault; the passphrase is read
+  from `SURE_TERM_VAULT_PASSPHRASE`, never argv. `--agent host.connect` is
+  refused as interactive.
+- Mouse: middle-click now consumes the native Linux `paste` event and routes
+  the PRIMARY payload through the normal multi-line confirmation path exactly
+  once. The addon reports DEC mouse-tracking modes, shows a `mouse` badge and
+  tells the user to hold Shift and drag; the public xterm CSI params array is
+  handled correctly. See ADR-032/ADR-033.
+
+Still M4: explicit SSH host-key trust, agent/ProxyJump, persisted sessions and
+a connection manager for a running `serve` process from the CLI. The pane table
+and host keys stay in host memory.

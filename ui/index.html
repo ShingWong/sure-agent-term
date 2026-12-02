@@ -185,7 +185,13 @@
                 aria-labelledby="settings-tab-hosts"
                 hidden
               >
-                <h3 class="sure-form__title">Hosts</h3>
+                <h3 class="sure-form__title">Saved connections</h3>
+                <p class="sure-form__help">
+                  SSH credentials are vault keys named
+                  <code>host:&lt;id&gt;:password</code> or
+                  <code>host:&lt;id&gt;:privateKey</code>. Unlock the vault, then
+                  use Credential on a host to set one.
+                </p>
                 <div class="sure-search" role="search">
                   <label class="sure-search__label" for="hosts-filter">Filter hosts</label>
                   <input
@@ -199,6 +205,16 @@
                 <div id="hosts-list" class="sure-settings__list"></div>
                 <div class="sure-settings__actions">
                   <button id="host-add" class="btn-primary" type="button">Add host</button>
+                </div>
+                <h3 class="sure-form__title">Active connections</h3>
+                <div id="connections-list" class="sure-settings__list"></div>
+                <div class="sure-settings__actions">
+                  <button id="connection-new-local" class="btn-secondary" type="button">
+                    New local pane
+                  </button>
+                  <button id="connections-refresh" class="btn-secondary" type="button">
+                    Refresh
+                  </button>
                 </div>
                 <h3 class="sure-form__title">Groups</h3>
                 <div id="groups-list" class="sure-settings__list"></div>

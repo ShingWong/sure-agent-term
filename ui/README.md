@@ -2,11 +2,11 @@
 
 # UI
 
-`ui/` is the M3a/M3b/M3c browser shell (version 0.3.0). It is a real terminal
+`ui/` is the M3a/M3b/M3c browser shell (version 0.3.1). It is a real terminal
 surface, not the old M2 status page: login, authenticated config, a single relay
-socket, 1/2/4 xterm panes, the live buffer/clipboard/print work and the M3b-2
-settings/CRUD drawer. `ui/index.html` is the source template; `ui/dist` is the
-built output embedded by `sure-pack`.
+socket, 1/2/4 xterm panes, the live buffer/clipboard/print work, the M3b-2
+settings/CRUD drawer and the v0.3.1 Connections panel. `ui/index.html` is the
+source template; `ui/dist` is the built output embedded by `sure-pack`.
 
 ## Build
 
@@ -111,6 +111,31 @@ npm run build:ui   # or npm run build
   download/apply with `x-sure-term: 1`. Apply always opens an explicit
   confirmation first. A source-run refusal is an explanatory message, not a
   crash. No update URL is hardcoded or kept in UI state.
+
+## v0.3.1 connections and mouse selection
+
+- **Connections:** the toolbar `Connections` item opens the settings section of
+  the same name. Saved hosts offer `Connect`, `Credential` (SSH only) and
+  `Remove`; the Active connections table comes from `GET /api/panes` and offers
+  `Focus`/`Disconnect`; `New local pane` opens a local shell. `Connect` posts
+  `{kind:"ssh", hostId, cols, rows, socketId}` (or `kind:"local"`) to
+  `/api/panes`, reuses an unallocated pane, adds one up to four, or replaces
+  the focused pane. SSH needs an unlocked vault; the panel sends the user to
+  Keys & Vault when it is locked.
+- **Credentials:** use the `Credential` action to pre-fill the vault key
+  `host:<id>:password`; change the suffix to `privateKey` for a key. Only the
+  masked key name is listed. The host-key policy remains `accept-new` in this
+  release.
+- **Live pane metadata:** SSH panes carry `hostId`/`hostName`; the header shows
+  the profile name and a `mouse` badge when the application enables DEC mouse
+  tracking.
+- **Mouse fix:** a middle-click now consumes the native Linux `paste` event and
+  replays the PRIMARY text once through the multi-line confirmation path, so
+  it no longer pastes twice. In mouse-tracking applications, hold **Shift** and
+  drag to select; the one-time hint explains this.
+- **Drag selection:** a plain drag updates xterm's selection and shell PRIMARY;
+  `Ctrl+Shift+C` copies to CLIPBOARD, or enable PuTTY mode to mirror selection
+  immediately. The terminal remains the source of truth.
 
 ## Browser permission limits
 

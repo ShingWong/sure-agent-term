@@ -355,7 +355,7 @@ test("config is authenticated and reports the relay, version and core ABI", asyn
   assert.equal(config.status, 200);
   assert.equal(config.json.uiUrl, server.uiUrl);
   assert.equal(config.json.relayUrl, server.relayUrl);
-  assert.equal(config.json.version, "0.3.0");
+  assert.equal(config.json.version, "0.3.1");
   assert.equal(typeof config.json.build, "string");
   assert.equal(config.json.coreAbi, 1);
   assert.equal(config.text.includes("token"), false);
@@ -473,6 +473,53 @@ test("hosts, groups and scriptlets validate input and never interpolate SQL", as
   assert.equal(gone.status, 200);
   const missing = await api(server, `/api/hosts/${hostId}`, { method: "DELETE", cookie });
   assert.equal(missing.status, 404);
+});
+
+test("SSH panes expose their saved host identity", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+
+  const createdHost = await api(server, "/api/hosts", {
+    method: "POST",
+    cookie,
+    body: {
+      name: "edge",
+      kind: "ssh",
+      address: "127.0.0.1",
+      port: 2222,
+      username: "dev",
+    },
+  });
+  assert.equal(createdHost.status, 201);
+  const hostId = createdHost.json.host.id;
+
+  const created = await api(server, "/api/panes", {
+    method: "POST",
+    cookie,
+    body: { kind: "ssh", hostId, cols: 90, rows: 30 },
+  });
+  assert.equal(created.status, 201);
+  assert.deepEqual(created.json.pane, {
+    id: 1,
+    kind: "ssh",
+    hostId,
+    hostName: "edge",
+    cols: 90,
+    rows: 30,
+    alive: true,
+  });
+  assert.equal(parts.ssh.connections.length, 1);
+  assert.equal(parts.ssh.connections[0].options.host, "127.0.0.1");
+  assert.equal(parts.ssh.connections[0].options.port, 2222);
+  assert.equal(parts.ssh.connections[0].options.username, "dev");
+
+  const list = await api(server, "/api/panes", { cookie });
+  assert.deepEqual(list.json.panes, [
+    { id: 1, kind: "ssh", hostId, hostName: "edge", cols: 90, rows: 30, alive: true },
+  ]);
+  const closed = await api(server, "/api/panes/1", { method: "DELETE", cookie });
+  assert.equal(closed.status, 200);
 });
 
 test("vault keys never return plaintext and stay locked until unlocked", async (t) => {

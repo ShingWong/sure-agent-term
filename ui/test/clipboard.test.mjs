@@ -11,6 +11,7 @@ import {
   consoleKeyAction,
   decodeOsc52Payload,
   isMultiline,
+  middlePasteText,
   needsPasteConfirmation,
   oscTarget,
   pasteSummary,
@@ -32,6 +33,11 @@ test("PRIMARY and CLIPBOARD stay independent until PuTTY mode is enabled", () =>
   state.select("mirrored text");
   assert.equal(state.primary, "mirrored text");
   assert.equal(state.clipboard, "mirrored text");
+});
+
+test("middle-click prefers the native PRIMARY payload and falls back to shell state", () => {
+  assert.equal(middlePasteText("native selection", "shell primary"), "native selection");
+  assert.equal(middlePasteText("", "shell primary"), "shell primary");
 });
 
 test("OSC 52 selectors route to the matching buffer", () => {

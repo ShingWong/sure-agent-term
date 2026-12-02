@@ -25,6 +25,7 @@ import {
   clipboardWriteStrategy,
   consoleKeyAction,
   decodeOsc52Payload,
+  middlePasteText,
   needsPasteConfirmation,
   pasteSummary,
   sanitisePaste,
@@ -62,12 +63,16 @@ import {
   UPDATE_HEADERS,
   approvalBadge,
   approvalLabel,
+  connectionErrorMessage,
+  credentialKey,
   isSettingsSection,
   parseApprovals,
   parseGroups,
   parseHosts,
   parseKeys,
+  parsePanes,
   parseScriptlets,
+  targetForHost,
   scriptletPendingMessage,
   scriptletRanMessage,
   scriptletRunState,
@@ -75,9 +80,11 @@ import {
   updateSummary,
   updateView,
   type ApprovalSummary,
+  type ConnectionTarget,
   type GroupSummary,
   type HostSummary,
   type KeySummary,
+  type PaneSummary,
   type ScriptletSummary,
   type SettingsSection,
   type UpdateView,
@@ -137,9 +144,13 @@ interface PaneState {
   readonly element: HTMLElement;
   readonly label: HTMLElement;
   readonly status: HTMLElement;
+  readonly mouse: HTMLElement;
+  target: ConnectionTarget;
   id: number | null;
   exited: boolean;
   disposed: boolean;
+  mouseReporting: boolean;
+  mouseHintShown: boolean;
   lastCols: number;
   lastRows: number;
   sentCols: number;
@@ -188,6 +199,7 @@ interface SettingsState {
   scriptlets: ScriptletSummary[];
   hosts: HostSummary[];
   groups: GroupSummary[];
+  connections: PaneSummary[];
   keys: KeySummary[];
   selectedGroupId: number | null;
   vaultUnlocked: boolean;
@@ -226,6 +238,7 @@ const settingsState: SettingsState = {
   scriptlets: [],
   hosts: [],
   groups: [],
+  connections: [],
   keys: [],
   selectedGroupId: null,
   vaultUnlocked: false,
@@ -287,6 +300,9 @@ const scriptletsList = byId<HTMLElement>("scriptlets-list");
 const hostsFilter = byId<HTMLInputElement>("hosts-filter");
 const hostsList = byId<HTMLElement>("hosts-list");
 const hostAdd = byId<HTMLButtonElement>("host-add");
+const connectionsList = byId<HTMLElement>("connections-list");
+const connectionsRefresh = byId<HTMLButtonElement>("connections-refresh");
+const connectionNewLocal = byId<HTMLButtonElement>("connection-new-local");
 const groupsList = byId<HTMLElement>("groups-list");
 const groupAdd = byId<HTMLButtonElement>("group-add");
 const groupMembers = byId<HTMLElement>("group-members");
@@ -630,6 +646,9 @@ function makeToolbar(): void {
   });
 
   divider();
+  addButton("connections", "⇄", "Connections", null, () => {
+    openSettings("hosts");
+  });
   const approvalsButton = addButton("approvals", "◆", "Approvals", "Ctrl+Shift+R", () => {
     openSettings("scriptlets");
   });
@@ -776,7 +795,9 @@ function loadSettingsSection(section: SettingsSection): Promise<void> {
     return Promise.all([refreshApprovals(), refreshScriptlets()]).then(() => undefined);
   }
   if (section === "hosts") {
-    return Promise.all([refreshHosts(), refreshGroups()]).then(() => undefined);
+    return Promise.all([refreshHosts(), refreshGroups(), refreshConnections()]).then(
+      () => undefined,
+    );
   }
   if (section === "keys") return refreshKeys();
   if (section === "updates") return loadUpdateCheck();
@@ -1039,14 +1060,176 @@ function renderHosts(): void {
     .map((host) => ({
       ...host,
       actions: actionCell([
+        actionButton("Connect", "btn-primary", () => {
+          void connectHost(host);
+        }),
+        ...(host.kind === "ssh"
+          ? [
+              actionButton("Credential", "btn-secondary", () => {
+                void openHostCredential(host);
+              }),
+            ]
+          : []),
         actionButton("Remove", "btn-secondary", () => {
           void removeHost(host);
         }),
       ]),
     }));
   hostsList.append(
-    renderHostTable({ columns, rows, emptyText: "No hosts yet. Add one to connect over SSH." }),
+    renderHostTable({
+      columns,
+      rows,
+      emptyText: "No connections yet. Add a host, then use Connect.",
+    }),
   );
+}
+
+async function connectHost(host: HostSummary): Promise<void> {
+  const target = targetForHost(host);
+  if (target.kind === "ssh" && !settingsState.vaultUnlocked) {
+    await refreshKeys();
+    if (!settingsState.vaultUnlocked) {
+      notify(
+        "info",
+        "Unlock the vault under Keys & Vault before connecting to an SSH host.",
+        "toast",
+      );
+      selectSettingsSection("keys");
+      return;
+    }
+  }
+
+  let pane = state.panes.find((candidate) => candidate.id === null) ?? null;
+  if (pane !== null) {
+    pane.target = target;
+    pane.exited = false;
+    pane.status.textContent = "waiting for relay";
+    pane.terminal.reset();
+  } else if (state.panes.length < 4) {
+    pane = createPane(target);
+    state.panes.push(pane);
+  } else {
+    const victim = state.active ?? state.panes[0];
+    if (victim === undefined) return;
+    const index = state.panes.indexOf(victim);
+    await disposePane(victim, true);
+    pane = createPane(target);
+    state.panes[index] = pane;
+    paneGrid.insertBefore(pane.element, paneGrid.children[index] ?? null);
+    if (state.active === victim) state.active = pane;
+  }
+
+  state.active = pane;
+  state.desiredCount = normalisePaneCount(state.panes.length);
+  renderLayout();
+  fitAll();
+  closeSettings();
+  focusPane(pane);
+  if (state.socketId === null) {
+    notify("info", `The relay is not connected; ${host.name} starts when it reconnects.`, "toast");
+    return;
+  }
+  await allocatePane(pane);
+  await refreshConnections();
+}
+
+async function openHostCredential(host: HostSummary): Promise<void> {
+  if (!settingsState.vaultUnlocked) {
+    // The vault is host-side state shared by every tab; a fresh page does not
+    // know it is already unlocked until it asks.
+    await refreshKeys();
+  }
+  if (!settingsState.vaultUnlocked) {
+    notify("error", "Unlock the vault under Keys & Vault before setting a credential.");
+    selectSettingsSection("keys");
+    return;
+  }
+  openResourceForm(
+    "key",
+    { name: credentialKey(host, "password") },
+    `SSH credential for ${host.name}`,
+  );
+}
+
+async function refreshConnections(): Promise<void> {
+  try {
+    settingsState.connections = parsePanes(await api("/api/panes"));
+    renderConnections();
+  } catch (error) {
+    if ((error as HttpError).status !== 401) {
+      notify("error", `Connections could not be loaded: ${errorMessage(error)}`);
+    }
+  }
+}
+
+function renderConnections(): void {
+  connectionsList.replaceChildren();
+  const columns: TableColumn[] = [
+    { name: "pane", label: "Pane" },
+    { name: "kind", label: "Kind" },
+    { name: "host", label: "Host" },
+    { name: "size", label: "Size" },
+    { name: "actions", label: "Actions" },
+  ];
+  const rows = settingsState.connections.map((connection) => ({
+    pane: String(connection.id),
+    kind: connection.kind,
+    host:
+      connection.hostName ??
+      (connection.kind === "ssh" ? "SSH" : "Local"),
+    size: `${connection.cols}×${connection.rows}`,
+    actions: actionCell([
+      actionButton("Focus", "btn-secondary", () => {
+        focusConnection(connection);
+      }),
+      actionButton("Disconnect", "btn-secondary", () => {
+        void disconnectConnection(connection);
+      }),
+    ]),
+  }));
+  connectionsList.append(
+    renderHostTable({
+      columns,
+      rows,
+      emptyText: "No active panes. Connect a host or use the pane buttons.",
+    }),
+  );
+}
+
+function focusConnection(connection: PaneSummary): void {
+  const pane = state.panes.find((candidate) => candidate.id === connection.id);
+  if (pane === undefined) {
+    notify("info", "That pane belongs to another client; disconnect it or connect a new one.");
+    return;
+  }
+  closeSettings();
+  focusPane(pane);
+}
+
+async function disconnectConnection(connection: PaneSummary): Promise<void> {
+  if (!window.confirm(`Disconnect pane ${connection.id}?`)) return;
+  try {
+    await api(`/api/panes/${connection.id}`, { method: "DELETE" });
+  } catch (error) {
+    notify("error", `The connection could not be closed: ${errorMessage(error)}`);
+    return;
+  }
+  const pane = state.panes.find((candidate) => candidate.id === connection.id);
+  if (pane !== undefined) {
+    const index = state.panes.indexOf(pane);
+    await disposePane(pane, false);
+    const replacement = createPane();
+    state.panes[index] = replacement;
+    paneGrid.insertBefore(replacement.element, paneGrid.children[index] ?? null);
+    if (state.active === pane) state.active = replacement;
+    state.desiredCount = normalisePaneCount(state.panes.length);
+    renderLayout();
+    fitAll();
+    focusPane(replacement);
+    if (state.socketId !== null) await allocatePane(replacement);
+  }
+  notify("info", `Pane ${connection.id} disconnected.`, "toast");
+  await refreshConnections();
 }
 
 async function removeHost(host: HostSummary): Promise<void> {
@@ -1056,6 +1239,7 @@ async function removeHost(host: HostSummary): Promise<void> {
     notify("success", `Host "${host.name}" removed.`);
     await refreshHosts();
     await refreshGroups();
+    await refreshConnections();
   } catch (error) {
     notify("error", `The host could not be removed: ${errorMessage(error)}`);
   }
@@ -1451,15 +1635,19 @@ function renderResourceForm(): void {
   formModalBody.append(form);
 }
 
-function openResourceForm(kind: ResourceKind): void {
+function openResourceForm(
+  kind: ResourceKind,
+  initial: Readonly<Record<string, string>> = {},
+  title?: string,
+): void {
   if (kind === "key" && !settingsState.vaultUnlocked) {
     notify("error", "Unlock the vault before setting a key.");
     return;
   }
   formState = {
     kind,
-    title: formTitle(kind),
-    values: emptyValues(kind),
+    title: title ?? formTitle(kind),
+    values: { ...emptyValues(kind), ...initial },
     errors: {},
     formError: null,
     busy: false,
@@ -1546,14 +1734,19 @@ function paneStatusText(pane: PaneState): string {
   return "running";
 }
 
-function createPane(): PaneState {
+const LOCAL_TARGET: ConnectionTarget = { kind: "local", name: "Local shell" };
+
+function createPane(target: ConnectionTarget = { ...LOCAL_TARGET }): PaneState {
   const shell = element("section", "sure-pane");
   shell.setAttribute("aria-label", "Terminal pane");
 
   const header = element("div", "sure-pane__header");
   const label = element("span", "sure-pane__label", "Pane");
   const status = element("span", "sure-pane__status", "waiting for relay");
-  header.append(label, status);
+  const mouse = element("span", "sure-pane__mouse", "mouse");
+  mouse.hidden = true;
+  mouse.title = "The application is capturing mouse events; hold Shift and drag to select text.";
+  header.append(label, status, mouse);
 
   const host = element("div", "sure-pane__terminal");
   shell.append(header, host);
@@ -1562,6 +1755,18 @@ function createPane(): PaneState {
   let pane: PaneState;
   const addon = new SureAgentAddon({
     onOsc: (event) => handleAddonOsc(pane, event),
+    onMouseMode: (active) => {
+      pane.mouseReporting = active;
+      pane.mouse.hidden = !active;
+      if (active && !pane.mouseHintShown) {
+        pane.mouseHintShown = true;
+        notify(
+          "info",
+          "Mouse reporting is on in this pane. Hold Shift and drag to select text for copy.",
+          "toast",
+        );
+      }
+    },
   });
   const terminal = new Terminal({
     allowTransparency: true,
@@ -1584,9 +1789,13 @@ function createPane(): PaneState {
     element: shell,
     label,
     status,
+    mouse,
+    target: { ...target },
     id: null,
     exited: false,
     disposed: false,
+    mouseReporting: false,
+    mouseHintShown: false,
     lastCols: 0,
     lastRows: 0,
     sentCols: 0,
@@ -1614,13 +1823,46 @@ function createPane(): PaneState {
       void writeClipboard(text, true);
     }
   });
+  let middlePastePending = false;
+  let middlePasteTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearMiddlePasteTimer = (): void => {
+    if (middlePasteTimer !== null) {
+      clearTimeout(middlePasteTimer);
+      middlePasteTimer = null;
+    }
+  };
+  const fallbackMiddlePaste = (): void => {
+    if (!middlePastePending || pane.disposed) return;
+    middlePastePending = false;
+    clearMiddlePasteTimer();
+    void pasteText(pane, clipboard.primary, "PRIMARY");
+  };
   host.addEventListener(
     "mousedown",
     (event) => {
       if (event.button !== 1) return;
       event.preventDefault();
       event.stopPropagation();
-      void pasteText(pane, clipboard.primary, "PRIMARY");
+      // xterm also forwards the browser's native Linux PRIMARY paste into the
+      // terminal. This handler owns multi-line confirmation and OSC 52
+      // PRIMARY, so the native paste event is consumed below and replayed once
+      // through pasteText instead of pasting the same text twice.
+      middlePastePending = true;
+      clearMiddlePasteTimer();
+      middlePasteTimer = setTimeout(fallbackMiddlePaste, 250);
+    },
+    true,
+  );
+  host.addEventListener(
+    "paste",
+    (event) => {
+      if (!middlePastePending) return;
+      middlePastePending = false;
+      clearMiddlePasteTimer();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const native = event.clipboardData?.getData("text/plain") ?? "";
+      void pasteText(pane, middlePasteText(native, clipboard.primary), "PRIMARY");
     },
     true,
   );
@@ -1666,8 +1908,13 @@ function renderLayout(): void {
     `${state.panes.length} terminal pane${state.panes.length === 1 ? "" : "s"}`,
   );
   for (const [index, pane] of state.panes.entries()) {
-    pane.label.textContent = `Pane ${index + 1}`;
+    const ssh = pane.target.kind === "ssh";
+    pane.label.textContent = ssh ? pane.target.name : `Pane ${index + 1}`;
+    pane.label.title = ssh
+      ? `SSH connection "${pane.target.name}" in pane ${index + 1}`
+      : `Local shell in pane ${index + 1}`;
     pane.status.textContent = paneStatusText(pane);
+    pane.mouse.hidden = !pane.mouseReporting;
   }
 }
 
@@ -1749,7 +1996,13 @@ async function allocatePane(pane: PaneState): Promise<void> {
   try {
     const created = await api("/api/panes", {
       method: "POST",
-      body: { kind: "local", cols, rows, socketId },
+      body: {
+        kind: pane.target.kind,
+        ...(pane.target.hostId === undefined ? {} : { hostId: pane.target.hostId }),
+        cols,
+        rows,
+        socketId,
+      },
     });
     const record = created.pane;
     const id =
@@ -1774,7 +2027,14 @@ async function allocatePane(pane: PaneState): Promise<void> {
     sendResize(pane, true);
   } catch (error) {
     pane.status.textContent = "error";
-    notify("error", `Pane could not start: ${errorMessage(error)}`);
+    const code = (error as HttpError).body?.code;
+    notify(
+      "error",
+      connectionErrorMessage(
+        typeof code === "string" ? code : null,
+        `${pane.target.name}: ${errorMessage(error)}`,
+      ),
+    );
   }
 }
 
@@ -2011,6 +2271,7 @@ async function onSocketReady(socketId: string): Promise<void> {
   state.pendingWrites.clear();
   setLinkStatus("open");
   await syncPanes(state.desiredCount, true);
+  if (settingsState.open && settingsState.section === "hosts") void refreshConnections();
 }
 
 function handleBinary(bytes: Uint8Array): void {
@@ -2648,6 +2909,19 @@ function boot(): void {
   scriptletsFilter.addEventListener("input", renderScriptlets);
   hostAdd.addEventListener("click", () => openResourceForm("host"));
   hostsFilter.addEventListener("input", renderHosts);
+  connectionsRefresh.addEventListener("click", () => {
+    void refreshConnections();
+  });
+  connectionNewLocal.addEventListener("click", () => {
+    void connectHost({
+      id: 0,
+      name: "Local shell",
+      kind: "local",
+      address: "127.0.0.1",
+      port: 0,
+      username: "local",
+    });
+  });
   groupAdd.addEventListener("click", () => openResourceForm("group"));
   keyAdd.addEventListener("click", () => openResourceForm("key"));
   vaultUnlockForm.addEventListener("submit", (event) => {

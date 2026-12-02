@@ -11,12 +11,16 @@ import {
   UPDATE_HEADERS,
   approvalBadge,
   approvalLabel,
+  connectionErrorMessage,
+  credentialKey,
   isSettingsSection,
   parseApprovals,
   parseGroups,
   parseHosts,
   parseKeys,
+  parsePanes,
   parseScriptlets,
+  targetForHost,
   scriptletPendingMessage,
   scriptletRanMessage,
   scriptletRunState,
@@ -107,6 +111,37 @@ test("host, group and key lists normalise authenticated responses", () => {
   const keys = parseKeys({ keys: [{ name: "api", masked: "••••••", value: "hidden" }] });
   assert.deepEqual(keys, [{ name: "api", masked: "••••••" }]);
   assert.equal(JSON.stringify(keys).includes("hidden"), false);
+});
+
+test("connection targets, credentials and active panes stay non-sensitive", () => {
+  const ssh = {
+    id: 7,
+    name: "prod",
+    kind: "ssh",
+    address: "127.0.0.1",
+    port: 22,
+    username: "dev",
+  };
+  const local = { ...ssh, id: 8, name: "local", kind: "local" };
+  assert.deepEqual(targetForHost(ssh), { kind: "ssh", hostId: 7, name: "prod" });
+  assert.deepEqual(targetForHost(local), { kind: "local", name: "local" });
+  assert.equal(credentialKey(ssh, "password"), "host:7:password");
+  assert.equal(credentialKey(ssh, "privateKey"), "host:7:privateKey");
+
+  const panes = parsePanes({
+    panes: [
+      { id: 3, kind: "ssh", hostId: 7, hostName: "prod", cols: 80, rows: 24, alive: true },
+      { id: 4, kind: "local", cols: 90, rows: 30, alive: false },
+      { id: "bad" },
+    ],
+  });
+  assert.deepEqual(panes, [
+    { id: 3, kind: "ssh", hostId: 7, hostName: "prod", cols: 80, rows: 24, alive: true },
+    { id: 4, kind: "local", hostId: null, hostName: null, cols: 90, rows: 30, alive: false },
+  ]);
+  assert.match(connectionErrorMessage("E_SSH_AUTH", "fallback"), /authentication/);
+  assert.match(connectionErrorMessage("E_VAULT_LOCKED", "fallback"), /Unlock the vault/);
+  assert.equal(connectionErrorMessage(null, "fallback"), "fallback");
 });
 
 test("a run response distinguishes auto, pending and error", () => {

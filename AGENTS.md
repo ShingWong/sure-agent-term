@@ -41,8 +41,10 @@ browser shell (login, config, one relay socket, 1/2/4 xterm panes, themes,
 bounded reconnect) at the same version. M3b adds the live buffer,
 clipboard/print, settings/CRUD drawer, generated forms, scriptlet approvals and
 the updater UI. M3c adds the committed real-host browser matrix in `e2e/` and
-ships v0.3.0. M4 (real Positronic adapter, SSH UX and federation) is the next
-plan. Do not claim M4 when only its plan exists.
+ships v0.3.0. v0.3.1 adds the GUI/CLI connection manager, the `mouse` badge and
+the single-write middle-click fix. M4 (real Positronic adapter, explicit SSH
+host-key trust UX, persistent sessions and federation) is the next plan. Do
+not claim M4 when only its plan exists.
 
 ## Layout
 

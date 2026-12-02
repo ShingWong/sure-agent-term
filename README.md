@@ -4,7 +4,7 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 + M3 (version 0.3.0).**
+**Status: M0 + M1 + M2 + M3 (version 0.3.1).**
 The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
 host-side security/port foundation (SQLite store, encrypted vault, local auth,
 write fencing, PTY, SSH and a deterministic fake brain), the loopback host
@@ -19,7 +19,10 @@ sure-document printable HTML and status routing. M3b-2 adds the settings drawer
 and CRUD forms, the real scriptlet approval API/UI and the updater panel. M3c
 adds the committed Playwright matrix in `e2e/` and the 0.3.0 release candidate:
 login, panes, clipboard, print/export, approvals, updates, reconnect and
-shutdown against the real host. Real federation and the SSH UX are M4.
+shutdown against the real host. v0.3.1 adds the GUI Connections panel
+(Connect/Disconnect, active panes, credentials), `host connect`/`host test`,
+a host-key `mouse` badge and the single-write middle-click fix. Real federation
+and the explicit SSH host-key trust UX are M4.
 
 ## Packages
 
@@ -65,6 +68,8 @@ Then:
 node packages/cli/dist/index.js doctor
 node packages/cli/dist/index.js serve --ui --port 8788 --relay-port 8797
 node packages/cli/dist/index.js host add local --kind local
+node packages/cli/dist/index.js host test local
+node packages/cli/dist/index.js host connect local
 node packages/cli/dist/index.js --agent '{"command":"doctor"}'
 ```
 

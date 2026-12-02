@@ -1,10 +1,13 @@
 # Session state
 
-Phase: M3 complete — v0.3.0 merged to `main` at `035fa94` (PR #2). The version
-is 0.3.0 in the root, core, host-node and CLI manifests, the lockfile and
-`TERM_VERSION`. M3a shell, M3b clipboard/print/forms/approval/updater and M3c
-E2E are in; M4 (real Positronic adapter, SSH UX and federation) is next.
-Nothing is published.
+Phase: v0.3.1 connection/mouse follow-up on `feat/connection-manager`, branched
+from `main` `4faa623` (v0.3.0). It adds the GUI/CLI connection manager, SSH
+pane metadata, the `mouse` badge and the single-write middle-click fix. The
+version is 0.3.1 in the root, core, host-node and CLI manifests, the lockfile
+and `TERM_VERSION`. Nothing is merged or published. M3a shell, M3b
+clipboard/print/forms/approval/updater and M3c E2E remain the released v0.3.0
+scope; M4 (real Positronic adapter, explicit SSH host-key trust, persistent
+sessions and federation) is next.
 
 M3c is **browser proof and release only**: `e2e/run_tests.py` starts the real
 CLI host with a temporary home and a loopback mock release manifest, drives
@@ -516,3 +519,54 @@ headless print dialog is stubbed while the iframe document and the
 source run; the matrix signs in once because the host rate-limits repeated
 logins. Scrollback search and a fully keyboard-only management flow are
 post-M3 follow-ups, not claimed.
+
+
+## v0.3.1 connection manager and mouse fix (2026-12-02)
+
+Branch `feat/connection-manager` from `main` `4faa623` (v0.3.0). Delivered:
+
+- GUI Connections section: saved hosts with `Connect`/`Credential`/`Remove`,
+  an Active connections table (`GET /api/panes`) with `Focus`/`Disconnect`,
+  and `New local pane`. `Connect` posts `kind:"ssh"`/`hostId` or local, reuses
+  an unallocated pane, adds one up to four, or replaces the focused pane; the
+  pane header shows the profile name. A fresh page re-checks the host-side
+  vault before offering Credential/SSH; locked vaults route to Keys & Vault.
+- `GET /api/panes` and the create response expose nullable `hostId`/`hostName`
+  for SSH panes; `PaneRecord` stores them at creation.
+- CLI `host connect <id|name>` opens an interactive PTY/SSH session with
+  stdin/stdout and SIGWINCH resize; `host test <id|name>` connects once. SSH
+  credentials are vault keys `host:<id>:password`/`privateKey`, read only when
+  `SURE_TERM_VAULT_PASSPHRASE` is set. `--agent host.connect` is refused
+  (`E_CLI_UNSUPPORTED`); `host.test` stays usable.
+- Mouse: middle-click consumes the native Linux PRIMARY `paste` event and
+  replays it once through `pasteText`/`E_PASTE_MULTILINE`, fixing the double
+  write. The addon watches DEC 1000/1002/1003 through the public CSI params
+  array (not the internal `IParams` object), shows a `mouse` badge and a
+  one-time Shift+drag hint.
+
+Verification on this tree:
+
+```text
+npm run verify       exit 0 — 157 tests, 157 pass, 0 fail, 0 skipped; docs ok
+npm run package      exit 0 — 120.3 MB · 10 UI files · 11 assets
+npm run bench:cold   exit 0 — median 177.8 ms · budget 350 ms · PASS
+```
+
+Structural scan: `Security check passed — no keys, credentials, PII, IPs,
+host paths or card numbers found.` History scan: `History check passed — no
+reachable blob or identity matches the gate.`
+
+Real browser checks on `DISPLAY=:0` against the built host: drag selection +
+`Ctrl+Shift+C` copies; middle-click pasted `MOUSE_FIX_ALPHA` once
+(`duplicate=False`); Connections showed saved/active panes; local Connect
+opened a second pane; a temporary local `ssh2` server plus the GUI Credential
+form (`host:2:password`) produced a live `FAKE-SSH` pane, `FAKE_SSH_READY` and
+the active SSH row; Disconnect left the grid intact; the `mouse` badge
+appeared for `?1000h`, plain drag selected nothing, Shift+drag selected two
+rows, and `?1000l` hid the badge; no page errors.
+
+Caveats: SSH host-key policy is still `accept-new`; explicit trust UX, agent/
+ProxyJump, persisted sessions and a CLI view of a running `serve` pane table
+are M4. `host connect` is its own client, so its session is not in another
+process's `/api/panes`. The vault passphrase for connect comes from the
+environment, never argv.

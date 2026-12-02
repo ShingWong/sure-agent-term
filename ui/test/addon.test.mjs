@@ -9,6 +9,7 @@ import { SureAgentAddon } from "../src/sure-agent-addon.ts";
 
 function fakeTerminal() {
   const handlers = new Map();
+  const csi = new Map();
   return {
     terminal: {
       parser: {
@@ -20,6 +21,15 @@ function fakeTerminal() {
             },
           };
         },
+        registerCsiHandler(id, callback) {
+          const key = `${id.prefix ?? ""}${id.final}`;
+          csi.set(key, callback);
+          return {
+            dispose() {
+              csi.delete(key);
+            },
+          };
+        },
       },
     },
     fire(ident, data) {
@@ -27,7 +37,13 @@ function fakeTerminal() {
       assert.equal(typeof handler, "function", `no OSC ${ident} handler`);
       return handler(data);
     },
+    fireCsi(prefix, final, params) {
+      const handler = csi.get(`${prefix}${final}`);
+      assert.equal(typeof handler, "function", `no CSI ${prefix}${final} handler`);
+      return handler(params);
+    },
     handlers,
+    csi,
   };
 }
 
@@ -68,6 +84,30 @@ test("forwards OSC 52 clipboard and primary selectors and rejects others", () =>
 
   assert.equal(fake.fire(133, "Z"), false);
   addon.dispose();
+});
+
+test("reports mouse-tracking mode changes without consuming them", () => {
+  const fake = fakeTerminal();
+  const events = [];
+  const addon = new SureAgentAddon({ onMouseMode: (active) => events.push(active) });
+  addon.activate(fake.terminal);
+  assert.equal(fake.csi.size, 2);
+
+  // Encoding-only modes do not toggle selection ownership.
+  assert.equal(fake.fireCsi("?", "h", [1006]), false);
+  assert.deepEqual(events, []);
+
+  assert.equal(fake.fireCsi("?", "h", [1000]), false);
+  assert.deepEqual(events, [true]);
+  // A second enable is not a state change.
+  assert.equal(fake.fireCsi("?", "h", [1002]), false);
+  assert.deepEqual(events, [true]);
+
+  assert.equal(fake.fireCsi("?", "l", [1000]), false);
+  assert.deepEqual(events, [true, false]);
+
+  addon.dispose();
+  assert.equal(fake.csi.size, 0);
 });
 
 test("a callback that throws does not break terminal parsing", () => {

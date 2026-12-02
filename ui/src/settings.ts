@@ -8,7 +8,7 @@ export const SETTINGS_SECTIONS = [
   { id: "theme", label: "Theme" },
   { id: "clipboard", label: "Clipboard" },
   { id: "scriptlets", label: "Scriptlets" },
-  { id: "hosts", label: "Hosts & Groups" },
+  { id: "hosts", label: "Connections" },
   { id: "keys", label: "Keys & Vault" },
   { id: "updates", label: "Updates" },
 ] as const;
@@ -139,6 +139,83 @@ export function parseHosts(body: unknown): HostSummary[] {
     hosts.push({ id, name, kind, address, port, username });
   }
   return hosts;
+}
+
+export interface PaneSummary {
+  readonly id: number;
+  readonly kind: "local" | "ssh";
+  readonly hostId: number | null;
+  readonly hostName: string | null;
+  readonly cols: number;
+  readonly rows: number;
+  readonly alive: boolean;
+}
+
+/** Parse GET /api/panes into the active-connection table shape. */
+export function parsePanes(body: unknown): PaneSummary[] {
+  const panes: PaneSummary[] = [];
+  for (const entry of array(body, "panes")) {
+    const item = record(entry);
+    if (item === null) continue;
+    const id = integer(item.id);
+    const kind = item.kind === "local" ? "local" : item.kind === "ssh" ? "ssh" : null;
+    const cols = integer(item.cols);
+    const rows = integer(item.rows);
+    if (id === null || kind === null || cols === null || rows === null) continue;
+    const hostId = integer(item.hostId);
+    const hostName = text(item.hostName);
+    panes.push({
+      id,
+      kind,
+      hostId,
+      hostName,
+      cols,
+      rows,
+      alive: item.alive !== false,
+    });
+  }
+  return panes;
+}
+
+export interface ConnectionTarget {
+  readonly kind: "local" | "ssh";
+  readonly name: string;
+  readonly hostId?: number;
+}
+
+/** A saved host becomes a local pane or an SSH pane target. */
+export function targetForHost(host: HostSummary): ConnectionTarget {
+  return host.kind === "ssh"
+    ? { kind: "ssh", hostId: host.id, name: host.name }
+    : { kind: "local", name: host.name };
+}
+
+/** The vault key used by the host's SSH credential lookup. */
+export function credentialKey(host: HostSummary, field: "password" | "privateKey"): string {
+  return `host:${host.id}:${field}`;
+}
+
+/**
+ * Turn a connection failure code into the next action a person can take.
+ * The host never returns credentials, so these are all safe to display.
+ */
+export function connectionErrorMessage(code: string | null, fallback: string): string {
+  if (code === "E_VAULT_LOCKED") {
+    return "Unlock the vault under Keys & Vault, then set the SSH credential again.";
+  }
+  if (code === "E_VAULT_DECRYPT") {
+    return "The vault passphrase was not accepted; unlock it under Keys & Vault.";
+  }
+  if (code === "E_SSH_AUTH") {
+    return "SSH authentication failed. Set host:<id>:password or host:<id>:privateKey in the vault.";
+  }
+  if (code === "E_SSH_HOST_KEY") {
+    return "The SSH host key is not trusted yet. This build accepts new keys; check the address and retry.";
+  }
+  if (code === "E_SSH_CONNECT") {
+    return "The SSH client could not connect. Check the address, port and network, then retry.";
+  }
+  return fallback;
 }
 
 export function parseGroups(body: unknown): GroupSummary[] {

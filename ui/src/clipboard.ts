@@ -93,6 +93,16 @@ export function sanitisePaste(text: string): string {
   return text.replace(/\u0000/g, "");
 }
 
+/**
+ * Choose the text for a middle-click paste. Chromium on Linux supplies the
+ * native PRIMARY payload in the paste event, while OSC 52 `p` only exists in
+ * the shell buffer. Prefer the browser payload and fall back to the shell
+ * PRIMARY so both mouse selections and remote OSC 52 primary work.
+ */
+export function middlePasteText(nativeText: string, primary: string): string {
+  return nativeText.length > 0 ? nativeText : primary;
+}
+
 /** A short, textContent-only summary for the paste confirmation dialog. */
 export function pasteSummary(text: string): string {
   const lines = text.split(/\r\n|\r|\n/);

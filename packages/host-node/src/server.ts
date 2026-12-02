@@ -104,6 +104,8 @@ interface PaneRecord {
   readonly detach: Array<() => void>;
   readonly sends: Set<string>;
   createdBy?: string;
+  hostId?: number;
+  hostName?: string;
   pending: Buffer;
   bufferFull: boolean;
   closed: boolean;
@@ -597,6 +599,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         if (record === null) {
           throw new TermError("E_HOST_NOT_FOUND", "the SSH host is not in the store", { status: 404 });
         }
+        pane.hostId = record.id;
+        pane.hostName = record.name;
         const credentials = await sshCredentials(vault, record.id);
         const session = await ssh.connect({
           host: record.address,
@@ -990,6 +994,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         panes: [...panes.values()].map((pane) => ({
           id: pane.id,
           kind: pane.kind,
+          hostId: pane.hostId ?? null,
+          hostName: pane.hostName ?? null,
           cols: pane.cols,
           rows: pane.rows,
           alive: !pane.closed,
@@ -1007,7 +1013,15 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         body.socketId,
       );
       json(res, 201, {
-        pane: { id: pane.id, kind: pane.kind, cols: pane.cols, rows: pane.rows, alive: true },
+        pane: {
+          id: pane.id,
+          kind: pane.kind,
+          hostId: pane.hostId ?? null,
+          hostName: pane.hostName ?? null,
+          cols: pane.cols,
+          rows: pane.rows,
+          alive: true,
+        },
       });
       return true;
     }

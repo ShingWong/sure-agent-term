@@ -46,7 +46,7 @@ test("version and help match the manifest version", (t) => {
   assert.equal(manifest.version, TERM_VERSION);
   const version = run(t, ["--version"]);
   assert.equal(version.code, 0);
-  assert.equal(version.stdout.trim(), "0.3.0");
+  assert.equal(version.stdout.trim(), "0.3.1");
   const help = run(t, ["--help"]);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /serve --ui/);
@@ -125,6 +125,27 @@ test("--agent host CRUD returns JSON and never a password field", (t) => {
   );
   assert.equal(removed.code, 0, removed.stderr);
   assert.equal(JSON.parse(removed.stdout).removed.name, "edge");
+});
+
+test("host test and connect expose connection management without argv secrets", (t) => {
+  const home = tempDir(t, "sure-term-cli-");
+  assert.equal(run(t, ["host", "add", "local", "--kind", "local"], { home }).code, 0);
+
+  const tested = run(t, ["host", "test", "local"], { home });
+  assert.equal(tested.code, 0, tested.stderr);
+  assert.match(tested.stdout, /connection to local succeeded/);
+
+  const unknown = run(t, ["host", "connect", "missing"], { home });
+  assert.notEqual(unknown.code, 0);
+  assert.match(unknown.stderr, /E_HOST_NOT_FOUND/);
+
+  const agent = run(
+    t,
+    ["--agent", JSON.stringify({ command: "host.connect", args: ["local"] })],
+    { home },
+  );
+  assert.notEqual(agent.code, 0);
+  assert.equal(JSON.parse(agent.stdout).code, "E_CLI_UNSUPPORTED");
 });
 
 test("host, group and scriptlet CRUD work against a temporary home", (t) => {

@@ -347,6 +347,13 @@ code {
   text-transform: lowercase;
 }
 
+.sure-pane__mouse {
+  color: var(--warning, #e0b25c);
+  font-size: 0.6rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 .sure-pane__terminal {
   position: relative;
   flex: 1;

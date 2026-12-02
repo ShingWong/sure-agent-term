@@ -21,10 +21,15 @@ export interface AgentOscEvent {
 export interface SureAgentAddonOptions {
   /** Called for every handled OSC 133/52 sequence on this terminal. */
   readonly onOsc?: (event: AgentOscEvent) => void;
+  /** Reports DEC mouse-tracking mode changes so the shell can show a hint. */
+  readonly onMouseMode?: (active: boolean) => void;
 }
 
 const OSC_133 = 133;
 const OSC_52 = 52;
+const MOUSE_TRACKING_MODES = new Set([1000, 1002, 1003]);
+
+type CsiParams = readonly (number | number[])[];
 
 function splitOnce(value: string, separator: string): [string, string] {
   const at = value.indexOf(separator);
@@ -48,6 +53,7 @@ export class SureAgentAddon implements ITerminalAddon {
   readonly #options: SureAgentAddonOptions;
   #terminal: Terminal | null = null;
   #disposables: IDisposable[] = [];
+  #mouseTracking = false;
 
   constructor(options: SureAgentAddonOptions = {}) {
     this.#options = options;
@@ -67,6 +73,16 @@ export class SureAgentAddon implements ITerminalAddon {
     );
     this.#disposables.push(
       terminal.parser.registerOscHandler(OSC_52, (data) => this.#on52(data)),
+    );
+    this.#disposables.push(
+      terminal.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) =>
+        this.#onMouseMode(params, true),
+      ),
+    );
+    this.#disposables.push(
+      terminal.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) =>
+        this.#onMouseMode(params, false),
+      ),
     );
   }
 
@@ -88,6 +104,33 @@ export class SureAgentAddon implements ITerminalAddon {
       // A shell callback must never break terminal parsing.
     }
     return true;
+  }
+
+  /**
+   * Watch DEC private mode set/reset for mouse tracking (1000/1002/1003).
+   * Return false so xterm still applies the mode; the shell only needs to
+   * know that a plain drag now belongs to the application, not to selection.
+   */
+  #onMouseMode(params: CsiParams, enabled: boolean): boolean {
+    let changed = false;
+    for (const param of params) {
+      const modes = Array.isArray(param) ? param : [param];
+      for (const mode of modes) {
+        if (!MOUSE_TRACKING_MODES.has(mode)) continue;
+        if (this.#mouseTracking !== enabled) {
+          this.#mouseTracking = enabled;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      try {
+        this.#options.onMouseMode?.(enabled);
+      } catch {
+        // A shell callback must never break terminal parsing.
+      }
+    }
+    return false;
   }
 
   #on133(data: string): boolean {

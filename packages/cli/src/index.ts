@@ -26,12 +26,16 @@ import {
   TermError,
   TermStore,
   Vault,
+  createPtyPort,
+  createSshPort,
   currentBuild,
   defaultCoreWasmPath,
   startHostServer,
   versionLine,
   type HostRecord,
   type HostServerHandle,
+  type PtyHandle,
+  type SshSession,
   type TermUpdateOptions,
 } from "@shing.wong/sure-agent-term-host-node";
 import { runApplyUpdateCli } from "@shing.wong/sure-wasm-helper/updater";
@@ -51,6 +55,9 @@ commands:
                   [--port <n>] [--username <user>]
   host list                                list configured hosts
   host remove <id|name>                    remove a host
+  host connect <id|name>                   open an interactive local/SSH shell
+                                           (SSH credentials come from the vault)
+  host test <id|name>                      connect once and report reachability
   group add <name>
   group list                               list groups and members
   group add-host <group> <host>            add a host to a group
@@ -565,6 +572,181 @@ async function hostRemove(flags: Flags, ctx: Context): Promise<unknown> {
   }
 }
 
+// -- interactive connections ----------------------------------------------
+
+function terminalSize(): { cols: number; rows: number } {
+  const cols = Number.isInteger(process.stdout.columns) ? process.stdout.columns : 80;
+  const rows = Number.isInteger(process.stdout.rows) ? process.stdout.rows : 24;
+  return { cols: Math.max(1, cols), rows: Math.max(1, rows) };
+}
+
+/**
+ * Read `host:<id>:password` / `host:<id>:privateKey` when the vault passphrase
+ * is available. A missing passphrase is not fatal: the SSH client then tries
+ * without vault credentials and reports E_SSH_AUTH if the server needs them.
+ */
+async function hostCredentials(
+  store: TermStore,
+  host: HostRecord,
+  ctx: Context,
+): Promise<{ password?: string; privateKey?: string }> {
+  const passphrase = envPassphrase(ctx);
+  if (passphrase === undefined) return {};
+  const vault = new Vault(store);
+  await vault.unlock(passphrase);
+  const read = async (field: "password" | "privateKey"): Promise<string | undefined> => {
+    const value = await vault.get(`host:${host.id}:${field}`);
+    return value === null ? undefined : Buffer.from(value).toString("utf8");
+  };
+  return { password: await read("password"), privateKey: await read("privateKey") };
+}
+
+interface InteractiveSession {
+  write(data: Uint8Array): void;
+  resize(cols: number, rows: number): void;
+  close(): Promise<void> | void;
+  onData(listener: (data: Uint8Array) => void): () => void;
+  onExit(listener: (reason: string) => void): () => void;
+}
+
+function asSshSession(session: SshSession): InteractiveSession {
+  return {
+    write: (data) => session.write(data),
+    resize: (cols, rows) => session.resize(cols, rows),
+    close: () => session.close(),
+    onData: (listener) => session.onData(listener),
+    onExit: (listener) => session.onExit(listener),
+  };
+}
+
+function asPtyHandle(handle: PtyHandle): InteractiveSession {
+  return {
+    write: (data) => handle.write(data),
+    resize: (cols, rows) => handle.resize(cols, rows),
+    close: () => {
+      handle.kill("SIGTERM");
+    },
+    onData: (listener) => handle.onData(listener),
+    onExit: (listener) => handle.onExit((code, signal) => listener(signal ?? String(code))),
+  };
+}
+
+/** Bridge this terminal to a PTY/SSH session until either side closes. */
+async function runInteractiveSession(session: InteractiveSession): Promise<void> {
+  const stdin = process.stdin;
+  const stdout = process.stdout;
+  const isTTY = stdin.isTTY === true;
+  let finished = false;
+  let resolveDone: () => void = () => {};
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+  const close = (): void => {
+    if (finished) return;
+    finished = true;
+    try {
+      void session.close();
+    } catch {
+      // The remote side may already be gone.
+    }
+    resolveDone();
+  };
+  const onData = (chunk: Buffer): void => {
+    session.write(chunk);
+  };
+  const onResize = (): void => {
+    const { cols, rows } = terminalSize();
+    session.resize(cols, rows);
+  };
+  session.onData((data) => {
+    stdout.write(Buffer.from(data));
+  });
+  session.onExit(() => close());
+  stdin.on("data", onData);
+  stdin.once("end", close);
+  process.on("SIGWINCH", onResize);
+  process.once("SIGINT", close);
+  process.once("SIGTERM", close);
+  if (isTTY) stdin.setRawMode(true);
+  stdin.resume();
+  onResize();
+  try {
+    await done;
+  } finally {
+    if (isTTY) stdin.setRawMode(false);
+    stdin.off("data", onData);
+    stdin.off("end", close);
+    process.off("SIGWINCH", onResize);
+    process.off("SIGINT", close);
+    process.off("SIGTERM", close);
+    stdin.pause();
+  }
+}
+
+async function openHostSession(
+  store: TermStore,
+  host: HostRecord,
+  ctx: Context,
+  cols: number,
+  rows: number,
+): Promise<InteractiveSession> {
+  if (host.kind === "local") {
+    const handle = await createPtyPort().spawn({
+      command: process.env.SURE_TERM_SHELL ?? process.env.SHELL ?? "/bin/sh",
+      cwd: process.cwd(),
+      cols,
+      rows,
+    });
+    return asPtyHandle(handle);
+  }
+  const credentials = await hostCredentials(store, host, ctx);
+  const session = await createSshPort().connect({
+    host: host.address,
+    port: host.port,
+    username: host.username,
+    hostKey: "accept-new",
+    cols,
+    rows,
+    ...credentials,
+  });
+  return asSshSession(session);
+}
+
+async function hostConnect(flags: Flags, ctx: Context): Promise<unknown> {
+  if (ctx.json) {
+    throw new CliError(
+      "E_CLI_UNSUPPORTED",
+      "host connect is interactive; run it without --agent",
+      2,
+    );
+  }
+  const store = openStore(ctx.env);
+  try {
+    const host = resolveHost(store, flags.positional[0]);
+    const { cols, rows } = terminalSize();
+    const session = await openHostSession(store, host, ctx, cols, rows);
+    await runInteractiveSession(session);
+    process.stderr.write(`\r\nconnection to ${host.name} closed\r\n`);
+    return { ok: true, host: { id: host.id, name: host.name, kind: host.kind } };
+  } finally {
+    store.close();
+  }
+}
+
+async function hostTest(flags: Flags, ctx: Context): Promise<unknown> {
+  const store = openStore(ctx.env);
+  try {
+    const host = resolveHost(store, flags.positional[0]);
+    const { cols, rows } = terminalSize();
+    const session = await openHostSession(store, host, ctx, cols, rows);
+    await session.close();
+    if (!ctx.json) console.log(`connection to ${host.name} succeeded`);
+    return { ok: true, host: { id: host.id, name: host.name, kind: host.kind } };
+  } finally {
+    store.close();
+  }
+}
+
 async function groupAdd(flags: Flags, ctx: Context): Promise<unknown> {
   const name = flags.positional[0];
   if (name === undefined) failUsage("group add needs a name");
@@ -906,6 +1088,8 @@ const COMMANDS = new Map<string, Command>([
   ["host.add", { run: hostAdd }],
   ["host.list", { run: hostList }],
   ["host.remove", { run: hostRemove }],
+  ["host.connect", { run: hostConnect }],
+  ["host.test", { run: hostTest }],
   ["group.add", { run: groupAdd }],
   ["group.list", { run: groupList }],
   ["group.add-host", { run: groupAddHost }],
@@ -945,6 +1129,8 @@ function commandName(argv: string[]): { name: string; rest: string[] } | null {
 const AGENT_POSITIONALS: Record<string, string[]> = {
   "host.add": ["name"],
   "host.remove": ["host"],
+  "host.connect": ["host"],
+  "host.test": ["host"],
   "group.add": ["name"],
   "group.add-host": ["group", "host"],
   "group.remove-host": ["group", "host"],

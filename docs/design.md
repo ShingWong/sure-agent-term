@@ -691,7 +691,7 @@ otherwise), while the scriptlet definition stays in SQLite.
 **Decision.** The settings surface is one overlay/drawer with the catalog
 `settings` family (`sure-dialog-overlay`, `sure-dialog`, `sure-settings__nav`,
 `sure-settings__panel`) and a `sure-menu` tab list. The six sections are Theme,
-Clipboard, Scriptlets/approvals, Hosts & Groups, Keys/Vault and Updates. The
+Clipboard, Scriptlets/approvals, Connections, Keys/Vault and Updates. The
 drawer owns no terminal state and never replaces the console.
 
 **Generation.** `scripts/generate-client-components.mjs` declares a small
@@ -800,6 +800,71 @@ matrix signs in once because the host rate-limits repeated logins. Scrollback
 search and a fully keyboard-only management flow are not part of the committed
 M3c matrix; they are recorded as follow-ups rather than claimed.
 
+## ADR-032 — Connection management connects real panes, not just profiles
+
+**Decision.** Saved hosts remain the connection profiles, and the host API is
+the same pane API the console already uses. The GUI Connections section now
+offers `Connect`, `Credential` and an Active connections table; `Connect` posts
+`POST /api/panes {kind:"ssh", hostId, cols, rows, socketId}` (or `kind:"local"`
+for a local host entry) and binds the new or reused pane to the relay socket.
+The pane header shows the profile name and a `mouse` badge when the application
+owns mouse input. Active connections come from the authenticated
+`GET /api/panes`; `Focus` selects the local pane and `Disconnect` deletes the
+host pane and leaves a fresh local shell in that grid slot.
+
+**Host metadata.** A pane record now carries `hostId`/`hostName` for SSH panes;
+`GET /api/panes` and the create response expose them as nullable fields. This
+lets the UI label a live connection without a second lookup and without
+exposing credentials. The pane table is still per-host-process memory; a
+restart closes the sessions and the client must reconnect.
+
+**Credentials.** SSH credentials are vault keys named
+`host:<id>:password` and `host:<id>:privateKey`, matching the host's existing
+`sshCredentials` lookup. The GUI Credential action pre-fills the key name for
+the selected host and never shows the stored value; the vault must be unlocked
+first. The CLI reads the same names when `SURE_TERM_VAULT_PASSPHRASE` is set.
+No passphrase or key value is accepted through argv, logged or returned by an
+API.
+
+**CLI.** `host connect <id|name>` opens a real interactive PTY or SSH shell in
+the current terminal, forwards stdin/stdout and SIGWINCH resize, and closes on
+the remote exit, stdin end or a signal. `host test <id|name>` connects once and
+closes. `--agent host.connect` is refused (`E_CLI_UNSUPPORTED`) because stdout
+is a one-value JSON channel; `host.test` remains usable in an envelope.
+
+**Limits.** Host-key policy is still `accept-new`; the explicit trust UX and
+SSH agent/ProxyJump support remain M4. `host connect` is a separate client, so
+its session is not visible in a concurrently running `serve --ui` pane table.
+Local-first and loopback-only rules are unchanged.
+
+## ADR-033 — Mouse selection owns its paste, including Linux PRIMARY
+
+**Decision.** Mouse selection is xterm's, not a custom overlay. A drag updates
+xterm's selection, `onSelectionChange` updates the shell PRIMARY, and
+`Ctrl+Shift+C` copies to CLIPBOARD (or PuTTY mode mirrors immediately). In an
+application that enables DEC mouse tracking, the addon detects modes
+1000/1002/1003 through `terminal.parser.registerCsiHandler` and the pane shows
+a `mouse` badge plus a one-time hint: hold **Shift** and drag to select. The
+handler returns `false`, so xterm still applies the mode.
+
+**Duplicate middle-click fix.** On Linux, xterm places the current selection in
+its helper `<textarea>` (registering the X11 PRIMARY) and Chromium emits a
+native `paste` event on middle-click. The shell also handled middle click to
+support OSC 52 PRIMARY and multi-line confirmation, so both paths wrote the
+text. The shell now marks a middle-click mousedown as pending, consumes exactly
+that next native `paste` event (`preventDefault` + `stopImmediatePropagation`),
+and routes the browser payload, falling back to shell PRIMARY, through the same
+`pasteText`/`E_PASTE_MULTILINE` path. A short fallback timer covers browsers
+that do not emit the native paste. There is no double write and no bypass of
+the confirmation dialog.
+
+**Parser API note.** The public xterm 6 `registerCsiHandler` callback receives
+the **plain parameters array** (`readonly (number | number[])[]`), while the
+internal parser uses an `IParams` object. Reading `.params` from the public
+callback threw on the shell's first `?2004h`, which aborted the chunk and left
+the terminal blank. The addon consumes the public array shape and the unit test
+mirrors it; the browser check renders prompt and command output again.
+
 ## M2 boundary
 
 Implemented: store, vault, auth, fencing, PTY, SSH, fake brain, `CoreBridge`,
@@ -881,10 +946,12 @@ do not rediscover them incorrectly.
 - **Brain.** `BrainPort` plus a deterministic `FakeBrain` are the M1/M2a
   boundary. A real Positronic CLI/HTTP adapter is M4. M2a ships the fake
   runtime; there is still no network adapter.
-- **Version map.** M2 is v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. M2 and the
-  committed M3 scope are complete in v0.3.0; M4 remains the real Positronic
-  adapter, SSH UX and federation. `README.md`, this document and
-  `session-state` say what is actually implemented.
+- **Version map.** M2 is v0.2.0, M3 is v0.3.0, the connection/mouse follow-up
+  is v0.3.1 and M4 is v0.4.0. M2 and the committed M3 scope are complete in
+  v0.3.0; v0.3.1 adds the GUI/CLI connection manager and the middle-click
+  selection fix. M4 remains the real Positronic adapter, explicit SSH
+  host-key trust UX, persistent sessions and federation. `README.md`, this
+  document and `session-state` say what is actually implemented.
 
 ## Security and supply chain
 
