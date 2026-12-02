@@ -1,11 +1,10 @@
 # Session state
 
-Phase: M3c committed browser matrix and v0.3.0 release candidate on
-`feat/m3c-playwright`, branched from `feat/m3b-forms-approval` at `5c09c19`
-(152 tests green, including the M3b-1 dialog/duplicate fix). The version is
-0.3.0 in the root, core, host-node and CLI manifests, the lockfile and
-`TERM_VERSION`. M3 is complete for the committed scope; M4 (real Positronic
-adapter, SSH UX and federation) is next. Nothing is merged or published.
+Phase: M3 complete — v0.3.0 merged to `main` at `035fa94` (PR #2). The version
+is 0.3.0 in the root, core, host-node and CLI manifests, the lockfile and
+`TERM_VERSION`. M3a shell, M3b clipboard/print/forms/approval/updater and M3c
+E2E are in; M4 (real Positronic adapter, SSH UX and federation) is next.
+Nothing is published.
 
 M3c is **browser proof and release only**: `e2e/run_tests.py` starts the real
 CLI host with a temporary home and a loopback mock release manifest, drives
@@ -452,7 +451,8 @@ Security gate results:
 
 ## M3c deliverables and final gate (2026-12-02)
 
-Branch `feat/m3c-playwright`, started from `feat/m3b-forms-approval`
+Merged branch `feat/m3c-playwright` -> `main` at `035fa94` (started from
+`feat/m3b-forms-approval`
 (`5c09c19`). Version 0.3.0. Nothing merged or published.
 
 - `e2e/run_tests.py` — real CLI host in a temporary `SURE_TERM_HOME`/`HOME`,
