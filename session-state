@@ -439,9 +439,11 @@ Security gate results:
   `Security check passed — no keys, credentials, PII, IPs, host paths or card
   numbers found.`
 - Full-history scan with the same denylist using
-  `/tmp/opencode/sure-ci-gate/scripts/history-check.mjs`: 214 blob/path pairs,
-  0 skipped, `History check passed — no reachable blob or identity matches the
-  gate.` The distinct identities were printed for review; none matched.
+  `/tmp/opencode/sure-ci-gate/scripts/history-check.mjs`: 218 blob/path pairs at
+  the M3b-2 code gate, 0 skipped, `History check passed — no reachable blob or
+  identity matches the gate.` The count rises as documentation commits are
+  added; the final post-gate scan also passed. The distinct identities were
+  printed for review; none matched.
 - No `/srv`, `/opt`, `/home/<user>`, Windows user-profile paths, internal
   hosts, real email addresses or named password/secret literals were added.
   Tests use `tmpdir()`, `example.com` and computed fixture values. The
