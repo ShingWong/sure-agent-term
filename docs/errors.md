@@ -22,6 +22,11 @@ M3b-1 adds `E_BUFFER_RANGE` for a live-buffer offset past the retained window,
 and the browser-only `E_PASTE_MULTILINE` confirmation code. The clipboard,
 print and live-buffer decisions are recorded in ADR-027.
 
+M3b-2 adds the scriptlet run/approval codes and keeps the updater's existing
+`E_UPDATE_*` surface. An approval is a 409 when it is unknown, already used or
+expired; `E_CONFIRM` is a successful 202 pending state, not an error. The
+approval and updater UI decisions are ADR-028 and ADR-030.
+
 | Code | Owner | Meaning | Recovery |
 | --- | --- | --- | --- |
 | `E_BUFFER_LIMIT` | core (`at_buf_error() == 1`) / host (M2b-1, status 507) | The 2000-line or 1 MiB scrollback budget is exhausted; the relay reports `{type:"error",code:"buffer_limit",status:507,pane}` and the M3b-1 shell shows an error toast. | Read and clear the buffer, then append again. |
@@ -32,6 +37,10 @@ print and live-buffer decisions are recorded in ADR-027.
 | `E_PANE_NOT_FOUND` | host (M2b-1, status 404) | The requested pane id is not live on this host. | List `/api/panes`; do not reuse a closed pane id. |
 | `E_PANE_KIND` | host (M2b-1, status 400) | A pane request used a kind other than `local` or `ssh`. | Correct the request. |
 | `E_PANE_LIMIT` | host (M2b-1, status 409) | The one-byte pane id space (255 live panes) is exhausted. | Close a pane before creating another. |
+| `E_SCRIPTLET_NOT_FOUND` | host (M3b-2, status 404) | A run or delete referenced a scriptlet id that is not in the store. | List `/api/scriptlets`; do not reuse a removed id. |
+| `E_SCRIPTLET_MODE` | host (M3b-2, status 400) | A scriptlet create used a mode other than `semi-auto` or `auto`. | Choose `semi-auto` for an approval prompt or `auto` for an immediate write. |
+| `E_APPROVAL_NOT_FOUND` | host (M3b-2, status 409) | An approval id is unknown, was already approved/denied, or has passed its five-minute TTL. | Refresh `/api/approvals`; request a new semi-auto run. Never retry the body blindly. |
+| `E_APPROVAL_LIMIT` | host (M3b-2, status 429) | The in-memory approval queue reached its 128 pending cap. | Approve or deny a pending run before creating another. |
 | `E_HOST_NOT_FOUND` | host (M2b-1, status 404) | An SSH pane or a delete referenced a host id that is not in the store. | Create or list hosts first. |
 | `E_HTTP_BODY` | host (M2b-1, status 400/413) | A JSON body is malformed, not an object, has a bad field type or exceeds 1 MiB. | Correct the body; never retry with credentials in the URL. |
 | `E_HTTP_NOT_FOUND` | host (M2b-1, status 404) | No API route matches the request, or a non-GET method hit `/__update`. | Check the route table in `docs/design.md`. |

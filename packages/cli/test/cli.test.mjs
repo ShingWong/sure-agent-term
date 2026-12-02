@@ -151,6 +151,13 @@ test("host, group and scriptlet CRUD work against a temporary home", (t) => {
   assert.match(groups.stdout, /prod\t2:edge/);
   assert.equal(run(t, ["group", "remove-host", "1", "2"], { home }).code, 0);
 
+  const badMode = run(t, ["scriptlet", "add", "manual", "--mode", "manual"], {
+    home,
+    input: "true\n",
+  });
+  assert.equal(badMode.code, 2);
+  assert.match(badMode.stderr, /semi-auto.*auto/);
+
   const added = run(t, ["scriptlet", "add", "deploy", "--mode", "semi-auto"], {
     home,
     input: "kubectl apply -f deploy.yaml\n",

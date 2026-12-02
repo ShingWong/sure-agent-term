@@ -1,19 +1,19 @@
 # Session state
 
-Phase: M3b-1 live buffer, dual clipboard and print implemented on
-`feat/m3b-clipboard-print`, branched from `feat/m3a-ui-shell` at `cb460e3`
-(v0.2.0 green, 110 tests). The version is deliberately still 0.2.0 until M3c.
-All M3b-1 deliverables are in the tree; the final gate results are recorded
-below. Nothing is merged or published.
+Phase: M3b-2 CRUD/forms/settings, scriptlet approval and updater UI implemented
+on `feat/m3b-forms-approval`, branched from
+`feat/m3b-clipboard-print` at `d4289a8` and including
+`fix/m3b1-dialog-input` at `7390ea8` (v0.2.0 green, 129 tests before M3b-2).
+The version is deliberately still 0.2.0 until M3c. All M3b-2 deliverables are
+in the tree; the final gate results are recorded below. Nothing is merged or
+published.
 
-M3b-1 is **clipboard, live buffer and print only**: the authenticated
-`/api/buffer` window/export/clear endpoints, the PRIMARY/CLIPBOARD shell state
-with OSC 52 routing, smart Ctrl+C, middle-click, multi-line confirmation and
-the LAN-HTTP fallback, the toolbar Copy/Clear/Export/Print actions,
-sure-document printable HTML in an iframe, and WS/OSC 133/507 status routing.
-CRUD drawers, host/group/key/scriptlet forms, scriptlet approval and the updater
-UI are **M3b-2**. The full Playwright matrix is M3c. No document claims those
-features.
+M3b-2 is **management UI, approvals and updater only**: the real host
+run/approval API with an in-memory exactly-once queue, the settings drawer with
+generated CRUD forms/tables, the scriptlet approval badge and modal, and the
+explicit updater panel. The M3b-1 clipboard/live-buffer/print work and the
+`fix/m3b1-dialog-input` regression fix are merged in. The full Playwright
+matrix is M3c. No document claims M3c/M4.
 
 ## Milestones
 
@@ -35,8 +35,9 @@ features.
 - [x] M3b-1 live buffer, dual clipboard and print: host buffer windows/exports,
       `ClipboardState`, smart Ctrl+C, multi-line confirmation, LAN-HTTP
       fallback, toolbar actions, the print iframe and status routing.
-- [ ] M3b-2 CRUD drawers, forms, scriptlet approval and updater UI (plan only).
-- [ ] M3c full Playwright matrix (plan only).
+- [x] M3b-2 settings/CRUD drawer, generated forms/tables, scriptlet approval
+      API/UI and updater UI at 0.2.0.
+- [ ] M3c full Playwright matrix (next).
 - [ ] M4 federation, real brain adapter and remaining E2E (plan only).
 
 ## M3b-1 deliverables
@@ -67,6 +68,41 @@ features.
   `ui/test/print.test.mjs`, `ui/test/actions.test.mjs`.
 - Docs: ADR-027, `E_BUFFER_RANGE`/`E_PASTE_MULTILINE`, README/plan/errors/
   index/keybindings/UI README, this file.
+
+## M3b-2 deliverables
+
+- `packages/host-node/src/approvals.ts` — in-memory `ApprovalStore` with a
+  five-minute TTL, 128-pending cap, snapshots of the scriptlet body, summary
+  objects without the body, `take`/`deny`/lazy sweep and an injectable clock.
+- `packages/host-node/src/server.ts` — exact `semi-auto`/`auto` mode check,
+  `POST /api/scriptlets/:id/run {pane}`, `GET /api/approvals`,
+  `POST /api/approvals/:id/approve|deny`, pane/scriptlet validation, 202
+  `E_CONFIRM`, 409 `E_APPROVAL_NOT_FOUND`, 429 `E_APPROVAL_LIMIT`, 404
+  `E_SCRIPTLET_NOT_FOUND` and 400 `E_SCRIPTLET_MODE`.
+- `packages/host-node/src/fencing.ts` — `WriteFence.hostWrite` for an
+  approved/auto body; the server broadcasts the next client sequence so the
+  UI resynchronises.
+- `packages/host-node/src/store.ts` — `scriptlets.get(id)` for the run route.
+- `scripts/generate-client-components.mjs` — synthetic host/group/key/scriptlet
+  schema plus sure-factor 0.6.3 `generateClientComponent` for `form` and
+  `data-table`; `scripts/build-ui.mjs` runs it before esbuild and writes
+  gitignored `ui/src/generated/`.
+- `ui/src/forms.ts` — pure values, inline validation, payload shaping and
+  server-error mapping for the generated renderer.
+- `ui/src/settings.ts` — settings sections, safe approval/scriptlet/host/group/
+  key parsers, the approval badge, `E_CONFIRM` run state and the updater/
+  refusal/actions state machine; no body, key value or passphrase is retained.
+- `ui/src/main.ts` + `ui/index.html` + `ui/src/app.css` — six-section settings
+  drawer, generated forms/tables, host/group/key/scriptlet actions,
+  vault-unlock prompt (cleared, locked on logout), approval badge/modal, auto
+  toast, explicit update confirmation and source-refusal message.
+- Tests: `packages/host-node/test/approvals.test.mjs`, the
+  run/approve/deny/expiry/auth server tests in `server.test.mjs`, the
+  `hostWrite` fence test, and `ui/test/settings.test.mjs` +
+  `ui/test/forms.test.mjs`; `ui/test/build.test.mjs` checks the generated
+  sure-form/sure-table/settings markup.
+- Docs: ADR-028…ADR-030, the four new error codes, README/plan/errors/index,
+  this file.
 
 ## M3a deliverables
 
@@ -293,6 +329,18 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 
 ## Decisions
 
+- ADR-030: updater UI calls authenticated `GET /__update` only from the
+  Updates section, shows current/latest/available and configured/unconfigured,
+  sends `x-sure-term: 1` on download/apply, requires an explicit confirmation
+  before apply, and renders `E_UPDATE_SOURCE_CHECKOUT` as an explanation.
+- ADR-029: one settings drawer with the catalog `settings`/dialog/menu classes;
+  build-time `generateClientComponent` forms/tables from a synthetic schema;
+  pure `forms.ts`/`settings.ts`; `sure-form__*` labels/errors; masked keys;
+  scriptlet bodies and passphrases never retained.
+- ADR-028: exact semi-auto/auto scriptlet modes; in-memory approval snapshots
+  (five-minute TTL, 128 cap, exactly-once approve, deny removes); host writes
+  consume the per-pane fence sequence and send a resync status; `E_CONFIRM` is
+  a 202 pending state.
 - ADR-027: live-pane buffer windows (default 500, ceiling 2000, 416 past the
   end), independent PRIMARY/CLIPBOARD with OSC 52 routing, PuTTY mode,
   multi-line paste confirmation (`E_PASTE_MULTILINE`) and the LAN-HTTP textarea
@@ -315,9 +363,9 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 
 ## Open gaps and risks
 
-- M3b-2 is not started: CRUD drawers, host/group/key/scriptlet forms,
-  scriptlet approval and the updater UI remain plans. M3b-1 clipboard, live
-  buffer and print are implemented and tested.
+- M3b-2 CRUD/forms/settings, scriptlet approvals and the updater UI are
+  implemented and tested. M3c is next: the full Playwright matrix is not a
+  committed E2E gate.
 - Browser clipboard permissions are a real limit: a LAN HTTP origin is not a
   secure context, so the shell falls back to the textarea paste dialog and a
   legacy copy; the browser may still refuse both. PRIMARY is shell state, not
@@ -331,8 +379,9 @@ POSIX `script` fallback supplies the PTY. `doctor` reports the fallback.
 - A truly bundled native `node-pty` inside the SEA is a follow-up. The package
   relies on the `script` fallback (Linux/macOS) and reports
   `E_PTY_UNAVAILABLE` on Windows without `node-pty`.
-- Sessions, SSH host keys and pane ownership are in memory. A restart signs
-  clients out and forgets host keys; persistence is a later change.
+- Sessions, SSH host keys, pane ownership and pending scriptlet approvals are
+  in memory. A restart signs clients out, forgets host keys and discards
+  approvals; the scriptlet definitions remain in SQLite.
 - `script` cannot resize the child terminal; resize is best effort there.
 - Scrypt is synchronous on the host thread (one call per unlock).
 - No ProxyJump, agent forwarding or known_hosts parsing.
@@ -358,3 +407,43 @@ User-reported defects:
 
 Verified on `fix/m3b1-dialog-input`: 129/129 tests, package 120.2 MiB, cold
 181.8 ms, structural scan clean. M3b-2 must merge this branch before M3c.
+
+## M3b-2 final gate (2026-12-01)
+
+Branch `feat/m3b-forms-approval` starts at `d4289a8`, includes
+`fix/m3b1-dialog-input` (`7390ea8`) and the M3b-2 commits. Version stays 0.2.0.
+
+```text
+npm ci                     exit 0 — 49 packages, 0 vulnerabilities
+npm run verify             exit 0 — build + 152 tests + docs
+  host-node suite           87  (+6 ApprovalStore, 2 approval server, 1 fence)
+  cli suite                 15  (unchanged; adds the invalid-mode assertion)
+  core suite                 9
+  ui suite                  41  (+7 forms, +7 settings, generated/settings build)
+npm run package            exit 0 — dist/sure-agent-term 120.3 MB,
+                           10 UI files, 11 assets, ui-ee97e67bcd62cd81
+npm run bench:cold         exit 0 — 5 runs · median 172.3 ms · budget 350 ms · PASS
+npm run verify:docs        exit 0
+```
+
+The cold runs after the first page-cache miss were 179.5, 172.3, 149.7 and
+170.2 ms; the first run was 3320.3 ms and is not the median. No test is skipped.
+The M3b-1 dialog fix and its regression test are present, with 152 total tests
+(129 before M3b-2 + 23 added; the fix's regression test is part of the base).
+
+Security gate results:
+
+- Structural scan with the private denylist
+  (`/usr/local/devel/sure-master/security/denylist.txt`, 7 active terms) over
+  the staged tree using `/tmp/opencode/sure-ci-gate/scripts/security-check.mjs`:
+  `Security check passed — no keys, credentials, PII, IPs, host paths or card
+  numbers found.`
+- Full-history scan with the same denylist using
+  `/tmp/opencode/sure-ci-gate/scripts/history-check.mjs`: 214 blob/path pairs,
+  0 skipped, `History check passed — no reachable blob or identity matches the
+  gate.` The distinct identities were printed for review; none matched.
+- No `/srv`, `/opt`, `/home/<user>`, Windows user-profile paths, internal
+  hosts, real email addresses or named password/secret literals were added.
+  Tests use `tmpdir()`, `example.com` and computed fixture values. The
+  pre-existing M2a vault fixtures are unchanged.
+

@@ -283,7 +283,9 @@ const approvalsList = byId<HTMLElement>("approvals-list");
 const approvalsEmpty = byId<HTMLElement>("approvals-empty");
 const approvalsRefresh = byId<HTMLButtonElement>("approvals-refresh");
 const scriptletAdd = byId<HTMLButtonElement>("scriptlet-add");
+const scriptletsFilter = byId<HTMLInputElement>("scriptlets-filter");
 const scriptletsList = byId<HTMLElement>("scriptlets-list");
+const hostsFilter = byId<HTMLInputElement>("hosts-filter");
 const hostsList = byId<HTMLElement>("hosts-list");
 const hostAdd = byId<HTMLButtonElement>("host-add");
 const groupsList = byId<HTMLElement>("groups-list");
@@ -879,12 +881,20 @@ async function refreshScriptlets(): Promise<void> {
 
 function renderScriptlets(): void {
   scriptletsList.replaceChildren();
+  const query = scriptletsFilter.value.trim().toLowerCase();
   const columns: TableColumn[] = [
     { name: "name", label: "Name" },
     { name: "mode", label: "Mode" },
     { name: "actions", label: "Actions" },
   ];
-  const rows = settingsState.scriptlets.map((scriptlet) => ({
+  const rows = settingsState.scriptlets
+    .filter(
+      (scriptlet) =>
+        query.length === 0 ||
+        scriptlet.name.toLowerCase().includes(query) ||
+        scriptlet.mode.toLowerCase().includes(query),
+    )
+    .map((scriptlet) => ({
     name: scriptlet.name,
     mode: scriptlet.mode,
     id: scriptlet.id,
@@ -1010,6 +1020,7 @@ async function refreshHosts(): Promise<void> {
 
 function renderHosts(): void {
   hostsList.replaceChildren();
+  const query = hostsFilter.value.trim().toLowerCase();
   const columns: TableColumn[] = [
     { name: "name", label: "Name" },
     { name: "kind", label: "Kind" },
@@ -1018,14 +1029,22 @@ function renderHosts(): void {
     { name: "username", label: "Username" },
     { name: "actions", label: "Actions" },
   ];
-  const rows = settingsState.hosts.map((host) => ({
-    ...host,
-    actions: actionCell([
-      actionButton("Remove", "btn-secondary", () => {
-        void removeHost(host);
-      }),
-    ]),
-  }));
+  const rows = settingsState.hosts
+    .filter(
+      (host) =>
+        query.length === 0 ||
+        host.name.toLowerCase().includes(query) ||
+        host.address.toLowerCase().includes(query) ||
+        host.username.toLowerCase().includes(query),
+    )
+    .map((host) => ({
+      ...host,
+      actions: actionCell([
+        actionButton("Remove", "btn-secondary", () => {
+          void removeHost(host);
+        }),
+      ]),
+    }));
   hostsList.append(
     renderHostTable({ columns, rows, emptyText: "No hosts yet. Add one to connect over SSH." }),
   );
@@ -1953,6 +1972,14 @@ function handleServerMessage(message: Record<string, unknown>): void {
       if (cols !== null && rows !== null) pane.status.textContent = `running ${cols}×${rows}`;
       return;
     }
+    if (paneState === "fence" && pane !== undefined) {
+      const expected = readInteger(message, "expected");
+      if (expected !== null && pane.id !== null) {
+        state.sequencer.resync(pane.id, expected);
+        state.pendingWrites.delete(pane.id);
+      }
+      return;
+    }
     return;
   }
   if (type === "error") {
@@ -2137,6 +2164,14 @@ function stopConsole(): void {
   state.stopping = true;
   setExportMenu(false);
   clearReconnectTimer();
+  if (approvalRefreshTimer !== null) {
+    clearInterval(approvalRefreshTimer);
+    approvalRefreshTimer = null;
+  }
+  if (settingsState.open) closeSettings();
+  pendingApproval = null;
+  if (formState !== null) closeResourceForm();
+  if (typeof approvalModal.close === "function" && approvalModal.open) approvalModal.close();
   if (state.socket !== null) {
     const socket = state.socket;
     state.socket = null;
@@ -2183,17 +2218,22 @@ async function loadConsole(): Promise<void> {
   }
   state.config = config;
   state.stopping = false;
-  clipboard.setSyncPrimaryToClipboard(
-    storageGet(CLIPBOARD_MODE_STORAGE_KEY) === "putty",
-  );
+  setClipboardMode(storageGet(CLIPBOARD_MODE_STORAGE_KEY) === "putty", false);
   const stored = storageGet(THEME_STORAGE_KEY);
   await loadTheme(stored !== null && isThemeName(stored) ? stored : DEFAULT_THEME);
   makeToolbar();
+  setClipboardMode(clipboard.syncPrimaryToClipboard, false);
   transcript.hidden = true;
   showConsole();
   await syncPanes(1, false);
   setStatus(`sure-agent-term ${config.version} · core ABI ${config.coreAbi}`, "info");
   connect();
+  void refreshApprovals();
+  if (approvalRefreshTimer === null) {
+    approvalRefreshTimer = setInterval(() => {
+      if (!state.stopping) void refreshApprovals();
+    }, 20000);
+  }
 }
 
 async function login(event: SubmitEvent): Promise<void> {
@@ -2226,6 +2266,16 @@ async function login(event: SubmitEvent): Promise<void> {
 
 async function logout(): Promise<void> {
   state.stopping = true;
+  try {
+    await api("/api/vault/lock", { method: "POST" });
+  } catch {
+    // Locking is best-effort; the auth session still ends below.
+  }
+  settingsState.vaultUnlocked = false;
+  settingsState.keys = [];
+  settingsState.approvals = [];
+  keyAdd.disabled = true;
+  updateApprovalBadge();
   try {
     await api("/api/auth/logout", { method: "POST" });
   } catch {
@@ -2584,6 +2634,66 @@ async function setPaneCount(count: number): Promise<void> {
 }
 
 function boot(): void {
+  populateSettingsControls();
+  settingsClose.addEventListener("click", closeSettings);
+  settingsOverlay.addEventListener("click", (event) => {
+    if (event.target === settingsOverlay) closeSettings();
+  });
+  settingsTheme.addEventListener("change", () => {
+    void loadTheme(settingsTheme.value);
+  });
+  approvalsRefresh.addEventListener("click", () => {
+    void refreshApprovals();
+  });
+  scriptletAdd.addEventListener("click", () => openResourceForm("scriptlet"));
+  scriptletsFilter.addEventListener("input", renderScriptlets);
+  hostAdd.addEventListener("click", () => openResourceForm("host"));
+  hostsFilter.addEventListener("input", renderHosts);
+  groupAdd.addEventListener("click", () => openResourceForm("group"));
+  keyAdd.addEventListener("click", () => openResourceForm("key"));
+  vaultUnlockForm.addEventListener("submit", (event) => {
+    void unlockVault(event);
+  });
+  vaultLock.addEventListener("click", () => {
+    void lockVault();
+  });
+  updateCheck.addEventListener("click", () => {
+    void loadUpdateCheck();
+  });
+  updateDownload.addEventListener("click", () => {
+    void runUpdateAction("download");
+  });
+  updateApply.addEventListener("click", showUpdateConfirmation);
+  updateConfirmCancel.addEventListener("click", closeUpdateConfirmation);
+  updateConfirmApply.addEventListener("click", () => {
+    closeUpdateConfirmation();
+    void runUpdateAction("apply");
+  });
+  approvalApprove.addEventListener("click", () => {
+    if (pendingApproval === null) return;
+    const approval = pendingApproval;
+    void approveApproval(approval.id, approval.name);
+  });
+  approvalDeny.addEventListener("click", () => {
+    if (pendingApproval === null) return;
+    const approval = pendingApproval;
+    void denyApproval(approval.id, approval.name);
+  });
+  approvalModal.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeApprovalModal();
+  });
+  approvalModal.addEventListener("close", () => {
+    pendingApproval = null;
+  });
+  formModal.addEventListener("close", () => {
+    formState = null;
+    formModalBody.replaceChildren();
+  });
+  updateConfirm.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeUpdateConfirmation();
+  });
   loginForm.addEventListener("submit", (event) => {
     void login(event);
   });
@@ -2624,9 +2734,12 @@ function boot(): void {
     setExportMenu(false);
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && exportMenuOpen && !pasteDialog.open) {
-      setExportMenu(false);
+    if (event.key !== "Escape") return;
+    if (pasteDialog.open || pasteFallbackDialog.open || formModal.open || approvalModal.open || updateConfirm.open) {
+      return;
     }
+    if (exportMenuOpen) setExportMenu(false);
+    if (settingsState.open) closeSettings();
   });
   const resizeObserver = new ResizeObserver(() => {
     if (consoleView.hidden) return;

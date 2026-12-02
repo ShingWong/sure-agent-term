@@ -1,12 +1,13 @@
 # Plan: M0–M4
 
-**Delivery status (0.2.0 + M3a).** M0, M1 and M2 are implemented and green. M2
-is complete: security/port foundation, loopback server and relay, the CLI, the
-update boundary and the SEA package all ship in v0.2.0. M3a adds the browser
-shell at the same 0.2.0 version; M3b-1 adds the live buffer, clipboard and
-print/export at the same version. M3b-2 (CRUD drawers, scriptlet approval,
-updater UI) and M3c (the full Playwright matrix) are planned, as is M4
-(v0.4.0). Nothing in those sections is implemented in this tree.
+**Delivery status (0.2.0 + M3a + M3b-1 + M3b-2).** M0, M1 and M2 are
+implemented and green. M2 is complete: security/port foundation, loopback
+server and relay, the CLI, the update boundary and the SEA package all ship in
+v0.2.0. M3a adds the browser shell at the same 0.2.0 version; M3b-1 adds the
+live buffer, clipboard and print/export; M3b-2 adds the settings/CRUD drawer,
+the scriptlet approval API/UI and the updater UI. M3c (the full Playwright
+matrix) is next, as is M4 (v0.4.0). Nothing in those sections is implemented in
+this tree.
 
 The original work order described a terminal with a full host, CRT UI and brain
 federation. This delivery is deliberately re-scoped: the zero-I/O core and its
@@ -162,12 +163,42 @@ Delivered:
   `D;0` success toast; `D;1+` sticky sidePanel error with a brain-recall
   placeholder; `E_BUFFER_LIMIT`/507, stale and malformed OSC 52 feedback.
 
-#### M3b-2 — management UI (planned)
+#### M3b-2 — management UI, approvals and updater (done at 0.2.0)
 
-- CRUD drawers for hosts, groups, keys and scriptlets; scriptlet approval.
-- Settings and the updater UI (`/__update` remains host-owned).
+Delivered:
 
-### M3c — full Playwright matrix (planned)
+- Host scriptlet run/approval API: exact `semi-auto`/`auto` modes,
+  `POST /api/scriptlets/:id/run {pane}`, authenticated `GET /api/approvals`,
+  approve/deny with a five-minute TTL and a 128-pending cap, body snapshots
+  held only in memory, and exactly-once writes through the pane PTY/SSH.
+  `E_CONFIRM` is a 202 pending state; unknown/used/expired approvals are 409
+  `E_APPROVAL_NOT_FOUND`. Host writes consume the per-pane `WriteFence`
+  sequence and broadcast the next expected number.
+- `ApprovalStore` plus host tests for auto writes, semi-auto pending, approve
+  exactly once, deny writing nothing, expiry, auth, unknown ids/modes and no
+  body in responses or logs.
+- Settings drawer with Theme, Clipboard, Scriptlets/approvals, Hosts/Groups,
+  Keys/Vault and Updates sections. Hosts add/list/remove; groups
+  add/list/add-host/remove-host; keys list masked names, set behind a
+  passphrase-unlock prompt and remove; scriptlets add/list/remove and Run.
+- sure-factor 0.6.3 `generateClientComponent` emits the `form` and `data-table`
+  modules at build time from a small synthetic schema; the generated
+  `sure-form__*`/`sure-table__*` contract supplies accessible labels and inline
+  field errors. Pure state lives in `ui/src/forms.ts` and `ui/src/settings.ts`
+  for `node --test`.
+- Approval badge in the toolbar (`sure-menu__badge`, label
+  `"<Description> (<Shortcut>)"` plus the live count), a name/pane-only
+  approve/deny modal, an auto-run toast, and no command body in state, logs or
+  toasts.
+- Settings → Updates calls authenticated `GET /__update`, shows
+  current/latest/available and configured/unconfigured state, sends
+  `x-sure-term: 1` on download/apply, requires an explicit confirmation before
+  apply, and renders a source-checkout refusal as an explanatory message. No
+  update URL is hardcoded or stored in UI state.
+- The M3b-1 dialog-visibility and duplicate-relay-output fix is merged into
+  this branch, including its regression test and the closed-dialog CSS rule.
+
+### M3c — full Playwright matrix (next)
 
 Planned:
 
@@ -208,4 +239,5 @@ history scan passes, and the cold-start median is still at or below 350 ms.
 The M3b-1 browser smoke exposed two defects: closed paste dialogs were visible
 in flow because sure-ui's `.sure-dialog` overrides native `dialog` display, and
 the relay accumulated a `send` closure per client message, duplicating PTY
-output. Both are fixed in `fix/m3b1-dialog-input`; M3b-2/M3c must include it.
+output. Both were fixed in `fix/m3b1-dialog-input` and are merged into the
+M3b-2 branch, with the regression test and the closed-dialog CSS rule intact.

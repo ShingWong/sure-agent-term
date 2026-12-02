@@ -165,6 +165,16 @@
                   <button id="approvals-refresh" class="btn-secondary" type="button">Refresh</button>
                 </div>
                 <h3 class="sure-form__title">Scriptlets</h3>
+                <div class="sure-search" role="search">
+                  <label class="sure-search__label" for="scriptlets-filter">Filter scriptlets</label>
+                  <input
+                    id="scriptlets-filter"
+                    class="sure-search__input"
+                    type="search"
+                    autocomplete="off"
+                    placeholder="Name or mode"
+                  />
+                </div>
                 <div id="scriptlets-list" class="sure-settings__list"></div>
               </section>
 
@@ -176,6 +186,16 @@
                 hidden
               >
                 <h3 class="sure-form__title">Hosts</h3>
+                <div class="sure-search" role="search">
+                  <label class="sure-search__label" for="hosts-filter">Filter hosts</label>
+                  <input
+                    id="hosts-filter"
+                    class="sure-search__input"
+                    type="search"
+                    autocomplete="off"
+                    placeholder="Name, address or user"
+                  />
+                </div>
                 <div id="hosts-list" class="sure-settings__list"></div>
                 <div class="sure-settings__actions">
                   <button id="host-add" class="btn-primary" type="button">Add host</button>

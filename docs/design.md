@@ -10,9 +10,10 @@ the same commit.
 A1 tests (M1) and the complete M2 host: security and port foundation (M2a), the
 loopback server and binary relay (M2b-1), and the CLI, update boundary and SEA
 packaging (M2b-2). M3a (v0.2.0, no version bump yet) adds the browser shell;
-M3b-1 adds the live buffer, clipboard and print/export. The rest of M3 is
-M3b-2 (CRUD drawers/forms/scriptlet approval/update UI) and M3c (the full
-Playwright matrix). Federation and Playwright E2E completion are M4 (v0.4.0).
+M3b-1 adds the live buffer, clipboard and print/export; M3b-2 adds the CRUD and
+settings drawer, the scriptlet approval API/UI and the updater UI at the same
+version. M3c (the full Playwright matrix) is next. Federation and Playwright E2E
+completion are M4 (v0.4.0).
 
 **Consequences.**
 
@@ -23,14 +24,13 @@ Playwright matrix). Federation and Playwright E2E completion are M4 (v0.4.0).
 - `packages/cli` is the real M2 CLI: `doctor`, `serve --ui`, hosts, groups,
   vault keys, scriptlets, the bounded buffer, the `--agent` envelope and
   `apply-update`.
-- `ui/` is the M3a/M3b-1 source shell: login, `GET /api/config`, xterm panes,
-  the binary relay client, the live buffer, dual-buffer clipboard and
-  print/export. `ui/dist` is the built output and `sure-pack.json` embeds it.
-  CRUD drawers, scriptlet approval and the updater UI are M3b-2 and are not
-  claimed here.
+- `ui/` is the M3a/M3b source shell: login, `GET /api/config`, xterm panes,
+  the binary relay client, the live buffer, dual-buffer clipboard,
+  print/export, the settings/CRUD drawer, scriptlet approvals and the updater
+  panel. `ui/dist` is the built output and `sure-pack.json` embeds it.
 - `dist/sure-agent-term` is the single-file SEA build; the cold gate measures
   it instead of the M0 fixture.
-- No document, badge or package description claims M3b-2/M3c/M4 work.
+- No document, badge or package description claims M3c/M4 work.
 
 ## ADR-002 — The core is AssemblyScript with raw bindings
 
@@ -655,7 +655,93 @@ stale resync and malformed OSC 52 use toasts or the inline status. The shell
 uses `showNotification` and never builds its own notification markup.
 
 **Boundary.** CRUD drawers, host/group/key/scriptlet forms, scriptlet approval
-and the updater UI remain M3b-2. The version stays 0.2.0.
+and the updater UI were delivered by M3b-2 (ADR-028…ADR-030). The Playwright
+matrix and federation remain M3c/M4. The version stays 0.2.0.
+
+## ADR-028 — Scriptlet approval API writes exactly once
+
+**Decision.** Scriptlets have exactly two modes, `semi-auto` and `auto`, and
+the host queues a semi-auto run instead of writing it. `POST
+/api/scriptlets/:id/run {pane}` validates the authenticated session, the
+scriptlet and the live pane before doing anything. `auto` writes the stored
+body to the pane's PTY or SSH session and returns `{ran:true}`; `semi-auto`
+stores a body snapshot in an in-memory `ApprovalStore` and returns HTTP 202
+`{pending:true, approvalId, code:"E_CONFIRM"}` without writing.
+
+**Queue rules.** `GET /api/approvals` returns only
+`{id, scriptletId, pane, name, createdAt}`; the body is not in a summary,
+response, status message or log. `POST /api/approvals/:id/approve` removes the
+record and writes the snapshot once; a second approve is
+`E_APPROVAL_NOT_FOUND` (409). `POST .../deny` removes it without writing. The
+TTL is five minutes (`SURE` host default in `ApprovalStore`), swept lazily on
+list/take/deny, and the queue is capped at 128 pending with
+`E_APPROVAL_LIMIT` (429). Delete now reports `E_SCRIPTLET_NOT_FOUND` (404), and
+an invalid create mode is `E_SCRIPTLET_MODE` (400); the CLI default is
+`semi-auto`.
+
+**Fence semantics.** A host write consumes the next per-pane sequence through
+`WriteFence.hostWrite` and the server broadcasts
+`{type:"status",pane,state:"fence",expected}`. The client resynchronises its
+sequencer, so an approved scriptlet cannot silently stale the next human
+write. PTY/SSH failures still mark the pane unusable and never replay the body.
+Approvals are memory-only: a host restart forgets them (and must not pretend
+otherwise), while the scriptlet definition stays in SQLite.
+
+## ADR-029 — CRUD/settings UI is generated from the sure-factor catalog
+
+**Decision.** The settings surface is one overlay/drawer with the catalog
+`settings` family (`sure-dialog-overlay`, `sure-dialog`, `sure-settings__nav`,
+`sure-settings__panel`) and a `sure-menu` tab list. The six sections are Theme,
+Clipboard, Scriptlets/approvals, Hosts & Groups, Keys/Vault and Updates. The
+drawer owns no terminal state and never replaces the console.
+
+**Generation.** `scripts/generate-client-components.mjs` declares a small
+synthetic SQL-shaped schema for hosts, groups, keys and scriptlets and calls
+sure-factor 0.6.3 `generateClientComponent` for the catalog `form` and
+`data-table` entries. `scripts/build-ui.mjs` runs it before esbuild, writing
+`ui/src/generated/` (gitignored). The form renderer supplies the
+`sure-form__*` contract, `renderForm` labels/controls/messages, textContent-only
+values and inline `sure-form__error`; the table renderer supplies
+`sure-table__*` cells and accepts a Node for an action cell. The lists use the
+catalog `search-filter` contract (`sure-search__label`/`sure-search__input`) for
+a local, case-insensitive filter. `ui/src/forms.ts` holds the pure
+values/errors/payload state, and `ui/src/settings.ts` normalises API data. A
+duplicate name maps back to the `name` field; every other host message stays on
+the form line.
+
+**Why not more components.** sure-ui 0.3.9 emits the catalog's `settings` class
+names but no `sure-settings__*` layout rules, so `ui/src/app.css` supplies only
+the drawer grid, nav column, search spacing and action spacing around the
+catalog names. It does not invent replacement form or table classes.
+`crud-resource`, `session-list` and `preview-panel` add no capability this
+surface needs (the lists are small and already have generated tables plus a
+search filter), so they are not used.
+
+**Safety.** The UI parses scriptlets into `{id,name,mode}` and drops `body`;
+toasts and the approval modal show the scriptlet name and pane only. Hosts,
+groups, keys and scriptlets are create/list/remove where the API exists; there
+is no invented edit route. Keys list masked names only, the value goes to
+`PUT /api/keys/:name`, and the passphrase lives in the form input until the
+unlock request, is cleared in `finally`, is never stored, and is locked on
+logout. All server-derived text uses `textContent` or generated DOM nodes; no
+server data reaches `innerHTML`.
+
+## ADR-030 — Updater UI is explicit, local and refuses source runs
+
+**Decision.** Settings → Updates calls the authenticated `GET /__update` only
+when the section opens or Check is pressed. It renders current, latest,
+available, the configured/unconfigured state and the explanatory message. The
+UI never invents a manifest URL: `E_UPDATE_CONFIG` is shown as "not configured"
+and the host remains the only owner of `SURE_TERM_UPDATE_URL`.
+
+Download and Apply POST to `/__update/download` and `/__update/apply` with
+`x-sure-term: 1`; the browser adds the loopback Origin and the host keeps its
+existing Origin/CSRF rule. Apply always opens a confirmation dialog first —
+there is no automatic or keyboard-only path to it. A source-run refusal
+(`E_UPDATE_SOURCE_CHECKOUT`) is rendered as an explanatory message, not a
+thrown UI error or a crash. Update view state keeps only current/latest/
+availability/self-update/code/message; it never stores the update URL, a
+download path or a digest.
 
 ## M2 boundary
 
@@ -679,12 +765,12 @@ M3b-1 (also in this tree) implements the live-pane buffer endpoints, the
 dual-buffer clipboard (PRIMARY/CLIPBOARD with OSC 52 routing, smart Ctrl+C,
 middle-click, multi-line confirmation and the LAN-HTTP fallback), the toolbar
 Copy/Clear/Export/Print actions, printable `renderDocument` output in an iframe,
-and the WS/OSC 133/507 status routing. Not implemented (M3b-2): CRUD drawers,
-host/group/key/scriptlet forms, scriptlet approval, and the updater UI. Not
+and the WS/OSC 133/507 status routing. M3b-2 adds the settings/CRUD drawer, the
+generated forms/tables, scriptlet approvals and the updater panel. Not
 implemented (M3c/M4): the full Playwright matrix, real brain federation and
-bundled native `node-pty`. Sessions, SSH host keys and pane ownership stay in
-memory; the server documents that a restart signs clients out and forgets host
-keys.
+bundled native `node-pty`. Sessions, SSH host keys, approvals and pane ownership
+stay in memory; the server documents that a restart signs clients out, forgets
+host keys and discards pending approvals.
 
 ## Dependency floors (M0/M1)
 
@@ -738,8 +824,9 @@ do not rediscover them incorrectly.
   boundary. A real Positronic CLI/HTTP adapter is M4. M2a ships the fake
   runtime; there is still no network adapter.
 - **Version map.** M2 is v0.2.0, M3 is v0.3.0 and M4 is v0.4.0. M2 is
-  complete; M3/M4 are not claimed. `README.md`, this document and
-  `session-state` say what is actually implemented.
+  complete; M3a/M3b ship at 0.2.0 and M3c is next, so v0.3.0 is not claimed
+  yet. `README.md`, this document and `session-state` say what is actually
+  implemented.
 
 ## Security and supply chain
 

@@ -734,3 +734,25 @@ dialog.sure-dialog {
     border-block-end: 1px solid var(--border, #646d84);
   }
 }
+
+.sure-search {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.5rem 0;
+}
+
+.sure-search__label {
+  color: var(--muted, #9aa3b5);
+  font-size: 0.78rem;
+}
+
+.sure-search__input {
+  width: 100%;
+  padding: 0.42rem 0.65rem;
+  border: 1px solid var(--border, #646d84);
+  border-radius: 0.35rem;
+  background: var(--bg, #0d0f14);
+  color: var(--text, #e8eaf0);
+  font: inherit;
+  font-size: 0.82rem;
+}

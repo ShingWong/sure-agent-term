@@ -4,7 +4,8 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 + M3a shell + M3b-1 clipboard/print (version 0.2.0).**
+**Status: M0 + M1 + M2 + M3a shell + M3b-1 clipboard/print + M3b-2 management
+UI (version 0.2.0).**
 The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
 host-side security/port foundation (SQLite store, encrypted vault, local auth,
 write fencing, PTY, SSH and a deterministic fake brain), the loopback host
@@ -15,27 +16,33 @@ authenticated `GET /api/config`, one relay socket, 1/2/4 xterm panes, FIT
 resize, OSC 133/52 forwarding, themes and bounded reconnect. M3b-1 adds the
 live-pane buffer API, dual-buffer clipboard (PRIMARY/CLIPBOARD, OSC 52, smart
 Ctrl+C, middle-click, multi-line confirmation), toolbar Copy/Clear/Export/Print,
-sure-document printable HTML and status routing. CRUD drawers, forms, scriptlet
-approval and the updater UI are **M3b-2**; the full Playwright matrix is
-**M3c**; real federation is M4. The version stays 0.2.0 until M3c.
+sure-document printable HTML and status routing. M3b-2 adds the settings drawer
+and CRUD forms, the real scriptlet approval API/UI and the updater panel. The
+full Playwright matrix is **M3c**; real federation is M4. The version stays
+0.2.0 until M3c.
 
 ## Packages
 
 | Package | Status | Purpose |
 | --- | --- | --- |
 | `@shing.wong/sure-agent-term-core` | M1 | AssemblyScript core: frame codec, OSC 133/52, bounded output buffer, scriptlet FSM, `sure_*` ABI v1 |
-| `@shing.wong/sure-agent-term-host-node` | M2 | `TermStore`, `Vault`, `TermAuth`, `WriteFence`, `createPtyPort`, `createSshPort`, `FakeBrain`, `CoreBridge`, `startHostServer` and the self-update boundary |
+| `@shing.wong/sure-agent-term-host-node` | M2 | `TermStore`, `Vault`, `TermAuth`, `WriteFence`, `createPtyPort`, `createSshPort`, `FakeBrain`, `CoreBridge`, `ApprovalStore`, `startHostServer` and the self-update boundary |
 | `@shing.wong/sure-agent-term-cli` | M2 | `serve`, `doctor`, hosts/groups, vault keys, scriptlets, the bounded buffer, the `--agent` JSON envelope and `apply-update` |
 
-`ui/` is the M3a/M3b-1 browser shell. `ui/index.html` is the source template;
+`ui/` is the M3a/M3b browser shell. `ui/index.html` is the source template;
 the build writes `ui/dist/index.html`, `ui/dist/app.js`, `ui/dist/app.css` and
 seven theme stylesheets from Sure UI's `compose({ theme, console: true })`. Each
 pane is a real xterm 6 instance with the FIT addon and the local
 `SureAgentAddon` (OSC 133/52 forwarding). The shell logs in against
 `/api/auth/login`, fetches `/api/config`, opens the binary relay and creates
 local panes through `POST /api/panes`. M3b-1 wires the live buffer, dual-buffer
-clipboard, exports and print. CRUD drawers, forms, scriptlet approval and the
-updater UI are M3b-2 and are not implemented here.
+clipboard, exports and print. M3b-2 adds one settings drawer (Theme, Clipboard,
+Scriptlets/approvals, Hosts/Groups, Keys/Vault, Updates), generated
+`sure-form__*`/`sure-table__*` CRUD panels, the scriptlet approve/deny modal and
+the updater panel. The CRUD forms and tables are generated at build time by
+`generateClientComponent` from a small synthetic schema; `ui/src/generated` is
+produced by `npm run build:ui` and is not committed. Key values are write-only
+and masked; the vault passphrase stays in the form input and is cleared.
 
 `dist/sure-agent-term` is the packaged single-file CLI (`npm run package`). It
 embeds the core and `ui/dist`, serves the shell and the relay, and carries the
@@ -114,7 +121,8 @@ Start at [`docs/index.md`](docs/index.md). The contract documents are
 packaging and update decisions are ADR-021…ADR-024 in `docs/design.md`; the
 server and relay are ADR-016…ADR-020; the M3a UI build, shell and WebSocket
 client are ADR-025…ADR-026; the M3b-1 live buffer, clipboard and print are
-ADR-027.
+ADR-027; the M3b-2 approval API, generated CRUD/settings UI and updater panel
+are ADR-028…ADR-030.
 
 ## Licence
 

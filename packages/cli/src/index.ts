@@ -731,11 +731,15 @@ async function scriptletAdd(flags: Flags, ctx: Context): Promise<unknown> {
   const name = flags.positional[0];
   if (name === undefined) failUsage("scriptlet add needs a name");
   const body = await scriptletBody(flags, ctx);
+  const mode = str(flags, "mode") ?? "semi-auto";
+  if (mode !== "semi-auto" && mode !== "auto") {
+    failUsage("scriptlet --mode must be 'semi-auto' or 'auto'");
+  }
   const store = openStore(ctx.env);
   try {
     const scriptlet = store.scriptlets.add({
       name,
-      mode: str(flags, "mode") ?? "semi-auto",
+      mode,
       body,
     });
     if (!ctx.json) console.log(`added scriptlet ${scriptlet.id}: ${scriptlet.name} (${scriptlet.mode})`);

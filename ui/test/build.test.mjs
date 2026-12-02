@@ -44,8 +44,21 @@ test("build:ui emits the HTML, JS, CSS and every theme stylesheet", () => {
   const app = readFileSync(join(DIST, "app.js"), "utf8");
   assert.match(app, /WebSocket/);
   assert.match(app, /SureAgentAddon|sure-agent/);
+  // The CRUD forms/tables and settings drawer come from the generated
+  // sure-factor modules and the catalog class contract.
+  assert.match(app, /sure-form__field/);
+  assert.match(app, /sure-form__error/);
+  assert.match(app, /sure-table__cell/);
+  assert.match(app, /sure-settings__tab/);
+  assert.match(app, /sure-menu__badge/);
+  assert.match(index, /sure-search__input/);
+  assert.match(index, /id="settings-overlay"/);
+  assert.match(index, /sure-settings__panel/);
+  assert.match(index, /id="approval-modal"/);
+  assert.match(index, /id="update-confirm"/);
   const appCss = readFileSync(join(DIST, "app.css"), "utf8");
   assert.match(appCss, /\.xterm/);
+  assert.match(appCss, /sure-settings__layout/);
   assert.match(
     appCss,
     /dialog\.sure-dialog:not\(\[open\]\)\s*\{[^}]*display:\s*none/,
