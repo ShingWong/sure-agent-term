@@ -46,4 +46,9 @@ test("build:ui emits the HTML, JS, CSS and every theme stylesheet", () => {
   assert.match(app, /SureAgentAddon|sure-agent/);
   const appCss = readFileSync(join(DIST, "app.css"), "utf8");
   assert.match(appCss, /\.xterm/);
+  assert.match(
+    appCss,
+    /dialog\.sure-dialog:not\(\[open\]\)\s*\{[^}]*display:\s*none/,
+    "closed native dialogs must not render in flow",
+  );
 });

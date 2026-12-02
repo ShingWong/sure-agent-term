@@ -628,6 +628,12 @@ test("authenticated writes are fenced, resize/group round-trip and output is bin
   handle.emitData("hello\r\nworld\r\n");
   const dataFrame = await client.binary((frame) => frame[0] === 0x00 && frame[1] === paneId);
   assert.equal(dataFrame.subarray(2).toString(), "hello\r\nworld\r\n");
+  // Regression: every client message used to add another send closure, so one
+  // PTY chunk was emitted once per message. Exactly one frame is allowed.
+  await assert.rejects(
+    client.binary(() => true, 100),
+    /timed out waiting for a websocket message/,
+  );
 
   const buffer = await api(server, `/api/buffer?pane=${paneId}`, { cookie });
   assert.equal(buffer.status, 200);

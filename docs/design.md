@@ -753,3 +753,18 @@ node <sure-ci-gate-checkout>/scripts/history-check.mjs
 
 CI is authoritative. The workflow is pinned by SHA and runs the full-history
 check on every push and pull request.
+
+## Bugfix 2026-12-01 — closed dialogs and duplicate relay output
+
+- **Closed native dialogs.** sure-ui's `.sure-dialog` sets `display:flex`, which
+  overrides the browser's `dialog:not([open]) { display:none }`. The paste
+  dialogs therefore rendered in normal flow on the login page and capped the
+  terminal height. `ui/src/app.css` now pins
+  `dialog.sure-dialog:not([open]) { display:none }` and centres an open dialog
+  as a fixed, height-bounded layer.
+- **Duplicate characters.** `SocketState.sends` stored the per-message `send`
+  closure in a `Set`; every client message added another closure, so one PTY
+  chunk was emitted once per accumulated message. Sockets now hold one
+  `send: Send | null`, panes bind socket ids, and `sendToPane` resolves the
+  current sender. A regression test asserts exactly one binary frame after
+  several client messages.

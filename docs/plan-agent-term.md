@@ -202,3 +202,10 @@ history scan passes, and the cold-start median is still at or below 350 ms.
   header or return-code meaning requires ABI v2 and a migration note.
 - Skeletons may grow into implementations, but an interface is not a claim:
   README and session state must say which milestone is real.
+
+### Bugfix 2026-12-01
+
+The M3b-1 browser smoke exposed two defects: closed paste dialogs were visible
+in flow because sure-ui's `.sure-dialog` overrides native `dialog` display, and
+the relay accumulated a `send` closure per client message, duplicating PTY
+output. Both are fixed in `fix/m3b1-dialog-input`; M3b-2/M3c must include it.

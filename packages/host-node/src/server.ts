@@ -98,7 +98,7 @@ interface PaneRecord {
   readonly pty?: PtyHandle;
   readonly ssh?: SshSession;
   readonly detach: Array<() => void>;
-  readonly sends: Set<Send>;
+  readonly sends: Set<string>;
   createdBy?: string;
   pending: Buffer;
   bufferFull: boolean;
@@ -107,7 +107,7 @@ interface PaneRecord {
 
 interface SocketState {
   readonly id: string;
-  readonly sends: Set<Send>;
+  send: Send | null;
   readonly panes: Set<number>;
   greeted: boolean;
 }
@@ -396,14 +396,12 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   };
 
   const broadcast = (buffer: Buffer | string): void => {
-    for (const socket of sockets.values()) {
-      for (const send of socket.sends) send(buffer);
-    }
+    for (const socket of sockets.values()) socket.send?.(buffer);
   };
 
   const sendToPane = (pane: PaneRecord, buffer: Buffer | string): void => {
     if (pane.sends.size > 0) {
-      for (const send of pane.sends) send(buffer);
+      for (const socketId of pane.sends) sockets.get(socketId)?.send?.(buffer);
       return;
     }
     broadcast(buffer);
@@ -430,7 +428,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
 
   const bindPane = (pane: PaneRecord, socket: SocketState): void => {
     socket.panes.add(pane.id);
-    for (const send of socket.sends) pane.sends.add(send);
+    pane.sends.add(socket.id);
     if (pane.createdBy === undefined) pane.createdBy = socket.id;
   };
 
@@ -1063,7 +1061,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         }
         const socket: SocketState = {
           id: randomSocketId(),
-          sends: new Set(),
+          send: null,
           panes: new Set(),
           greeted: false,
         };
@@ -1073,7 +1071,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       onWsMessage: async ({ data, isBinary, context, send }) => {
         const socket = context as SocketState;
         if (socket === undefined || !sockets.has(socket.id)) return;
-        socket.sends.add(send);
+        socket.send = send;
         if (isBinary) {
           send({ type: "error", code: "invalid", status: 400, message: "binary client frames are not supported" });
           return;
@@ -1188,9 +1186,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
             if (decoded.kind !== "group" || decoded.pane !== group) {
               throw new TermError("E_FRAME_INVALID", "group did not round-trip", { status: 400 });
             }
-            for (const target of sockets.values()) {
-              for (const targetSend of target.sends) targetSend(frame);
-            }
+            for (const target of sockets.values()) target.send?.(frame);
           } catch {
             send({ type: "error", code: "invalid", status: 400, message: "group failed" });
           }
