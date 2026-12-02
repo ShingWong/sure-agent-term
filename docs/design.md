@@ -786,7 +786,8 @@ The function now takes `viewportRows` explicitly and Print Screen passes
 than the invented field.
 
 **CI.** `.github/workflows/ci.yml` keeps the Node verify/bench job and adds an
-`e2e` job: Node 22, Python 3.12, `playwright==1.58.0`, Chromium, and
+`e2e` job on `ubuntu-24.04`: Node 22, Python 3.12, `playwright==1.58.0`,
+Chromium, and
 `ShingWong/sure-web-testing` pinned at
 `d18a3de18528f43271096125b33d0108c0d5008a`. The job runs
 `npm ci && npm run build` then `python3 e2e/run_tests.py`. External checkouts

@@ -73,7 +73,8 @@ It does not bypass the product, execute server data, or touch another origin.
 ## Pinned CI checkout
 
 `.github/workflows/ci.yml` adds an `e2e` job next to the existing Node
-verify/bench job. It checks out this repository with `actions/checkout@v6`,
+verify/bench job. It runs on `ubuntu-24.04` (the image Playwright 1.58
+supports), checks out this repository with `actions/checkout@v6`,
 installs Node 22 and Python 3.12, checks out
 `ShingWong/sure-web-testing` at commit
 `d18a3de18528f43271096125b33d0108c0d5008a`, installs

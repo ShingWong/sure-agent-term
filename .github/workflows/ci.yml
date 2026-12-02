@@ -26,7 +26,8 @@ jobs:
         run: npm run bench:cold
 
   e2e:
-    runs-on: ubuntu-latest
+    # Playwright 1.58 bundles browsers for 24.04, not the newer default image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
