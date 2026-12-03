@@ -755,5 +755,9 @@ Screenshots: `/tmp/opencode/android-terminal.png`,
 
 The terminal changes are local on branch `feat/mobile-console-0.3.12`;
 `package-lock.json` already points at `sure-ui@0.3.10` with the reproducible
-tarball integrity (`sha512-t4cRpIww…`). Do not tag until `npm ci` succeeds
-against the published package.
+tarball integrity (`sha512-lOps9sXP…`, refreshed from the registry). `sure-ui@0.3.10` is live; `npm ci` now succeeds against the registry.
+
+Post-approval gates with `npm ci` (registry package): verify **179/179**, E2E
+**19/19**, package **121.1 MB**, smoke
+`0.3.12 (build f2695a08e44ac997) · pty node-pty`, cold median **189.3 ms**.
+Ready to merge/tag.

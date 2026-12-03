@@ -1,6 +1,6 @@
 # Plan: Mobile-Safe Terminal Console
 
-Status: approved for implementation — `sure-ui@0.3.10` + `sure-agent-term@0.3.12`.
+Status: implemented — `sure-ui@0.3.10` + `sure-agent-term@0.3.12`.
 
 ## Objective
 
