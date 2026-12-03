@@ -434,4 +434,6 @@ phones and short windows. The E2E matrix adds 844×390 and 412×340 and asserts
 the computed layout minimum, body containment and Close. This release also
 uses `@media (width > 960px)` for the action-strip gate, `100dvh` for native
 dialogs, and updates the dependency-floor table to the versions the workspace
-actually pins.
+actually pins. Released 2026-12-03 as `v0.3.13`; the first Release run hit the
+known intermittent Linux test-startup hang and succeeded after rerunning the
+failed job.
