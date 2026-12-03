@@ -815,8 +815,10 @@ smoke `0.3.13 (build 05f6f0f459a67b53) · pty node-pty`, cold median
 
 ## v0.3.13 released (2026-12-03)
 
-`main` is `77eae3f` (`fix(console): keep settings inside short viewports
-(v0.3.13)`); CI **47136275926** and Security gate **47136277908** passed.
+Release commit is `77eae3f` (`fix(console): keep settings inside short
+viewports (v0.3.13)`); final docs head is `13e74a3`. The code-push CI
+**47136275926** and Security gate **47136277908** passed; docs-head CI
+**47147582896** and Security **47147585111** also passed.
 Annotated tag **`v0.3.13`**. The first Release run **47137015567** hit the known
 intermittent Linux `npm test` startup hang (TAP version 13, no test output,
 45-minute timeout); Windows built successfully. `gh run rerun --failed`

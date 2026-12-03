@@ -436,4 +436,4 @@ uses `@media (width > 960px)` for the action-strip gate, `100dvh` for native
 dialogs, and updates the dependency-floor table to the versions the workspace
 actually pins. Released 2026-12-03 as `v0.3.13`; the first Release run hit the
 known intermittent Linux test-startup hang and succeeded after rerunning the
-failed job.
+failed job. Final docs head: `13e74a3`.
