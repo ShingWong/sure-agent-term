@@ -46,7 +46,7 @@ test("version and help match the manifest version", (t) => {
   assert.equal(manifest.version, TERM_VERSION);
   const version = run(t, ["--version"]);
   assert.equal(version.code, 0);
-  assert.equal(version.stdout.trim(), "0.3.11");
+  assert.equal(version.stdout.trim(), manifest.version);
   const help = run(t, ["--help"]);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /serve --ui/);

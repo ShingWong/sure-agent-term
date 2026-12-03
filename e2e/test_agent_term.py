@@ -783,6 +783,116 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("connections, groups and form state", review_connections_and_forms)
 
+    def mobile_console_matrix():
+        """Fresh mobile contexts (never resize the desktop terminal page).
+
+        The visual viewport is the only width that matters: Android Chrome
+        reported visualViewport 412 while innerWidth was inflated to 746 by
+        the action strip. Reuse the authenticated storage state so the host's
+        login rate limit is not touched.
+        """
+        assert page is not None
+        storage = page.context.storage_state()
+        browser = page.context.browser
+        assert browser is not None
+        viewports = [(390, 844), (412, 783), (900, 900)]
+        checked = []
+
+        for width, height in viewports:
+            context = browser.new_context(
+                viewport={"width": width, "height": height},
+                storage_state=storage,
+            )
+            try:
+                mobile = context.new_page()
+                mobile.goto(UI_URL, wait_until="networkidle")
+                mobile.wait_for_selector("#console-view:not([hidden])", timeout=20000)
+                mobile.wait_for_function(
+                    "document.querySelector('#console-status')?.textContent === 'Relay connected'",
+                    timeout=20000,
+                )
+
+                metrics = mobile.evaluate(
+                    """() => {
+                      const vv = window.visualViewport;
+                      return {
+                        client: document.documentElement.clientWidth,
+                        vw: vv?.width ?? document.documentElement.clientWidth,
+                        vh: vv?.height ?? window.innerHeight,
+                        scroll: document.documentElement.scrollWidth,
+                      };
+                    }"""
+                )
+                vw = metrics["vw"]
+                vh = metrics["vh"]
+                assert abs(metrics["client"] - width) <= 1, (width, metrics)
+                assert abs(vw - width) <= 1, (width, metrics)
+                assert metrics["scroll"] <= vw + 0.5, (width, metrics)
+
+                def inside(selector: str, label: str) -> dict:
+                    box = mobile.locator(selector).bounding_box()
+                    assert box is not None, (width, label, "no layout box")
+                    assert box["x"] >= -0.5, (width, label, box)
+                    assert box["x"] + box["width"] <= vw + 0.5, (width, label, box, vw)
+                    return box
+
+                inside("#theme-select", "theme select")
+                inside('[data-action="settings"]', "settings button")
+                inside(".sure-console__actions", "actions strip")
+                menu_box = inside("#console-actions .sure-menu", "menu")
+
+                mobile.locator('[data-action="export"]').click()
+                mobile.wait_for_selector("#export-menu:not([hidden])", timeout=5000)
+                popover = inside("#export-menu", "export menu")
+                assert popover["y"] >= menu_box["y"] + menu_box["height"] - 1, (
+                    width,
+                    menu_box,
+                    popover,
+                )
+                assert popover["y"] + popover["height"] <= vh + 0.5, (width, popover, vh)
+                mobile.locator('[data-action="export"]').click()
+
+                mobile.locator('[data-action="settings"]').click()
+                mobile.wait_for_selector("#settings-overlay:not([hidden])", timeout=5000)
+                settings = mobile.locator(".sure-settings").bounding_box()
+                assert settings is not None, (width, "settings has no box")
+                assert settings["x"] >= -0.5, (width, settings)
+                assert settings["x"] + settings["width"] <= vw + 0.5, (width, settings, vw)
+                assert settings["y"] >= -0.5, (width, settings)
+                assert settings["y"] + settings["height"] <= vh + 0.5, (width, settings, vh)
+                close = mobile.locator("#settings-close").bounding_box()
+                assert close is not None, (width, "settings close has no box")
+                assert close["x"] >= -0.5 and close["x"] + close["width"] <= vw + 0.5, (
+                    width,
+                    close,
+                    vw,
+                )
+                assert close["y"] >= -0.5 and close["y"] + close["height"] <= vh + 0.5, (
+                    width,
+                    close,
+                    vh,
+                )
+                mobile.locator("#settings-close").click()
+                mobile.wait_for_function(
+                    "document.querySelector('#settings-overlay').hidden === true",
+                    timeout=5000,
+                )
+
+                mobile.locator(".sure-pane.is-active .sure-pane__terminal").click()
+                mobile.keyboard.type("echo MOBILE_OK\n")
+                mobile.wait_for_function(
+                    """() => [...document.querySelectorAll('.sure-pane.is-active .xterm-rows')]
+                      .map((row) => row.innerText).join('\\n').includes('MOBILE_OK')""",
+                    timeout=12000,
+                )
+                checked.append(f"{width}x{height}")
+            finally:
+                context.close()
+
+        return ", ".join(checked)
+
+    step("mobile console matrix (visual viewport, controls, popover, settings)", mobile_console_matrix)
+
     step("logout", logout)
     return results
 

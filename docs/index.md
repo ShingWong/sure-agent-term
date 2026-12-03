@@ -18,6 +18,8 @@ Public contract and design record for `@shing.wong/sure-agent-term`.
 - [Keybindings](keybindings.md) — the console key contract for M3.
 - [Plan](plan-agent-term.md) — M0–M4 roadmap and the re-scope; M2 and the
   committed M3 scope (including M3c) are delivered; M4 is next.
+- [Mobile console plan](plan-mobile-console.md) — approved v0.3.12 work:
+  `sure-ui@0.3.10` compact toolbar wrap plus terminal CSS/E2E.
 - [Browser matrix](../e2e/README.md) — install, `PYTHONPATH`, the pinned CI
   checkout, the seams and the exact assertions.
 - [Session state](../session-state) — phase, decisions, commands and results.

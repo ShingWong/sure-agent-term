@@ -64,4 +64,45 @@ test("build:ui emits the HTML, JS, CSS and every theme stylesheet", () => {
     /dialog\.sure-dialog:not\(\[open\]\)\s*\{[^}]*display:\s*none/,
     "closed native dialogs must not render in flow",
   );
+  assert.match(
+    appCss,
+    /@media\s*\(min-width:\s*961px\)[\s\S]*?\.sure-console__actions\s*\{[^}]*flex:\s*0 0 auto/,
+    "desktop flex must be gated above the sure-ui 960px wrap",
+  );
+  assert.match(
+    appCss,
+    /\.sure-menu__popover\s*\{[^}]*top:\s*100%/,
+    "the popover must anchor below the wrapped menu",
+  );
+});
+
+test("generated theme CSS carries the console compact-viewport contract", () => {
+  const pkg = JSON.parse(
+    readFileSync(join(ROOT, "..", "node_modules/@shing.wong/sure-ui/package.json"), "utf8"),
+  );
+  assert.equal(pkg.version, "0.3.10", "the lockfile must resolve sure-ui 0.3.10");
+
+  for (const theme of THEMES) {
+    const css = readFileSync(join(DIST, "themes", `${theme}.css`), "utf8");
+    assert.match(
+      css,
+      /@media \(max-width: 960px\)[\s\S]*?\.sure-console__actions\s*\{[^}]*flex:\s*1 1 100%/,
+      `${theme}.css is missing the 960px action wrap`,
+    );
+    assert.match(
+      css,
+      /\.sure-console__actions \.sure-menu\s*\{[^}]*flex-wrap:\s*wrap/,
+      `${theme}.css is missing the wrapped menu`,
+    );
+    assert.match(
+      css,
+      /@media \(max-width: 640px\)[\s\S]*?\.sure-dialog\s*\{[^}]*max-height:\s*calc\(100dvh - 1rem\)/,
+      `${theme}.css is missing the console dialog height bound`,
+    );
+    assert.match(
+      css,
+      /@media \(max-width: 640px\)[\s\S]*?\.sure-pane-grid/,
+      `${theme}.css is missing the 640px pane collapse`,
+    );
+  }
 });

@@ -1135,3 +1135,40 @@ The printable terminal document keeps the metadata header/footer but removes
 the `sure-table--print thead`. A terminal line is content, not a table row; the
 generated document now prints as continuous text. Both `ui/src/print.ts` and
 `packages/host-node/src/buffer-export.ts` carry the same print CSS.
+
+### Mobile-safe console (v0.3.12)
+
+The console toolbar is wide by construction: the brand, status and icon strip
+have an intrinsic width near 922 px, and the action strip alone is ~715 px.
+On Android Chrome the layout viewport was inflated to 746 px while
+`visualViewport.width` stayed at 412 px, pushing the theme/settings controls
+off-screen and centering the Settings dialog against the inflated width.
+
+`sure-ui@0.3.10` owns the generic responsive rule in the opt-in console block:
+`@media (max-width: 960px)` makes `.sure-console__toolbar` wrap and turns
+`.sure-console__actions` into a full-width wrapping row, with
+`#console-actions .sure-menu` wrapping inside it. The existing
+`@media (max-width: 640px)` block still owns the one-column pane collapse, and
+the terminal's `@media (max-width: 720px)` block still owns brand hiding and
+pane stacking; the three breakpoints are deliberately separate. Console
+dialogs get `max-height: calc(100dvh - 1rem)` in the same opt-in block. The
+dialog bounds do not live in the shared `mobileLayer`: that block is byte-frozen
+across themes by the 0.1.9 lineage proof, while console output is opt-in.
+
+The terminal keeps only product rules. Its unlayered `flex: 0 0 auto` on
+`.sure-console__actions` is gated to `@media (min-width: 961px)` so it cannot
+outrank the layered 960 px wrap. `.sure-menu__popover` anchors at `top: 100%`
+so it sits below the whole wrapped menu rather than a fixed 2.35 rem header
+height. At ≤ 720 px the unlayered `.sure-settings` rule is the effective
+dialog cap (`width: 100%`, `max-width: calc(100vw - 2rem)`,
+`max-height: calc(100dvh - 2rem)`), the overlay gets `overflow: auto`, and
+`.sure-settings__layout` drops its 24 rem minimum.
+
+The browser matrix runs each mobile case in a fresh Playwright context using a
+reused authenticated storage state, never by resizing the live desktop page.
+It asserts at 390×844, 412×783 (the Android emulator's visual viewport) and
+900×900 that `clientWidth` and `visualViewport.width` match the requested
+width, `scrollWidth` does not exceed the visual viewport, the theme/settings
+controls and the whole action strip stay inside it, the export popover starts
+below the menu and fits, the Settings dialog and its close button fit and the
+close button dismisses it, and `echo MOBILE_OK` reaches the active pane.

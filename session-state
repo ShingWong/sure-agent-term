@@ -711,3 +711,49 @@ dialog max-height/overflow, and the contract tests cover both. Terminal
 `^0.3.10`, and add E2E at 390x844 / 412x783 / 900x900 on fresh contexts using
 `visualViewport`/`clientWidth`, including the popover anchor assertion. Full
 gates, docs, release and hub record are still pending.
+
+## v0.3.12 mobile console implementation (2026-12-03)
+
+Implemented the approved plan. Upstream `sure-ui@0.3.10` is committed on
+`master` (squash `5df940b`, PR #36) and the Publish workflow staged it
+(run `47087986991`, success). **The package is not live yet** (`npm view` still
+reports 0.3.9), so maintainer approval at npmjs.com → Staged Packages is the
+only blocker before the terminal can switch to `^0.3.10` + `npm ci` and tag.
+
+Implemented:
+- `sure-ui/src/styles/console.ts`: separate `@media (max-width: 960px)` block
+  wraps the toolbar, `.sure-console__actions` and `.sure-menu`; the existing
+  640px pane collapse stays separate. Console dialog bounds
+  (`overflow: auto`, `max-height: calc(100dvh - 1rem)`, body `min-height: 0`)
+  live in `consoleMobile`, **not** the byte-frozen shared `mobileLayer`, which
+  keeps the 0.1.9 fixture/typography lineage intact. Contract tests added.
+- `sure-agent-term/ui/src/app.css`: `.sure-console__actions` desktop
+  `flex: 0 0 auto` gated to `min-width: 961px`; `.sure-menu__popover` is now
+  `top: 100%`; the 720px block adds theme-select bounds and the effective
+  Settings cap (`width: 100%`, `max-width: calc(100vw - 2rem)`,
+  `max-height: calc(100dvh - 2rem)`, overlay scroll, layout `min-height: 0`).
+- `ui/test/build.test.mjs`: asserts productive `app.css` gates/popover and the
+  generated `compose({ theme, console: true })` CSS at 960/640 in every theme,
+  plus the installed `sure-ui` version.
+- `e2e/test_agent_term.py`: fresh authenticated contexts at 390×844,
+  412×783 and 900×900; visual-viewport width/clientWidth match, no horizontal
+  overflow, control/menu bounds, export popover anchor + bounds, Settings and
+  Close bounds + close, and `echo MOBILE_OK` reaches the pane.
+- Version files/`TERM_VERSION` are `0.3.12`; tests derive or assert it.
+  Docs updated (`design.md`, `plan-agent-term.md`, `plan-mobile-console.md`,
+  `index.md`, README). The plan doc records the `mobileLayer` → `consoleMobile`
+  dialog-bounds decision.
+
+Local gates with the 0.3.10 tarball: `npm run verify` **179/179**, E2E
+**19/19**, package **121.1 MB**, `smoke:package` reports
+`0.3.12 (build f2695a08e44ac997) · pty node-pty`, cold median **200.2 ms**
+(budget 350), Android emulator (1080×2400, Chrome, visual viewport 412 px)
+shows the toolbar wrapped across rows, Theme/PuTTY/settings/logout on-screen,
+Settings fully inside the viewport with Close visible, and a live terminal.
+Screenshots: `/tmp/opencode/android-terminal.png`,
+`/tmp/opencode/android-settings.png`.
+
+The terminal changes are local on branch `feat/mobile-console-0.3.12`;
+`package-lock.json` already points at `sure-ui@0.3.10` with the reproducible
+tarball integrity (`sha512-t4cRpIww…`). Do not tag until `npm ci` succeeds
+against the published package.

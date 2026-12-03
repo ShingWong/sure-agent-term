@@ -219,7 +219,15 @@ code {
 .sure-console__actions {
   display: flex;
   align-items: center;
-  flex: 0 0 auto;
+}
+
+/* Desktop-only: on compact viewports sure-ui's consoleMobile block owns the
+   action strip's flex so it can wrap. Unlayered product CSS would otherwise
+   outrank the layered mobile rule. */
+@media (min-width: 961px) {
+  .sure-console__actions {
+    flex: 0 0 auto;
+  }
 }
 
 .sure-menu {
@@ -393,6 +401,39 @@ code {
   .sure-pane-grid[data-layout="2x2"] {
     grid-template-rows: repeat(4, minmax(0, 1fr));
   }
+
+  /* The menu wraps across rows (sure-ui consoleMobile), so anchor the
+     export/print popover below the whole menu, not a fixed header height. */
+  .sure-menu__popover {
+    top: 100%;
+  }
+
+  .sure-console__theme {
+    flex: 0 0 auto;
+    max-width: 100%;
+  }
+
+  .sure-console__theme-select {
+    max-width: 100%;
+  }
+
+  /* Settings reuses the dialog classes; its sizing comes from the unlayered
+     base rules here (not the opt-in sure-ui settings family), so this is the
+     effective cap: keep it inside the visual viewport with room for Close. */
+  .sure-settings-overlay {
+    padding: 0.5rem;
+    overflow: auto;
+  }
+
+  .sure-settings {
+    width: 100%;
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100dvh - 2rem);
+  }
+
+  .sure-settings__layout {
+    min-height: 0;
+  }
 }
 
 /* M3b-1 clipboard, export and print -------------------------------- */
@@ -403,7 +444,7 @@ code {
 
 .sure-menu__popover {
   position: absolute;
-  top: 2.35rem;
+  top: 100%;
   right: 0;
   z-index: 20;
   display: grid;

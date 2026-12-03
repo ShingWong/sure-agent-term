@@ -53,28 +53,36 @@ intrinsic toolbar width (~922 px), and visual viewport geometry.
 }
 ```
 
-### `src/styles/mobile.ts` (`mobileLayer`)
+### Console dialog bounds (`consoleMobile`, not `mobileLayer`)
 
-- Keep existing mobile rules and add generic dialog bounds inside `mobileLayer`:
+The plan originally put the generic dialog bounds in the shared `mobileLayer`.
+Implementation found that this block has not changed since it was introduced and
+is byte-frozen by the 0.1.9 lineage proof; editing it invalidates the frozen
+fixture and the typography hashes for every consumer. The bounds therefore ship
+inside the opt-in `consoleMobile` block (still in `@layer sure.mobile`):
 
 ```css
-.sure-dialog { max-height: calc(100dvh - 1rem); }
-.sure-dialog-overlay { overflow: auto; }
-.sure-dialog__body { min-height: 0; }
+@media (max-width: 640px) {
+  .sure-dialog-overlay { overflow: auto; }
+  .sure-dialog { max-height: calc(100dvh - 1rem); }
+  .sure-dialog__body { min-height: 0; }
+}
 ```
 
 - Note: unlayered `dialog.sure-dialog` and `.sure-settings` rules in
-  `sure-agent-term` outrank `@layer sure.mobile`, so this rule provides generic
-  `sure-dialog` behavior while the terminal's mobile `.sure-settings` override
+  `sure-agent-term` outrank `@layer sure.mobile`, so the console rule provides
+  a generic bound while the terminal's mobile `.sure-settings` override
   provides the effective cap for Settings. Other terminal dialogs keep their
   own unlayered sizing unless adjusted in the terminal base.
+- The shared mobile block stays untouched; default theme output and the frozen
+  fixture remain byte-identical.
 
 ### `src/index.test.ts`
 
 - Assert that `@media (max-width: 960px)` (toolbar/action/`.sure-menu` wrap) and
-  `@media (max-width: 640px)` (pane collapse) exist as separate blocks inside
-  `sure.mobile`.
-- Assert that `mobileLayer` dialog rules live inside `sure.mobile`.
+  `@media (max-width: 640px)` (pane collapse plus dialog bounds) exist as
+  separate blocks inside `sure.mobile`.
+- Assert that the dialog bounds live inside `consoleMobile` within `sure.mobile`.
 - Keep existing "no `!important`" and "colour-free" assertions passing.
 
 ### Publish / Stage 0.3.10

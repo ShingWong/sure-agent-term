@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.11).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.12).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -410,3 +410,16 @@ copy before the bare specifier. `doctor` uses the same loader, and
 `npm run smoke:package` asserts a packaged binary reports `pty: node-pty`. The
 release workflow now builds Linux x64 and Windows x64 in parallel, merges their
 manifest fragments into `latest.json`, and publishes both assets.
+
+### Mobile-safe console 2026-12-03 (v0.3.12)
+
+`sure-ui@0.3.10` adds a separate `@media (max-width: 960px)` block to the opt-in
+console layer: the toolbar and `.sure-console__actions` wrap, `.sure-menu`
+wraps with them, and console dialogs get a `100dvh` height cap. The 640 px pane
+collapse stays a separate block; the shared `mobileLayer` stays byte-frozen.
+The terminal gates its unlayered `.sure-console__actions` desktop flex to
+`min-width: 961px`, anchors `.sure-menu__popover` at `top: 100%`, and adds
+720 px theme/settings rules so the unlayered `.sure-settings` cap is the one
+that applies. The E2E matrix now creates fresh authenticated contexts at
+390×844, 412×783 and 900×900 and asserts visual-viewport bounds, popover
+anchoring, Settings containment/close, and `echo MOBILE_OK`.

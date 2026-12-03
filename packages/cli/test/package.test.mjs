@@ -17,6 +17,7 @@ import { runSurePackCli } from "@shing.wong/sure-wasm-helper/packager";
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, "..", "..", "..");
 const CONFIG = join(ROOT, "sure-pack.json");
+const VERSION = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
 const EXE = process.platform === "win32" ? "sure-agent-term.exe" : "sure-agent-term";
 
 let work = "";
@@ -59,7 +60,10 @@ function envFor(extra = {}) {
 test("the standalone binary answers --version without a checkout", () => {
   const result = spawnSync(binary, ["--version"], { cwd: isolated, encoding: "utf8", env: envFor() });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout.trim(), /^0\.3\.11/);
+  assert.ok(
+    result.stdout.trim().startsWith(VERSION),
+    `${result.stdout.trim()} does not start with ${VERSION}`,
+  );
 });
 
 test("the standalone binary embeds the SSH client and a fixed default port", () => {
