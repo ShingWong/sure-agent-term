@@ -698,3 +698,16 @@ assets; the launcher extracts them under `SURE_TERM_UI_DIR` and `loadNodePty`
 loads that copy first. `doctor` and `npm run smoke:package` use the same loader.
 Release workflow builds Linux x64 + Windows x64, merges manifest fragments and
 publishes both. 178/178 unit on Linux, Windows packaged terminal verified.
+
+## v0.3.12 mobile console plan (2026-12-03)
+
+`main` at `0582f40` (v0.3.11 released). Approved plan is in
+`docs/plan-mobile-console.md`; no code started. Upstream `sure-ui@0.3.10`:
+`consoleMobile` gets a separate `@media (max-width: 960px)` toolbar/menu wrap
+block (the existing 640px pane collapse stays), `mobileLayer` gets generic
+dialog max-height/overflow, and the contract tests cover both. Terminal
+`v0.3.12`: gate `.sure-console__actions` flex to `min-width: 961px`, set
+`.sure-menu__popover { top: 100% }`, add the 720px theme/settings rules, consume
+`^0.3.10`, and add E2E at 390x844 / 412x783 / 900x900 on fresh contexts using
+`visualViewport`/`clientWidth`, including the popover anchor assertion. Full
+gates, docs, release and hub record are still pending.
