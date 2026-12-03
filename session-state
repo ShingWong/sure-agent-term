@@ -812,3 +812,25 @@ Version is 0.3.13 (`TERM_VERSION`, workspaces, lock). Local gates: verify
 smoke `0.3.13 (build 05f6f0f459a67b53) · pty node-pty`, cold median
 **202.3 ms**. Measured after the fix: 844x390 and 412x340 both fit with
 `min-height: 0px`; 900x900 keeps 384px.
+
+## v0.3.13 released (2026-12-03)
+
+`main` is `77eae3f` (`fix(console): keep settings inside short viewports
+(v0.3.13)`); CI **47136275926** and Security gate **47136277908** passed.
+Annotated tag **`v0.3.13`**. The first Release run **47137015567** hit the known
+intermittent Linux `npm test` startup hang (TAP version 13, no test output,
+45-minute timeout); Windows built successfully. `gh run rerun --failed`
+succeeded (Windows 3m24s, publish 22s).
+
+Live `latest.json` (HTTP 200):
+- `linux-x64` — 127,012,032 B, build `05f6f0f459a67b53`,
+  sha256 `e8ab8ab51002b03cfc809b7f23a91ec63f4bf969c34a19a8b3d1c3f93b5e1e69`
+- `win32-x64` — 93,042,688 B, build `ed9b12af74ddadd1`,
+  sha256 `c73f6afa6ce61162b10845fee4a63dea85cf22ab0d986963fa090ba88da59912`
+
+Release v0.3.13 is published with `latest.json` and both binaries. The fix
+covers the review's MC-01 (source-order + short-height query), MC-02 (semver +
+source-order test), and MC-03 (printf marker, `100dvh`, fractional-width gate,
+dependency-floor table). Local gates before tagging: verify 179/179, E2E 19/19
+with five mobile viewports, package 121.1 MB, smoke
+`0.3.13 (build 05f6f0f459a67b53) · pty node-pty`, cold median 202.3 ms.
