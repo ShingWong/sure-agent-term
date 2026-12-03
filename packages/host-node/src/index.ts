@@ -82,7 +82,7 @@ export {
   type AuthDeniedEvent,
 } from "./auth.js";
 export { WriteFence } from "./fencing.js";
-export { createPtyPort, type CreatePtyPortOptions } from "./pty.js";
+export { createPtyPort, loadNodePty, type CreatePtyPortOptions } from "./pty.js";
 export {
   createSshPort,
   MemoryHostKeyStore,

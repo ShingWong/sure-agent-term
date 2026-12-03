@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Publish a GitHub release with the packaged binary and the latest.json the
+# Publish a GitHub release with the packaged binaries and the latest.json the
 # default update channel reads. Push a v* tag (or dispatch an existing tag).
 name: Release
 
@@ -16,9 +16,22 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  build:
+    name: build (${{ matrix.platform }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            arch: x64
+            asset: sure-agent-term-linux-x64
+          - os: windows-latest
+            platform: win32
+            arch: x64
+            asset: sure-agent-term-win32-x64.exe
     steps:
       - uses: actions/checkout@v6
         with:
@@ -29,27 +42,74 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run verify
+      # The unit suite is POSIX-oriented; Linux owns the full gate. Windows
+      # builds the artifact and the packaged smoke proves node-pty loads.
+      - name: Verify (Linux)
+        if: runner.os == 'Linux'
+        run: npm run verify
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: npm run build
       - run: npm run package
+      - run: npm run smoke:package
       - name: Name the platform asset
-        run: cp dist/sure-agent-term dist/sure-agent-term-linux-x64
-      - name: Build the release manifest
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cp dist/sure-agent-term.exe "dist/${{ matrix.asset }}"
+          else
+            cp dist/sure-agent-term "dist/${{ matrix.asset }}"
+          fi
+      - name: Build the manifest fragment
+        shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           node scripts/release-manifest.mjs \
-            --binary dist/sure-agent-term-linux-x64 \
-            --out dist/latest.json \
+            --binary "dist/${{ matrix.asset }}" \
+            --out "dist/latest-${{ matrix.platform }}-${{ matrix.arch }}.json" \
             --tag "$TAG" \
-            --repo "$GITHUB_REPOSITORY"
+            --repo "$GITHUB_REPOSITORY" \
+            --platform "${{ matrix.platform }}" \
+            --arch "${{ matrix.arch }}" \
+            --asset-name "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            dist/${{ matrix.asset }}
+            dist/latest-${{ matrix.platform }}-${{ matrix.arch }}.json
+          retention-days: 7
+
+  publish:
+    name: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: build
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Merge the release manifest
+        run: node scripts/merge-release-manifests.mjs --out dist/latest.json dist/latest-*.json
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          assets=(dist/sure-agent-term-linux-x64 dist/sure-agent-term-win32-x64.exe dist/latest.json)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/sure-agent-term-linux-x64 dist/latest.json --clobber
+            gh release upload "$TAG" "${assets[@]}" --clobber
           else
-            gh release create "$TAG" dist/sure-agent-term-linux-x64 dist/latest.json \
-              --title "$TAG" --generate-notes
+            gh release create "$TAG" "${assets[@]}" --title "$TAG" --generate-notes
           fi

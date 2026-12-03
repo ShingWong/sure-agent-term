@@ -38,8 +38,10 @@ socket and 1/2/4 xterm panes with themes and bounded reconnect. M3b-1 adds the
 live buffer, dual clipboard and print/export; CRUD drawers, scriptlet approval
 and the updater UI are M3b-2; the full Playwright matrix is M3c. The shell does
 not claim those features.
-`node-pty` is optional: the packaged SEA falls back to the POSIX `script` PTY
-and reports `E_PTY_UNAVAILABLE` when neither exists.
+`node-pty` is optional for source runs; the packaged SEA embeds its runtime JS
+and platform prebuilds and extracts them under `SURE_TERM_UI_DIR`, so Windows
+gets a working PTY. A missing addon falls back to POSIX `script` or reports
+`E_PTY_UNAVAILABLE`.
 
 The packed binary is produced by `npm run package` (`sure-pack.json`), and
 `npm run bench:cold` measures it. The shared updater helper owns the swap;

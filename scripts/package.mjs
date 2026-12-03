@@ -19,8 +19,8 @@
 // validates each input and exits non-zero with E_PACKAGE_INPUT when one is
 // missing; this wrapper adds a clear UI hint before that call.
 
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { runSurePackCli } from "@shing.wong/sure-wasm-helper/packager";
@@ -28,6 +28,49 @@ import { runSurePackCli } from "@shing.wong/sure-wasm-helper/packager";
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, "..");
 const CONFIG = join(ROOT, "sure-pack.json");
+
+function walkFiles(dir, visit) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) walkFiles(path, visit);
+    else if (entry.isFile()) visit(path);
+  }
+}
+
+/**
+ * Embed node-pty's runtime JS and this platform's native prebuilds as SEA
+ * assets. The launcher extracts them to `$SURE_TERM_UI_DIR/node-pty`, and
+ * `createPtyPort` loads that copy first because a SEA cannot resolve a bare
+ * `import("node-pty")` from its embedded module map.
+ */
+function nodePtyAssets(root) {
+  const base = join(root, "node_modules", "node-pty");
+  if (!existsSync(join(base, "package.json"))) return [];
+
+  const assets = [];
+  const add = (file) => {
+    const relative = file.slice(base.length + 1).split(sep).join("/");
+    assets.push({ name: `node-pty/${relative}`, path: file });
+  };
+
+  add(join(base, "package.json"));
+  const lib = join(base, "lib");
+  if (existsSync(lib)) {
+    walkFiles(lib, (file) => {
+      if (file.endsWith(".js") && !file.endsWith(".test.js")) add(file);
+    });
+  }
+
+  for (const dir of ["build/Release", `prebuilds/${process.platform}-${process.arch}`]) {
+    const full = join(base, dir);
+    if (!existsSync(full)) continue;
+    walkFiles(full, (file) => {
+      if (/\.(pdb|lib|exp|map)$/i.test(file)) return;
+      add(file);
+    });
+  }
+  return assets;
+}
 
 const config = JSON.parse(readFileSync(CONFIG, "utf8"));
 const uiIndex = resolve(ROOT, config.uiDir, "index.html");
@@ -49,5 +92,11 @@ const out = outFlag > -1 ? resolve(process.argv[outFlag + 1]) : resolve(ROOT, de
 // Make `node scripts/package.mjs` behave the same from any cwd.
 process.chdir(ROOT);
 
-const code = await runSurePackCli(["--config", CONFIG, "--out", out]);
+const assets = nodePtyAssets(ROOT);
+const assetArgs = assets.flatMap((asset) => ["--asset", `${asset.name}=${asset.path}`]);
+if (assets.length > 0) {
+  console.log(`node-pty: ${assets.length} asset(s) for ${process.platform}-${process.arch}`);
+}
+
+const code = await runSurePackCli(["--config", CONFIG, "--out", out, ...assetArgs]);
 if (code !== 0) process.exitCode = code;

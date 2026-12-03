@@ -10,6 +10,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { TermError } from "./errors.js";
 import type { PtyHandle, PtyPort, PtySpawnOptions } from "./ports.js";
@@ -78,6 +79,32 @@ type Backend =
   | { readonly kind: "none" };
 
 const PRE_LISTENER_LIMIT = 64 * 1024;
+
+/**
+ * The packaged SEA extracts node-pty's runtime files under SURE_TERM_UI_DIR
+ * (see scripts/package.mjs). Prefer that copy over a bare `import("node-pty")`,
+ * which a SEA cannot resolve from its embedded module map.
+ */
+function packagedNodePtyEntry(): string | null {
+  const uiDir = process.env.SURE_TERM_UI_DIR;
+  if (typeof uiDir !== "string" || uiDir.length === 0) return null;
+  const entry = join(uiDir, "node-pty", "lib", "index.js");
+  try {
+    return statSync(entry).isFile() ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Load node-pty for both source and packaged runs. A packaged SEA prefers the
+ * copy extracted under SURE_TERM_UI_DIR; a source checkout falls back to the
+ * bare module specifier.
+ */
+export async function loadNodePty(): Promise<unknown> {
+  const packaged = packagedNodePtyEntry();
+  return packaged !== null ? import(pathToFileURL(packaged).href) : import("node-pty");
+}
 
 function findExecutable(name: string): string | null {
   const paths = (process.env.PATH ?? "").split(delimiter);
@@ -353,8 +380,7 @@ class HostPtyPort implements PtyPort {
   }
 
   async #load(): Promise<Backend> {
-    const importer =
-      this.#options.importer ?? (() => import("node-pty") as Promise<unknown>);
+    const importer = this.#options.importer ?? loadNodePty;
     try {
       const loaded = await importer();
       const module = (loaded as { spawn?: unknown; default?: { spawn?: unknown } }).spawn

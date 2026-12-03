@@ -31,6 +31,7 @@ import {
   createSshPort,
   currentBuild,
   defaultCoreWasmPath,
+  loadNodePty,
   resolveUpdateManifestUrl,
   startHostServer,
   versionLine,
@@ -312,7 +313,7 @@ async function findOnPath(name: string, env: NodeJS.ProcessEnv): Promise<string 
 
 async function ptyCheck(env: NodeJS.ProcessEnv): Promise<DoctorCheck> {
   try {
-    const loaded = (await import("node-pty")) as unknown;
+    const loaded = await loadNodePty();
     const candidate = loaded as { spawn?: unknown; default?: { spawn?: unknown } };
     if (typeof candidate.spawn === "function" || typeof candidate.default?.spawn === "function") {
       return { name: "pty", status: "ok", detail: "node-pty" };

@@ -62,6 +62,8 @@ working `node-pty` reports `E_PTY_UNAVAILABLE`; there is no silent emulation.
 
 - `node-pty` is a dependency but is never required by the core or the A1 tests.
   Its absence is a host capability, not a build failure.
+- The packaged SEA embeds node-pty's runtime JS and the platform prebuilds, so a
+  packaged Windows build has a working ConPTY-backed addon.
 - The Linux fallback runs `script -qefc <quoted-command> /dev/null`. macOS runs
   `script -q /dev/null <command> <args...>`, where the command and arguments
   stay separate argv entries. See ADR-013 for quoting and resize limits.
@@ -260,7 +262,9 @@ literal argument per element.
   dies without a status reports `null`; that is a successful capability report,
   not a fake exit code.
 - On Windows, a failed `node-pty` load reports `E_PTY_UNAVAILABLE`; there is no
-  ConPTY emulation in M2a.
+  ConPTY emulation. The packaged SEA extracts node-pty's runtime JS and its
+  platform prebuilds under `SURE_TERM_UI_DIR/node-pty`, and `loadNodePty` loads
+  that copy before the bare specifier.
 - Output is delivered directly to subscribers. Up to 64 KiB is replayed if
   output arrives before the first `onData` subscription; after that there is no
   unbounded buffering. Listener sets are cleared on exit and on close.
@@ -481,13 +485,15 @@ second implementation. M3 connects live pane capture to the same core buffer.
 | `noArgsArgs` | `serve --ui --ui-dir {uiDir}` |
 | `external` | `["node-pty"]` |
 
-`scripts/package.mjs` fixes those inputs and preserves `--out`. The source
-entry has no shebang (the launcher prelude is prepended); `tsc` produces
+`scripts/package.mjs` fixes those inputs and preserves `--out`. It also embeds
+`node-pty`'s runtime JS and the current platform's native prebuilds as SEA
+assets (`node-pty/...`), which the launcher extracts to
+`$SURE_TERM_UI_DIR/node-pty`. `loadNodePty` loads that extracted copy first and
+falls back to the bare specifier for source runs; the bare `import("node-pty")`
+remains external so a missing addon is still a clean capability report. The
+source entry has no shebang (the launcher prelude is prepended); `tsc` produces
 `dist/index.js` and `packages/cli/scripts/shebang.mjs` restores the shebang for
-npm's bin shim. `node-pty` stays external so the guarded dynamic import can
-fail cleanly and fall back to POSIX `script`; the SEA therefore works without
-a native addon and reports `E_PTY_UNAVAILABLE` where neither exists. Bundling
-a native `node-pty` into the single file remains a follow-up, not a claim.
+npm's bin shim.
 
 The shared packager rewrites only the zero-argument launch. The CLI itself maps
 a flag-only launch (`--no-open --port 0 --relay-port 0`) to `serve --ui`, which
@@ -506,8 +512,9 @@ network. The running version is `TERM_VERSION` and the build is
 
 - `GET /__update` requires the session cookie and returns check information;
   when updates are disabled it returns `E_UPDATE_CONFIG` inside a 200 response.
-- `.github/workflows/release.yml` publishes the Linux x64 binary and a
-  `latest.json` generated from the binary's own build stamp. Asset URLs in the
+- `.github/workflows/release.yml` builds the Linux x64 and Windows x64
+  binaries, generates a manifest fragment from each binary's own build stamp,
+  merges them into `latest.json`, and publishes all three. Asset URLs in the
   manifest are tag-specific; only the manifest itself is fetched from
   `releases/latest`.
 - `POST /__update/download` and `POST /__update/apply` additionally require

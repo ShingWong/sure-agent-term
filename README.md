@@ -4,7 +4,7 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 + M3 (version 0.3.10).**
+**Status: M0 + M1 + M2 + M3 (version 0.3.11).**
 The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
 host-side security/port foundation (SQLite store, encrypted vault, local auth,
 write fencing, PTY, SSH and a deterministic fake brain), the loopback host
@@ -82,11 +82,12 @@ with `--no-open --port 0 --relay-port 0`, requires a first response body over
 ## Packaging and updates
 
 `sure-pack.json` fixes the app name, entry (`packages/cli/src/index.ts`), UI
-directory (`ui/dist`), core wasm, output path and environment names. `node-pty`
-is deliberately **external**: the guarded dynamic import falls back to the POSIX
-`script` PTY inside the SEA, so a missing native addon never breaks startup.
-A truly bundled native `node-pty` remains a follow-up; the standalone binary
-reports `script fallback (…)` in `doctor`.
+directory (`ui/dist`), core wasm, output path and environment names. `node-pty` stays external to the esbuild bundle, but `scripts/package.mjs`
+embeds its runtime JS and this platform's native prebuilds as SEA assets. The
+launcher extracts them under `SURE_TERM_UI_DIR/node-pty`, and `loadNodePty`
+loads that copy first, so a packaged Windows build has a working ConPTY-backed
+terminal. A missing addon still falls back to POSIX `script` or reports
+`E_PTY_UNAVAILABLE`.
 
 The default update channel is the GitHub latest-release manifest
 (`releases/latest/download/latest.json`). `SURE_TERM_UPDATE_URL` overrides it;
@@ -97,13 +98,14 @@ checkout (execPath is `node`) may check and download but `apply` refuses with
 
 ## Releasing
 
-Push a `v*` tag. `.github/workflows/release.yml` runs the gates, packages the
-Linux x64 binary, writes `latest.json` from the binary's own `--version` build
-stamp, and attaches both to that tag's GitHub release. The default channel
-reads `releases/latest/download/latest.json`; the manifest's asset URL is
+Push a `v*` tag. `.github/workflows/release.yml` runs the Linux gates, builds
+the Linux x64 and Windows x64 binaries, writes a manifest fragment from each
+binary's own `--version` build stamp, merges them into `latest.json`, and
+attaches all three to that tag's GitHub release. The default channel reads
+`releases/latest/download/latest.json`; the manifest's asset URLs are
 tag-specific so a cached manifest cannot point at another release's bytes.
-`npm run release:manifest -- --binary <path> --tag <tag>` regenerates the
-manifest by hand.
+`npm run release:manifest -- --binary <path> --tag <tag>` regenerates one
+fragment by hand, and `npm run release:merge` combines fragments.
 
 ## Gates
 

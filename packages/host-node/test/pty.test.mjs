@@ -4,6 +4,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { createPtyPort } from "../dist/index.js";
 import { quotePosixArg, scriptInvocation } from "../dist/pty.js";
@@ -61,6 +64,30 @@ function fakeModule() {
     },
   };
 }
+
+test("packaged builds load node-pty from SURE_TERM_UI_DIR", async () => {
+  const uiDir = mkdtempSync(join(tmpdir(), "sure-term-pty-ui-"));
+  const lib = join(uiDir, "node-pty", "lib");
+  const marker = join(uiDir, "loaded.txt");
+  mkdirSync(lib, { recursive: true });
+  writeFileSync(
+    join(lib, "index.js"),
+    `const fs = require("node:fs");\n` +
+      `fs.writeFileSync(${JSON.stringify(marker)}, "loaded");\n` +
+      `exports.spawn = function () { throw new Error("not used"); };\n`,
+  );
+  const saved = process.env.SURE_TERM_UI_DIR;
+  process.env.SURE_TERM_UI_DIR = uiDir;
+  try {
+    const port = createPtyPort({ platform: "win32", scriptPath: null });
+    assert.equal(await port.available(), true);
+    assert.equal(existsSync(marker), true, "the extracted node-pty copy was not loaded");
+  } finally {
+    if (saved === undefined) delete process.env.SURE_TERM_UI_DIR;
+    else process.env.SURE_TERM_UI_DIR = saved;
+    rmSync(uiDir, { recursive: true, force: true });
+  }
+});
 
 test("the script fallback forces a POSIX outer shell", () => {
   const env = { SHELL: "/usr/bin/fish", PATH: "/bin" };

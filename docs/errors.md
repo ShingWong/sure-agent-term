@@ -80,7 +80,7 @@ invent a client-only failure namespace. The matrix decision is ADR-031.
 | `E_AUTH_DENIED` | host (M2a/M2, status 401) | Login failed, or an HTTP/WebSocket/`/__update` request has no live session cookie. | Ask for credentials again; never log them. A relay/update Origin mismatch is a plain 403, not this code. |
 | `E_AUTH_CONFIG` | host (M2a) | The local-admin bootstrap is incomplete or violates the password policy. | Fix `SURE_TERM_ADMIN_*` for dev/test; never weaken the policy. |
 | `E_STALE_WRITE` | host (M2a, status 409) | A pane write is a duplicate, older, gapped or invalid sequence. The relay reports `{type:"error",code:"stale",pane,expected,got}`; `expected`/`got` are also in `details`. | Resynchronise from `expected`; do not apply the write. The M3a shell resyncs and retries once, then reports the loss. |
-| `E_PTY_UNAVAILABLE` | host (M2a) | Neither `node-pty` nor a usable `script` fallback is available, or the platform path is unsupported. | Report the capability gap; do not emulate a PTY. |
+| `E_PTY_UNAVAILABLE` | host (M2a) | Neither the packaged/source `node-pty` nor a usable `script` fallback is available, or the platform path is unsupported. | Report the capability gap; do not emulate a PTY. |
 | `E_PTY_INVALID` | host (M2a) | A spawn or resize request has an empty command or non-positive cols/rows. | Correct the request. |
 | `E_PTY_CLOSED` | host (M2a) | A write ran after the PTY exited or its stdin closed. | Stop writing; mark the pane dead. |
 | `E_PTY_EXIT` | host (M2b, **reserved**) | The child exited without a readable status. | Mark the pane dead and keep the scrollback. |

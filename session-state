@@ -689,3 +689,12 @@ latest-release manifest is the default update channel; an explicit empty
 Adds the release workflow and `scripts/release-manifest.mjs` so the default has
 a published manifest. 177/177 unit, 18/18 E2E, package 121.0 MB, cold 212.5 ms,
 scans clean.
+
+## v0.3.11 Windows packaged PTY (2026-12-03)
+
+Branch `fix/windows-pty` from `f01c26a`, version 0.3.11. `scripts/package.mjs`
+embeds node-pty's runtime JS and platform prebuilds as `node-pty/...` SEA
+assets; the launcher extracts them under `SURE_TERM_UI_DIR` and `loadNodePty`
+loads that copy first. `doctor` and `npm run smoke:package` use the same loader.
+Release workflow builds Linux x64 + Windows x64, merges manifest fragments and
+publishes both. 178/178 unit on Linux, Windows packaged terminal verified.

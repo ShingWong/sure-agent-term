@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.10).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.11).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -104,9 +104,10 @@ Delivered in v0.2.0:
   `scripts/bench-cold.mjs` (5 runs, 350 ms median, body > 1 KiB).
 - Standalone smoke from a copied binary with no checkout/node_modules:
   `--version`, `doctor`, `GET /`, `GET /__update` (401 without a session).
-- `node-pty` is external to the SEA; the POSIX `script` fallback keeps the
-  package working without a native addon. Bundling native `node-pty` is a
-  follow-up, not a claim.
+- `node-pty` stays external to the esbuild bundle; `scripts/package.mjs`
+  embeds its runtime JS and the platform prebuilds as SEA assets, and
+  `loadNodePty` loads the extracted copy. The POSIX `script` fallback remains
+  for source runs without a native addon.
 
 Exit criteria: a local shell runs in a pane through the host; a missing
 `node-pty` falls back or reports `E_PTY_UNAVAILABLE`; no secret is logged;
@@ -399,3 +400,13 @@ channel. `doctor` reports the effective URL, and the release workflow publishes
 `latest.json` plus the Linux x64 binary so the default resolves.
 `scripts/release-manifest.mjs` derives the build stamp from the packaged binary
 and writes a tag-specific asset URL.
+
+### Windows packaged PTY 2026-12-03 (v0.3.11)
+
+The SEA package now embeds node-pty's runtime JS and the current platform's
+native prebuilds. `scripts/package.mjs` adds them as `node-pty/...` assets; the
+launcher extracts them under `SURE_TERM_UI_DIR`, and `loadNodePty` loads that
+copy before the bare specifier. `doctor` uses the same loader, and
+`npm run smoke:package` asserts a packaged binary reports `pty: node-pty`. The
+release workflow now builds Linux x64 and Windows x64 in parallel, merges their
+manifest fragments into `latest.json`, and publishes both assets.
