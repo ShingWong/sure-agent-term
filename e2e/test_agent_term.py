@@ -632,6 +632,31 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=6,
         )
 
+        # Independent phosphor/scanline controls live in Settings -> Terminal.
+        page.click('[data-action="settings"]')
+        page.click("#settings-tab-terminal")
+        _poll(
+            lambda: page.locator("#terminal-form-host select").count(),
+            lambda count: count == 2,
+            timeout=6,
+            message="terminal settings form did not render",
+        )
+        page.select_option('#terminal-form-host select[name="phosphor"]', "amber")
+        page.select_option('#terminal-form-host select[name="scanlines"]', "off")
+        _poll(
+            lambda: _ev(
+                mgr,
+                """() => {
+                  const c = document.querySelector('#console-view');
+                  return { phosphor: c.dataset.phosphor, scanlines: c.dataset.scanlines };
+                }""",
+            ),
+            lambda value: value == {"phosphor": "amber", "scanlines": "false"},
+            timeout=6,
+            message="terminal appearance controls did not apply",
+        )
+        page.locator("#settings-close").click()
+
         # Base themes clear the phosphor override and swap CSS live.
         page.select_option("#theme-select", "nord")
         _poll(

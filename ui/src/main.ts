@@ -90,6 +90,10 @@ import {
   renderForm as renderScriptletForm,
   GENERATED_FIELDS as SCRIPTLET_FIELDS,
 } from "./generated/form-scriptlet";
+import {
+  renderForm as renderTerminalForm,
+  GENERATED_FIELDS as TERMINAL_FIELDS,
+} from "./generated/form-terminal";
 import "./app.css";
 
 type PhosphorMode = "theme" | "amber" | "green" | "white";
@@ -138,6 +142,8 @@ const THEME_CHOICES: readonly ThemeChoice[] = [
 const DEFAULT_THEME = "crt";
 const RECONNECT_DELAYS = [500, 1000, 2000, 4000, 8000];
 const THEME_STORAGE_KEY = "sure-agent-term.theme";
+const TERMINAL_PHOSPHOR_KEY = "sure-agent-term.phosphor";
+const TERMINAL_SCANLINES_KEY = "sure-agent-term.scanlines";
 const CLIPBOARD_MODE_STORAGE_KEY = "sure-agent-term.clipboard-mode";
 const BUFFER_EXPORT_LIMIT = clampPrintLimit(PRINT_MAX_LIMIT);
 
@@ -231,6 +237,14 @@ const state: ShellState = {
 };
 
 const clipboard = new ClipboardState();
+
+interface TerminalSettings {
+  phosphor: PhosphorMode;
+  scanlines: boolean;
+}
+
+let terminalSettings: TerminalSettings = { phosphor: "theme", scanlines: true };
+
 let exportMenuOpen = false;
 let approvalRefreshTimer: ReturnType<typeof setInterval> | null = null;
 let formState: ResourceFormState | null = null;
@@ -317,7 +331,62 @@ function isThemeName(value: string): boolean {
   return themeChoice(value) !== null;
 }
 
-async function loadTheme(name: string): Promise<void> {
+function isPhosphor(value: string | null): value is PhosphorMode {
+  return value === "theme" || value === "amber" || value === "green" || value === "white";
+}
+
+function applyTerminalAppearance(): void {
+  consoleView.dataset.phosphor = terminalSettings.phosphor;
+  consoleView.dataset.scanlines = terminalSettings.scanlines ? "true" : "false";
+}
+
+function persistTerminalSettings(): void {
+  storageSet(TERMINAL_PHOSPHOR_KEY, terminalSettings.phosphor);
+  storageSet(TERMINAL_SCANLINES_KEY, terminalSettings.scanlines ? "true" : "false");
+}
+
+function setTerminalSettings(next: TerminalSettings): void {
+  terminalSettings = next;
+  applyTerminalAppearance();
+  persistTerminalSettings();
+  refreshTerminalThemes();
+}
+
+function renderTerminalSettings(): void {
+  const host = byId<HTMLElement>("terminal-form-host");
+  host.replaceChildren();
+  const form = renderTerminalForm(
+    {
+      id: "terminal-form",
+      title: "Terminal appearance",
+      fields: TERMINAL_FIELDS,
+    },
+    {
+      values: {
+        phosphor: terminalSettings.phosphor,
+        scanlines: terminalSettings.scanlines ? "on" : "off",
+      },
+      busy: false,
+      submitLabel: "Apply",
+      validate: false,
+      onChange: (name, value) => {
+        if (name === "phosphor" && isPhosphor(value)) {
+          setTerminalSettings({ ...terminalSettings, phosphor: value });
+        } else if (name === "scanlines") {
+          setTerminalSettings({ ...terminalSettings, scanlines: value === "on" });
+        }
+      },
+      onSubmit: () => {
+        applyTerminalAppearance();
+        persistTerminalSettings();
+        setStatus("Terminal appearance saved.", "success");
+      },
+    },
+  );
+  host.append(form);
+}
+
+async function loadTheme(name: string, applyPreset = true): Promise<void> {
   const choice = themeChoice(name);
   if (choice === null) return;
   state.activeTheme = choice.id;
@@ -335,13 +404,17 @@ async function loadTheme(name: string): Promise<void> {
     themeLink.href = `./themes/${choice.base}.css`;
     setTimeout(done, 400);
   });
-  consoleView.dataset.phosphor = choice.phosphor;
-  consoleView.dataset.scanlines = choice.scanlines ? "true" : "false";
+  if (applyPreset) {
+    setTerminalSettings({ phosphor: choice.phosphor, scanlines: choice.scanlines });
+  } else {
+    applyTerminalAppearance();
+  }
   storageSet(THEME_STORAGE_KEY, choice.id);
   settingsTheme.value = choice.id;
   const toolbarTheme = document.getElementById("theme-select");
   if (toolbarTheme instanceof HTMLSelectElement) toolbarTheme.value = choice.id;
   refreshTerminalThemes();
+  if (settingsState.open && settingsState.section === "terminal") renderTerminalSettings();
 }
 
 function setClipboardMode(putty: boolean, announce: boolean): void {
@@ -638,6 +711,10 @@ function loadSettingsSection(section: SettingsSection): Promise<void> {
       connectionManager.refreshGroups(),
       connectionManager.refreshConnections(),
     ]).then(() => undefined);
+  }
+  if (section === "terminal") {
+    renderTerminalSettings();
+    return Promise.resolve();
   }
   if (section === "keys") return settingsUi.refreshKeys();
   if (section === "updates") return updatePanel.loadCheck();
@@ -1644,7 +1721,17 @@ async function loadConsole(): Promise<void> {
   state.stopping = false;
   setClipboardMode(storageGet(CLIPBOARD_MODE_STORAGE_KEY) === "putty", false);
   const stored = storageGet(THEME_STORAGE_KEY);
-  await loadTheme(stored !== null && isThemeName(stored) ? stored : DEFAULT_THEME);
+  const choiceId = stored !== null && isThemeName(stored) ? stored : DEFAULT_THEME;
+  const choice = themeChoice(choiceId) ?? themeChoice(DEFAULT_THEME);
+  const storedPhosphor = storageGet(TERMINAL_PHOSPHOR_KEY);
+  const storedScanlines = storageGet(TERMINAL_SCANLINES_KEY);
+  await loadTheme(choiceId, false);
+  terminalSettings = {
+    phosphor: isPhosphor(storedPhosphor) ? storedPhosphor : (choice?.phosphor ?? "theme"),
+    scanlines:
+      storedScanlines === null ? (choice?.scanlines ?? true) : storedScanlines === "true",
+  };
+  applyTerminalAppearance();
   makeToolbar();
   setClipboardMode(clipboard.syncPrimaryToClipboard, false);
   authUi.showConsole();

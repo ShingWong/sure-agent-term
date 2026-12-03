@@ -1,6 +1,6 @@
 {
   "name": "@shing.wong/sure-agent-term-core",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Zero-I/O AssemblyScript terminal core for sure-agent-term (ABI v1)",
   "type": "module",
   "license": "MIT",

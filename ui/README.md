@@ -83,14 +83,14 @@ npm run build:ui   # or npm run build
 ## M3b-2 settings, CRUD, approvals and updater
 
 - **Build-time generation:** `scripts/generate-client-components.mjs` declares a
-  small synthetic host/group/key/scriptlet schema and calls sure-factor 0.6.3
+  small synthetic host/group/key/scriptlet/terminal schema and calls sure-factor 0.6.4
   `generateClientComponent` for the catalog `form` and `data-table` entries.
   `scripts/build-ui.mjs` runs it before esbuild; `ui/src/generated/` is
   gitignored. The generated form supplies `sure-form__*` labels, controls,
   help/error rows and inline errors; the table supplies `sure-table__*` cells.
 - **Drawer:** the `settings` catalog classes (`sure-dialog-overlay`,
   `sure-dialog`, `sure-settings__nav`, `sure-settings__panel`) with a
-  `sure-menu` tab list and six sections: Theme, Clipboard,
+  `sure-menu` tab list and seven sections: Theme, Terminal, Clipboard,
   Scriptlets/approvals, Hosts & Groups, Keys/Vault, Updates. sure-ui 0.3.9 has
   no `sure-settings__*` layout rules, so `app.css` adds only the drawer grid,
   search row and action spacing around those catalog names.

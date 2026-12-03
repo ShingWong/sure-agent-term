@@ -34,7 +34,7 @@ const BODY = ["echo", "pending", "body"].join(" ");
 test("the settings drawer covers every required section", () => {
   assert.deepEqual(
     SETTINGS_SECTIONS.map((section) => section.id),
-    ["theme", "clipboard", "scriptlets", "hosts", "keys", "updates"],
+    ["theme", "terminal", "clipboard", "scriptlets", "hosts", "keys", "updates"],
   );
   assert.equal(isSettingsSection("updates"), true);
   assert.equal(isSettingsSection("network"), false);

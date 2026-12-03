@@ -690,12 +690,14 @@ otherwise), while the scriptlet definition stays in SQLite.
 
 **Decision.** The settings surface is one overlay/drawer with the catalog
 `settings` family (`sure-dialog-overlay`, `sure-dialog`, `sure-settings__nav`,
-`sure-settings__panel`) and a `sure-menu` tab list. The six sections are Theme,
-Clipboard, Scriptlets/approvals, Connections, Keys/Vault and Updates. The
+`sure-settings__panel`) and a `sure-menu` tab list. The seven sections are
+Theme, Terminal, Clipboard, Scriptlets/approvals, Connections, Keys/Vault and
+Updates. The
 drawer owns no terminal state and never replaces the console.
 
 **Generation.** `scripts/generate-client-components.mjs` declares a small
-synthetic SQL-shaped schema for hosts, groups, keys and scriptlets and calls
+synthetic SQL-shaped schema for hosts, groups, keys, scriptlets and terminal
+appearance and calls
 sure-factor 0.6.3 `generateClientComponent` for the catalog `form` and
 `data-table` entries. `scripts/build-ui.mjs` runs it before esbuild, writing
 `ui/src/generated/` (gitignored). The form renderer supplies the
@@ -1099,3 +1101,14 @@ on `.sure-console`; `crt` is the fresh default. Base palettes clear both
 attributes. The shell's unlayered surface rules resolve `--console-bg`,
 `--console-fg`, `--console-border` and `--console-accent`, and xterm's theme
 reads the same tokens, so the terminal and chrome stay in one palette.
+
+
+### Terminal appearance settings (v0.3.8)
+
+`scripts/generate-client-components.mjs` now also emits a `terminal` form from a
+synthetic `terminal_settings` schema (phosphor enum, scanlines enum). The
+Settings -> Terminal panel renders that generated `sure-form__*` form, so the
+controls stay catalog-owned. Changes update `data-phosphor`/`data-scanlines` on
+`.sure-console`, persist in `localStorage`, and repaint xterm through the
+`--console-*` tokens. Theme presets reset the two settings; CRT remains the
+fresh default.

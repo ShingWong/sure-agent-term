@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.7).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.8).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -177,7 +177,7 @@ Delivered:
 - `ApprovalStore` plus host tests for auto writes, semi-auto pending, approve
   exactly once, deny writing nothing, expiry, auth, unknown ids/modes and no
   body in responses or logs.
-- Settings drawer with Theme, Clipboard, Scriptlets/approvals, Hosts/Groups,
+- Settings drawer with Theme, Terminal, Clipboard, Scriptlets/approvals, Hosts/Groups,
   Keys/Vault and Updates sections. Hosts add/list/remove; groups
   add/list/add-host/remove-host; keys list masked names, set behind a
   passphrase-unlock prompt and remove; scriptlets add/list/remove and Run.
@@ -372,3 +372,12 @@ The theme selector now starts with **CRT** (default), **Amber**, **Green** and
 `green`/`white` with `data-scanlines="true"`; the xterm theme reads the
 `--console-*` tokens so panes and chrome repaint together. Selecting a base
 palette clears the phosphor override and scanlines.
+
+
+### Independent terminal appearance 2026-12-02 (v0.3.8)
+
+Settings now has a **Terminal** section generated from a synthetic
+`terminal_settings` schema (phosphor enum + scanlines on/off), not hand-written
+controls. It drives the console's `data-phosphor`/`data-scanlines` attributes
+independently of the theme preset and persists both in `localStorage`; selecting
+a preset resets them to that preset's defaults. CRT remains the fresh default.

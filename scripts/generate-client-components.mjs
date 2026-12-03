@@ -65,6 +65,20 @@ export const ENTITIES = {
       }),
     ],
   },
+  terminal: {
+    tableName: "terminal_settings",
+    schema: "console",
+    columns: [
+      column("phosphor", "TEXT", {
+        comment: "Phosphor\nTerminal palette.",
+        enumValues: ["theme", "amber", "green", "white"],
+      }),
+      column("scanlines", "TEXT", {
+        comment: "Scanlines\nCRT overlay.",
+        enumValues: ["on", "off"],
+      }),
+    ],
+  },
   scriptlet: {
     tableName: "scriptlets",
     schema: "console",

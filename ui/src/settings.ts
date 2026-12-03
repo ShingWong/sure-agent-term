@@ -6,6 +6,7 @@
 
 export const SETTINGS_SECTIONS = [
   { id: "theme", label: "Theme" },
+  { id: "terminal", label: "Terminal" },
   { id: "clipboard", label: "Clipboard" },
   { id: "scriptlets", label: "Scriptlets" },
   { id: "hosts", label: "Connections" },
