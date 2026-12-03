@@ -223,8 +223,10 @@ code {
 
 /* Desktop-only: on compact viewports sure-ui's consoleMobile block owns the
    action strip's flex so it can wrap. Unlayered product CSS would otherwise
-   outrank the layered mobile rule. */
-@media (min-width: 961px) {
+   outrank the layered mobile rule. `width > 960px` (not `min-width: 961px`)
+   so fractional viewport widths such as 960.5px cannot fall between the two
+   rules. */
+@media (width > 960px) {
   .sure-console__actions {
     flex: 0 0 auto;
   }
@@ -402,12 +404,6 @@ code {
     grid-template-rows: repeat(4, minmax(0, 1fr));
   }
 
-  /* The menu wraps across rows (sure-ui consoleMobile), so anchor the
-     export/print popover below the whole menu, not a fixed header height. */
-  .sure-menu__popover {
-    top: 100%;
-  }
-
   .sure-console__theme {
     flex: 0 0 auto;
     max-width: 100%;
@@ -415,24 +411,6 @@ code {
 
   .sure-console__theme-select {
     max-width: 100%;
-  }
-
-  /* Settings reuses the dialog classes; its sizing comes from the unlayered
-     base rules here (not the opt-in sure-ui settings family), so this is the
-     effective cap: keep it inside the visual viewport with room for Close. */
-  .sure-settings-overlay {
-    padding: 0.5rem;
-    overflow: auto;
-  }
-
-  .sure-settings {
-    width: 100%;
-    max-width: calc(100vw - 2rem);
-    max-height: calc(100dvh - 2rem);
-  }
-
-  .sure-settings__layout {
-    min-height: 0;
   }
 }
 
@@ -501,7 +479,7 @@ dialog.sure-dialog {
   inset: 0;
   margin: auto;
   height: fit-content;
-  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
   overflow: auto;
 }
 
@@ -634,6 +612,43 @@ dialog.sure-dialog {
   gap: 1.25rem;
   min-height: 24rem;
   padding: 1rem 1.25rem 1.25rem;
+}
+
+/* Narrow portrait. Media queries add no specificity, so these overrides must
+   come after the unlayered base rules above or they lose on source order. */
+@media (max-width: 720px) {
+  .sure-settings-overlay {
+    padding: 0.5rem;
+    overflow: auto;
+  }
+
+  .sure-settings {
+    width: 100%;
+    max-width: calc(100vw - 2rem);
+    max-height: calc(100dvh - 2rem);
+  }
+
+  .sure-settings__layout {
+    min-height: 0;
+  }
+}
+
+/* Landscape phones and short windows stay wider than 720px, so the width
+   query above misses them and the 24rem layout minimum overflows a ~390px
+   viewport. Key off height as well. */
+@media (max-height: 40rem) {
+  .sure-settings-overlay {
+    padding: 0.5rem;
+    overflow: auto;
+  }
+
+  .sure-settings {
+    max-height: calc(100dvh - 1rem);
+  }
+
+  .sure-settings__layout {
+    min-height: 0;
+  }
 }
 
 .sure-settings__nav {

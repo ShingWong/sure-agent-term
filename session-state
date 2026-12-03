@@ -783,3 +783,32 @@ smoke `0.3.12 (build f2695a08e44ac997) · pty node-pty`, cold median 189.3 ms.
 Android screenshots: `/tmp/opencode/android-terminal.png` (wrapped toolbar,
 `ANDR...` echoed live) and `/tmp/opencode/android-settings.png` (Settings fully
 inside the viewport, Close visible).
+
+## v0.3.13 short-viewport settings fix (2026-12-03)
+
+Post-release review found the v0.3.12 `.sure-settings*` mobile block was
+declared before the later unlayered base rules with the same selectors. Media
+queries add no specificity, so `min-height: 0`, the 0.5rem overlay padding and
+the height caps were dead; portrait tests passed only because 783px is taller
+than the 24rem (384px) layout minimum. Measured proof before the fix:
+412x340 and 844x390 both computed `min-height: 384px`, with the settings body
+extending to y=462. The width-only 720px query also misses 844x390 landscape.
+
+Fixed in `ui/src/app.css`: the <=720px settings overrides now follow the base
+rules; a new `@media (max-height: 40rem)` block covers landscape phones and
+short windows; the native dialog cap uses `100dvh`; the action-strip gate uses
+`@media (width > 960px)` so fractional widths cannot fall between it and the
+sure-ui 960px wrap. Removed the redundant popover `top: 100%` duplicate.
+`ui/test/build.test.mjs` now checks the ^0.3.10 semver range, the short-height
+query, and source order (mobile `min-height:0` after the base 24rem rule).
+`e2e/test_agent_term.py` adds 844x390 and 412x340, asserts computed
+`min-height` (`0px` for narrow/short, `384px` for 900x900), body containment,
+and uses `printf 'MOBILE_%s\n' OK` so the marker cannot self-match the echoed
+input. Docs reconcile the dependency-floor table (helper ^0.1.4, sure-ui
+^0.3.10, factor ^0.6.4; sure-store row removed).
+
+Version is 0.3.13 (`TERM_VERSION`, workspaces, lock). Local gates: verify
+**179/179**, E2E **19/19** (five mobile viewports), package **121.1 MB**,
+smoke `0.3.13 (build 05f6f0f459a67b53) · pty node-pty`, cold median
+**202.3 ms**. Measured after the fix: 844x390 and 412x340 both fit with
+`min-height: 0px`; 900x900 keeps 384px.

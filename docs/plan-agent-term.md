@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.12).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.13).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -423,3 +423,15 @@ The terminal gates its unlayered `.sure-console__actions` desktop flex to
 that applies. The E2E matrix now creates fresh authenticated contexts at
 390×844, 412×783 and 900×900 and asserts visual-viewport bounds, popover
 anchoring, Settings containment/close, and `echo MOBILE_OK`.
+
+### Short-viewport settings fix 2026-12-03 (v0.3.13)
+
+A post-release review found the v0.3.12 `.sure-settings*` mobile rules were
+declared before the later unlayered base rules with the same selectors, so
+`min-height: 0` and the height/padding caps lost on source order. The block now
+follows the base and a new `@media (max-height: 40rem)` rule covers landscape
+phones and short windows. The E2E matrix adds 844×390 and 412×340 and asserts
+the computed layout minimum, body containment and Close. This release also
+uses `@media (width > 960px)` for the action-strip gate, `100dvh` for native
+dialogs, and updates the dependency-floor table to the versions the workspace
+actually pins.

@@ -920,10 +920,9 @@ major bump requires a decision note and a full gate run.
 
 | Dependency | Floor |
 | --- | --- |
-| `@shing.wong/sure-wasm-helper` | `^0.1.3` |
-| `@shing.wong/sure-ui` | `^0.3.9` |
-| `@shing.wong/sure-factor` | `^0.6.3` |
-| `@shing.wong/sure-store` | `^0.4.1` |
+| `@shing.wong/sure-wasm-helper` | `^0.1.4` |
+| `@shing.wong/sure-ui` | `^0.3.10` |
+| `@shing.wong/sure-factor` | `^0.6.4` |
 | `@shing.wong/sure-state` | `^0.1.10` |
 | `@shing.wong/sure-document` | `^0.1.0` |
 | `@xterm/xterm` | `^6.0.0` |
@@ -1156,19 +1155,40 @@ dialog bounds do not live in the shared `mobileLayer`: that block is byte-frozen
 across themes by the 0.1.9 lineage proof, while console output is opt-in.
 
 The terminal keeps only product rules. Its unlayered `flex: 0 0 auto` on
-`.sure-console__actions` is gated to `@media (min-width: 961px)` so it cannot
-outrank the layered 960 px wrap. `.sure-menu__popover` anchors at `top: 100%`
-so it sits below the whole wrapped menu rather than a fixed 2.35 rem header
-height. At ≤ 720 px the unlayered `.sure-settings` rule is the effective
-dialog cap (`width: 100%`, `max-width: calc(100vw - 2rem)`,
-`max-height: calc(100dvh - 2rem)`), the overlay gets `overflow: auto`, and
-`.sure-settings__layout` drops its 24 rem minimum.
+`.sure-console__actions` is gated to `@media (width > 960px)` so it cannot
+outrank the layered 960 px wrap and cannot fall into a fractional-width gap.
+`.sure-menu__popover` anchors at `top: 100%` so it sits below the whole wrapped
+menu rather than a fixed 2.35 rem header height. At ≤ 720 px the
+`.sure-settings` overrides (`width: 100%`, `max-width: calc(100vw - 2rem)`,
+`max-height: calc(100dvh - 2rem)`) are declared after the base rules: media
+queries add no specificity, so source order is what makes them win. The
+overlay scrolls and `.sure-settings__layout` drops its 24 rem minimum. A
+separate `@media (max-height: 40rem)` block applies the same containment to
+landscape phones and short windows, which stay wider than 720 px. v0.3.13
+moved these rules below the base after review found the original mobile block
+was losing on source order, and added the height query because the width query
+does not match an 844×390 landscape viewport.
 
 The browser matrix runs each mobile case in a fresh Playwright context using a
 reused authenticated storage state, never by resizing the live desktop page.
-It asserts at 390×844, 412×783 (the Android emulator's visual viewport) and
-900×900 that `clientWidth` and `visualViewport.width` match the requested
+It asserts at 390×844, 412×783 (the Android emulator's visual viewport),
+900×900, 844×390 and 412×340 that `clientWidth` and `visualViewport.width` match the requested
 width, `scrollWidth` does not exceed the visual viewport, the theme/settings
 controls and the whole action strip stay inside it, the export popover starts
 below the menu and fits, the Settings dialog and its close button fit and the
 close button dismisses it, and `echo MOBILE_OK` reaches the active pane.
+
+### Short-viewport settings containment (v0.3.13)
+
+Review of v0.3.12 found the mobile `.sure-settings*` block was declared before
+the later unlayered desktop rules with the same selectors. Media queries add no
+specificity, so `min-height: 0`, the 0.5 rem overlay padding and the height caps
+were dead; portrait tests passed only because 783 px is taller than the 24 rem
+(384 px) layout minimum. The block is now after the base rules. A separate
+`@media (max-height: 40rem)` query covers landscape phones and short windows
+(including 844×390), where the width query does not match. The browser matrix
+adds 844×390 and 412×340 cases and asserts the computed `min-height` is `0px`,
+the settings body stays inside the dialog, and Close remains reachable. The
+same review fixed the `100vh` → `100dvh` cap on native dialogs, replaced the
+fractional-width gap between `max-width: 960px` and `min-width: 961px` with
+`(width > 960px)`, and reconciled the dependency-floor table.

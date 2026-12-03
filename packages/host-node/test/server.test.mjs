@@ -356,7 +356,7 @@ test("config is authenticated and reports the relay, version and core ABI", asyn
   assert.equal(config.status, 200);
   assert.equal(config.json.uiUrl, server.uiUrl);
   assert.equal(config.json.relayUrl, server.relayUrl);
-  assert.equal(config.json.version, "0.3.12");
+  assert.equal(config.json.version, "0.3.13");
   assert.equal(typeof config.json.build, "string");
   assert.equal(config.json.coreAbi, 1);
   assert.equal(config.text.includes("token"), false);

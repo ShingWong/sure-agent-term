@@ -66,7 +66,7 @@ test("build:ui emits the HTML, JS, CSS and every theme stylesheet", () => {
   );
   assert.match(
     appCss,
-    /@media\s*\(min-width:\s*961px\)[\s\S]*?\.sure-console__actions\s*\{[^}]*flex:\s*0 0 auto/,
+    /@media\s*\(width\s*>\s*960px\)[\s\S]*?\.sure-console__actions\s*\{[^}]*flex:\s*0 0 auto/,
     "desktop flex must be gated above the sure-ui 960px wrap",
   );
   assert.match(
@@ -74,13 +74,37 @@ test("build:ui emits the HTML, JS, CSS and every theme stylesheet", () => {
     /\.sure-menu__popover\s*\{[^}]*top:\s*100%/,
     "the popover must anchor below the wrapped menu",
   );
+  assert.match(
+    appCss,
+    /dialog\.sure-dialog\s*\{[^}]*max-height:\s*calc\(100dvh - 2rem\)/,
+    "native dialogs must use the dynamic viewport height",
+  );
+  assert.match(
+    appCss,
+    /@media\s*\(max-height:\s*40rem\)[\s\S]*?\.sure-settings__layout\s*\{\s*min-height:\s*0/,
+    "short viewports must drop the 24rem settings minimum",
+  );
+
+  // Media queries add no specificity: the mobile settings overrides are only
+  // live if they appear after the base declarations they replace.
+  const baseLayout = appCss.indexOf(".sure-settings__layout{display:grid");
+  const zeroLayout = appCss.lastIndexOf(".sure-settings__layout{min-height:0}");
+  assert.ok(baseLayout >= 0, "the base settings layout rule is missing");
+  assert.ok(
+    zeroLayout > baseLayout,
+    "the mobile min-height:0 rule must come after the base 24rem layout rule",
+  );
 });
 
 test("generated theme CSS carries the console compact-viewport contract", () => {
   const pkg = JSON.parse(
     readFileSync(join(ROOT, "..", "node_modules/@shing.wong/sure-ui/package.json"), "utf8"),
   );
-  assert.equal(pkg.version, "0.3.10", "the lockfile must resolve sure-ui 0.3.10");
+  const [major, minor, patch] = pkg.version.split(".").map(Number);
+  assert.ok(
+    major === 0 && minor === 3 && patch >= 10,
+    `sure-ui ${pkg.version} is outside the declared ^0.3.10 range`,
+  );
 
   for (const theme of THEMES) {
     const css = readFileSync(join(DIST, "themes", `${theme}.css`), "utf8");

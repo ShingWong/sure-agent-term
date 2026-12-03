@@ -166,3 +166,14 @@ Keep desktop E2E tests passing on their own page/context.
   and security scans.
 - Capture an Android emulator screenshot confirming the fix, tag `v0.3.12`, and
   verify the live manifest and hub record.
+
+## Follow-up: v0.3.13
+
+Review after the v0.3.12 release found the `.sure-settings*` rules in the 720 px
+block were declared before the later unlayered base rules with the same
+selectors. Media queries add no specificity, so `min-height: 0` and the
+height/padding caps were dead (portrait passed only because the viewport is
+taller than 24 rem). The rules moved below the base, a `max-height: 40rem`
+query now covers landscape phones and short windows (the width query misses
+844×390), and the E2E matrix adds 844×390 and 412×340 with computed-style and
+body-containment checks.

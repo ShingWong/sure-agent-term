@@ -795,7 +795,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         storage = page.context.storage_state()
         browser = page.context.browser
         assert browser is not None
-        viewports = [(390, 844), (412, 783), (900, 900)]
+        viewports = [(390, 844), (412, 783), (900, 900), (844, 390), (412, 340)]
         checked = []
 
         for width, height in viewports:
@@ -878,8 +878,29 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
                     timeout=5000,
                 )
 
+                layout = mobile.evaluate(
+                    """() => {
+                      const body = document.querySelector('.sure-settings__layout');
+                      const dialog = document.querySelector('.sure-settings');
+                      const b = body.getBoundingClientRect();
+                      const s = dialog.getBoundingClientRect();
+                      return {
+                        minHeight: getComputedStyle(body).minHeight,
+                        bodyBottom: b.bottom,
+                        settingsBottom: s.bottom,
+                      };
+                    }"""
+                )
+                expected_min = "0px" if width <= 720 or height <= 640 else "384px"
+                assert layout["minHeight"] == expected_min, (width, height, layout)
+                assert layout["bodyBottom"] <= layout["settingsBottom"] + 1, (
+                    width,
+                    height,
+                    layout,
+                )
+
                 mobile.locator(".sure-pane.is-active .sure-pane__terminal").click()
-                mobile.keyboard.type("echo MOBILE_OK\n")
+                mobile.keyboard.type("printf 'MOBILE_%s\\n' OK\n")
                 mobile.wait_for_function(
                     """() => [...document.querySelectorAll('.sure-pane.is-active .xterm-rows')]
                       .map((row) => row.innerText).join('\\n').includes('MOBILE_OK')""",
