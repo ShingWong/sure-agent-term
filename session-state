@@ -761,3 +761,25 @@ Post-approval gates with `npm ci` (registry package): verify **179/179**, E2E
 **19/19**, package **121.1 MB**, smoke
 `0.3.12 (build f2695a08e44ac997) · pty node-pty`, cold median **189.3 ms**.
 Ready to merge/tag.
+
+## v0.3.12 released (2026-12-03)
+
+`sure-ui@0.3.10` was approved and is live on npm; the terminal lockfile now
+carries the registry integrity (`sha512-lOps9sXP…`) and `npm ci` succeeds.
+Branch `feat/mobile-console-0.3.12` fast-forwarded to `main` at `1fb0466`.
+CI run **47097845152** and Security gate **47097846846** both passed on main.
+Annotated tag **`v0.3.12`** was pushed; Release run **47098316837** succeeded
+(linux-x64 1m02s, publish 23s).
+
+Live `latest.json` (HTTP 200):
+- `linux-x64` — 127,012,032 B, build `f2695a08e44ac997`,
+  sha256 `f10c8e40b4d492917c3d113ce7a3afb6e83de0296ffe822f7397e7a9b44191ff`
+- `win32-x64` — 93,042,176 B, build `a57527259effb76b`,
+  sha256 `930b0a77cddf39c4b1a2dd0d43d74b5d4ae344f86dc05d64a2ce1889e742c2f6`
+
+Release v0.3.12 is published, not draft/prerelease, with `latest.json` and both
+binaries. Post-approval gates: verify 179/179, E2E 19/19, package 121.1 MB,
+smoke `0.3.12 (build f2695a08e44ac997) · pty node-pty`, cold median 189.3 ms.
+Android screenshots: `/tmp/opencode/android-terminal.png` (wrapped toolbar,
+`ANDR...` echoed live) and `/tmp/opencode/android-settings.png` (Settings fully
+inside the viewport, Close visible).
