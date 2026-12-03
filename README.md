@@ -4,7 +4,7 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 + M3 (version 0.3.6).**
+**Status: M0 + M1 + M2 + M3 (version 0.3.7).**
 The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
 host-side security/port foundation (SQLite store, encrypted vault, local auth,
 write fencing, PTY, SSH and a deterministic fake brain), the loopback host
@@ -12,7 +12,7 @@ server (HTTP API, cookie/Origin auth, core bridge, binary WebSocket relay), the
 full CLI, the `/__update` boundary and the single-file SEA package are
 implemented and tested. M3a adds the browser shell: local-admin login,
 authenticated `GET /api/config`, one relay socket, 1/2/4 xterm panes, FIT
-resize, OSC 133/52 forwarding, themes and bounded reconnect. M3b-1 adds the
+resize, OSC 133/52 forwarding, terminal-first CRT/phosphor themes and bounded reconnect. M3b-1 adds the
 live-pane buffer API, dual-buffer clipboard (PRIMARY/CLIPBOARD, OSC 52, smart
 Ctrl+C, middle-click, multi-line confirmation), toolbar Copy/Clear/Export/Print,
 sure-document printable HTML and status routing. M3b-2 adds the settings drawer

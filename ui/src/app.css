@@ -772,3 +772,57 @@ dialog.sure-dialog {
   -webkit-text-security: disc;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 }
+
+/* Terminal themes: the phosphor/scanline layer lives on .sure-console, but the
+   shell's unlayered layout rules own the surfaces. Resolve them through the
+   console tokens so Amber/Green/White and CRT repaint the whole terminal. */
+.sure-console {
+  background: var(--console-bg, var(--bg, #0d0f14));
+  color: var(--console-fg, var(--text, #e8eaf0));
+}
+
+.sure-console__toolbar {
+  border-bottom-color: var(--console-border, var(--border, #646d84));
+  background: var(--console-bg, var(--surface, #14171f));
+  color: var(--console-fg, var(--text, #e8eaf0));
+}
+
+.sure-console__brand,
+.sure-pane__label {
+  color: var(--console-fg, var(--text, #e8eaf0));
+}
+
+.sure-console__status,
+.sure-menu__item,
+.sure-console__theme,
+.sure-console__mode {
+  color: var(--console-fg, var(--muted, #9aa3b5));
+}
+
+.sure-menu__item:hover {
+  border-color: var(--console-border, var(--border, #646d84));
+  color: var(--console-fg, var(--text, #e8eaf0));
+}
+
+.sure-console__theme-select {
+  border-color: var(--console-border, var(--border, #646d84));
+  background: var(--console-bg, var(--bg, #0d0f14));
+  color: var(--console-fg, var(--text, #e8eaf0));
+}
+
+.sure-pane {
+  border-color: var(--console-border, var(--border, #646d84));
+  background: var(--console-bg, var(--bg, #0d0f14));
+  color: var(--console-fg, var(--text, #e8eaf0));
+}
+
+.sure-pane.is-active {
+  border-color: var(--console-accent, var(--primary, #7c9cff));
+  box-shadow: inset 0 0 0 1px var(--console-accent, var(--primary, #7c9cff));
+}
+
+.sure-pane__header {
+  border-bottom-color: var(--console-border, var(--border, #646d84));
+  background: var(--console-bg, var(--surface, #14171f));
+  color: var(--console-fg, var(--muted, #9aa3b5));
+}

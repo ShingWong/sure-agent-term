@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.6).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.7).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -362,3 +362,13 @@ text, proxy-free E2E health checks, and dead-import cleanup from WO-21.
 the configurable `defaultUiPort`; the product still passes `--port 8798`
 explicitly in `sure-pack.json`. No code path changed beyond the dependency and
 version bump.
+
+
+### Terminal-first themes 2026-12-02 (v0.3.7)
+
+The theme selector now starts with **CRT** (default), **Amber**, **Green** and
+**White**, then the existing sure-ui palettes. The four terminal choices reuse
+`positronic.css` and set `.sure-console[data-phosphor]` to `theme`/`amber`/
+`green`/`white` with `data-scanlines="true"`; the xterm theme reads the
+`--console-*` tokens so panes and chrome repaint together. Selecting a base
+palette clears the phosphor override and scanlines.

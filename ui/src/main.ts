@@ -92,8 +92,29 @@ import {
 } from "./generated/form-scriptlet";
 import "./app.css";
 
-const DEFAULT_THEME = "positronic";
-const THEME_NAMES = [
+type PhosphorMode = "theme" | "amber" | "green" | "white";
+
+interface ThemeChoice {
+  readonly id: string;
+  readonly label: string;
+  readonly base: string;
+  readonly phosphor: PhosphorMode;
+  readonly scanlines: boolean;
+}
+
+/**
+ * Terminal-first themes sit at the top of the selector. They reuse the
+ * positronic base stylesheet and drive the CRT console's phosphor/scanline
+ * attributes, so the xterm surface and the console chrome share one palette.
+ */
+const TERMINAL_THEMES: readonly ThemeChoice[] = [
+  { id: "crt", label: "CRT", base: "positronic", phosphor: "theme", scanlines: true },
+  { id: "amber", label: "Amber", base: "positronic", phosphor: "amber", scanlines: true },
+  { id: "green", label: "Green", base: "positronic", phosphor: "green", scanlines: true },
+  { id: "white", label: "White", base: "positronic", phosphor: "white", scanlines: true },
+];
+
+const BASE_THEMES = [
   "positronic",
   "nord",
   "forest",
@@ -102,6 +123,19 @@ const THEME_NAMES = [
   "vision-system",
   "vision-atkinson",
 ] as const;
+
+const THEME_CHOICES: readonly ThemeChoice[] = [
+  ...TERMINAL_THEMES,
+  ...BASE_THEMES.map((id) => ({
+    id,
+    label: id,
+    base: id,
+    phosphor: "theme" as const,
+    scanlines: false,
+  })),
+];
+
+const DEFAULT_THEME = "crt";
 const RECONNECT_DELAYS = [500, 1000, 2000, 4000, 8000];
 const THEME_STORAGE_KEY = "sure-agent-term.theme";
 const CLIPBOARD_MODE_STORAGE_KEY = "sure-agent-term.clipboard-mode";
@@ -275,13 +309,18 @@ const formModalBody = byId<HTMLElement>("form-modal-body");
 
 let recentOsc = new Map<string, number>();
 
-function isThemeName(value: string): value is (typeof THEME_NAMES)[number] {
-  return (THEME_NAMES as readonly string[]).includes(value);
+function themeChoice(value: string): ThemeChoice | null {
+  return THEME_CHOICES.find((choice) => choice.id === value) ?? null;
+}
+
+function isThemeName(value: string): boolean {
+  return themeChoice(value) !== null;
 }
 
 async function loadTheme(name: string): Promise<void> {
-  if (!isThemeName(name)) return;
-  state.activeTheme = name;
+  const choice = themeChoice(name);
+  if (choice === null) return;
+  state.activeTheme = choice.id;
   await new Promise<void>((resolve) => {
     let settled = false;
     const done = (): void => {
@@ -293,13 +332,15 @@ async function loadTheme(name: string): Promise<void> {
     };
     themeLink.addEventListener("load", done);
     themeLink.addEventListener("error", done);
-    themeLink.href = `./themes/${name}.css`;
+    themeLink.href = `./themes/${choice.base}.css`;
     setTimeout(done, 400);
   });
-  storageSet(THEME_STORAGE_KEY, name);
-  settingsTheme.value = name;
+  consoleView.dataset.phosphor = choice.phosphor;
+  consoleView.dataset.scanlines = choice.scanlines ? "true" : "false";
+  storageSet(THEME_STORAGE_KEY, choice.id);
+  settingsTheme.value = choice.id;
   const toolbarTheme = document.getElementById("theme-select");
-  if (toolbarTheme instanceof HTMLSelectElement) toolbarTheme.value = name;
+  if (toolbarTheme instanceof HTMLSelectElement) toolbarTheme.value = choice.id;
   refreshTerminalThemes();
 }
 
@@ -324,12 +365,18 @@ function setClipboardMode(putty: boolean, announce: boolean): void {
 }
 
 function applyTerminalTheme(pane: PaneState): void {
-  const foreground = cssVar("--text", "#e8eaf0");
-  const background = cssVar("--bg", "#0d0f14");
+  const consoleStyle = getComputedStyle(consoleView);
+  const consoleVar = (name: string, fallback: string): string => {
+    const value = consoleStyle.getPropertyValue(name).trim();
+    return value.length > 0 ? value : fallback;
+  };
+  const foreground = consoleVar("--console-fg", cssVar("--text", "#e8eaf0"));
+  const background = consoleVar("--console-bg", cssVar("--bg", "#0d0f14"));
+  const accent = consoleVar("--console-accent", cssVar("--primary", "#7c9cff"));
   pane.terminal.options.theme = {
     background,
     foreground,
-    cursor: cssVar("--primary", "#7c9cff"),
+    cursor: accent,
     selectionBackground: cssVar("--highlight", "#1b1f2a"),
     black: background,
     brightBlack: cssVar("--muted", "#9aa3b5"),
@@ -338,11 +385,14 @@ function applyTerminalTheme(pane: PaneState): void {
     red: cssVar("--error", "#ff6b6b"),
     green: cssVar("--success", "#4bd68a"),
     yellow: cssVar("--warn", "#ffd479"),
-    blue: cssVar("--primary", "#7c9cff"),
+    blue: accent,
   };
-  pane.terminal.options.fontFamily = cssVar(
-    "--font-mono",
-    'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+  pane.terminal.options.fontFamily = consoleVar(
+    "--console-font",
+    cssVar(
+      "--font-mono",
+      'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
+    ),
   );
   try {
     pane.terminal.refresh(0, Math.max(0, pane.terminal.rows - 1));
@@ -448,9 +498,9 @@ function makeToolbar(): void {
   select.id = "theme-select";
   select.title = "Theme";
   select.setAttribute("aria-label", "Theme");
-  for (const name of THEME_NAMES) {
-    const option = element("option", undefined, name);
-    option.value = name;
+  for (const choice of THEME_CHOICES) {
+    const option = element("option", undefined, choice.label);
+    option.value = choice.id;
     select.append(option);
   }
   select.value = state.activeTheme;
@@ -531,9 +581,9 @@ function populateSettingsControls(): void {
     settingsNav.append(button);
   }
   settingsTheme.replaceChildren();
-  for (const name of THEME_NAMES) {
-    const option = element("option", undefined, name);
-    option.value = name;
+  for (const choice of THEME_CHOICES) {
+    const option = element("option", undefined, choice.label);
+    option.value = choice.id;
     settingsTheme.append(option);
   }
   settingsTheme.value = state.activeTheme;

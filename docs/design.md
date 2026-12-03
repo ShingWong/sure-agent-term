@@ -1088,3 +1088,14 @@ competing with parallel suites; the 350 ms budget is unchanged.
 `@shing.wong/sure-wasm-helper@^0.1.4` is now consumed after the staged publish
 became live. The explicit `--port 8798` in `sure-pack.json` remains the
 deterministic default; `defaultUiPort` is available to other consumers.
+
+
+### Terminal-first theme choices (v0.3.7)
+
+The theme selector is a list of `ThemeChoice` records rather than bare sure-ui
+names. `crt`/`amber`/`green`/`white` reuse the `positronic` stylesheet and set
+`data-phosphor` (`theme`/`amber`/`green`/`white`) plus `data-scanlines="true"`
+on `.sure-console`; `crt` is the fresh default. Base palettes clear both
+attributes. The shell's unlayered surface rules resolve `--console-bg`,
+`--console-fg`, `--console-border` and `--console-accent`, and xterm's theme
+reads the same tokens, so the terminal and chrome stay in one palette.

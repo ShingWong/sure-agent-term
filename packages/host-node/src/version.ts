@@ -6,8 +6,8 @@
 
 export const TERM_APP_NAME = "sure-agent-term";
 
-/** Product version; v0.3.6 consumes the live helper 0.1.4 release. */
-export const TERM_VERSION = "0.3.6";
+/** Product version; v0.3.7 adds the terminal-first CRT/phosphor themes. */
+export const TERM_VERSION = "0.3.7";
 
 /** The build stamp written by `sure-pack`; empty for a source checkout. */
 export function currentBuild(env: NodeJS.ProcessEnv = process.env): string {
@@ -15,7 +15,7 @@ export function currentBuild(env: NodeJS.ProcessEnv = process.env): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-/** `0.3.6` or `0.3.6 (build <stamp>)`. Never includes a path or secret. */
+/** `0.3.7` or `0.3.7 (build <stamp>)`. Never includes a path or secret. */
 export function versionLine(env: NodeJS.ProcessEnv = process.env): string {
   const build = currentBuild(env);
   return build.length > 0 ? `${TERM_VERSION} (build ${build})` : TERM_VERSION;

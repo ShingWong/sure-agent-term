@@ -596,7 +596,43 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         return "session cleared"
 
     def review_clipboard_and_theme():
-        # Theme switch is live CSS, not a reload.
+        # Terminal-first themes are at the top and CRT is the fresh default.
+        options = _ev(
+            mgr,
+            "[...document.querySelectorAll('#theme-select option')].map(o => [o.value, o.textContent])",
+        )
+        assert options[:4] == [
+            ["crt", "CRT"],
+            ["amber", "Amber"],
+            ["green", "Green"],
+            ["white", "White"],
+        ], options[:6]
+        assert _ev(mgr, "document.querySelector('#theme-select').value") == "crt"
+        for name, bg in [("amber", "rgb(18, 12, 0)"), ("green", "rgb(4, 18, 6)"), ("white", "rgb(13, 15, 20)")]:
+            page.select_option("#theme-select", name)
+            state = _poll(
+                lambda: _ev(
+                    mgr,
+                    """() => {
+                      const c = document.querySelector('#console-view');
+                      const s = getComputedStyle(c);
+                      return { phosphor: c.dataset.phosphor, scanlines: c.dataset.scanlines,
+                               bg: s.backgroundColor };
+                    }""",
+                ),
+                lambda value: value["phosphor"] == name and value["scanlines"] == "true",
+                timeout=6,
+                message=f"{name} phosphor did not apply",
+            )
+            assert state["bg"] == bg, (name, state)
+        page.select_option("#theme-select", "crt")
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#console-view').dataset.phosphor"),
+            lambda value: value == "theme",
+            timeout=6,
+        )
+
+        # Base themes clear the phosphor override and swap CSS live.
         page.select_option("#theme-select", "nord")
         _poll(
             lambda: mgr.get_attribute("#theme-link", "href")["data"]["value"],

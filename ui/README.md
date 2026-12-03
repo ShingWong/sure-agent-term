@@ -21,6 +21,8 @@ npm run build:ui   # or npm run build
   runtime)
 - `ui/dist/app.css` (xterm CSS plus the unlayered shell CSS)
 - `ui/dist/themes/{positronic,nord,forest,dracula,dark,vision-system,vision-atkinson}.css`
+  (the CRT/Amber/Green/White choices reuse `positronic.css` and drive the
+  console layer's `data-phosphor`/`data-scanlines` attributes)
   from `@shing.wong/sure-ui/compose` with `console: true`
 
 `ui/dist` is gitignored. The CLI default is `ui/dist`; `--ui-dir` and
