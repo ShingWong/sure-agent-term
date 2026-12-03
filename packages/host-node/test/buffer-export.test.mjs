@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 
 import {
   BUFFER_DEFAULT_LIMIT,
+  BUFFER_DOCUMENT_CSS,
   BUFFER_MAX_LIMIT,
   BUFFER_PAGE_ROWS,
   buildBufferLayout,
@@ -15,6 +16,13 @@ import {
   sliceBuffer,
   truncationNotice,
 } from "../dist/index.js";
+
+test("buffer print CSS omits terminal row rules and the table header", () => {
+  assert.match(BUFFER_DOCUMENT_CSS, /\.sure-table--print thead\{display:none\}/);
+  assert.doesNotMatch(BUFFER_DOCUMENT_CSS, /\.sure-table__cell\{[^}]*border-bottom/);
+  assert.doesNotMatch(BUFFER_DOCUMENT_CSS, /\.sure-document__header\{[^}]*border-bottom/);
+  assert.doesNotMatch(BUFFER_DOCUMENT_CSS, /\.sure-document__footer\{[^}]*border-top/);
+});
 
 test("buffer limits default to 500 and clamp at 2000", () => {
   assert.equal(BUFFER_DEFAULT_LIMIT, 500);

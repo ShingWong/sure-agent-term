@@ -59,7 +59,7 @@ function envFor(extra = {}) {
 test("the standalone binary answers --version without a checkout", () => {
   const result = spawnSync(binary, ["--version"], { cwd: isolated, encoding: "utf8", env: envFor() });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout.trim(), /^0\.3\.8/);
+  assert.match(result.stdout.trim(), /^0\.3\.9/);
 });
 
 test("the standalone binary embeds the SSH client and a fixed default port", () => {

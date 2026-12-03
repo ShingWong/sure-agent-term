@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.8).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.9).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -381,3 +381,10 @@ Settings now has a **Terminal** section generated from a synthetic
 controls. It drives the console's `data-phosphor`/`data-scanlines` attributes
 independently of the theme preset and persists both in `localStorage`; selecting
 a preset resets them to that preset's defaults. CRT remains the fresh default.
+
+### Print rule cleanup 2026-12-03 (v0.3.9)
+
+Screen/Buffer print no longer draws a table border under every terminal line,
+the synthetic `OUTPUT` table header, or the header/footer rules. Terminal text
+now prints as a clean block under the metadata line; the same print CSS change
+applies to both the UI Print Screen path and the host buffer-export path.

@@ -673,3 +673,10 @@ Terminal with a generated sure-factor form (`terminal_settings`: phosphor
 theme/amber/green/white, scanlines on/off). Independent of theme presets,
 persisted in localStorage; presets reset it. 175/175 unit, 18/18 E2E, package
 121.0 MB, cold gate, scans.
+
+## v0.3.9 print rule cleanup (2026-12-03)
+
+Branch `fix/print-lines` from `b9b6bf5`, version 0.3.9. Removes table row
+borders, the synthetic OUTPUT header and header/footer rules from Print
+Screen and Print Buffer; terminal text prints as a clean block. 177/177 unit,
+18/18 E2E, package 121.0 MB, cold gate, scans. Not merged.

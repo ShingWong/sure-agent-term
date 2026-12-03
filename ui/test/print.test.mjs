@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  PRINT_CSS,
   PRINT_DEFAULT_LIMIT,
   PRINT_MAX_LIMIT,
   PRINT_PAGE_ROWS,
@@ -54,6 +55,13 @@ test("the layout splits at 50 rows per sheet and keeps the notice as an expr", (
   assert.equal(last[0].kind, "table");
   assert.equal(last[0].rows.length, 20);
   assert.match(data.params.truncated_notice, /^@truncated_notice/);
+});
+
+test("terminal output prints without table row rules or a synthetic header", () => {
+  assert.match(PRINT_CSS, /\.sure-table--print thead\{display:none\}/);
+  assert.doesNotMatch(PRINT_CSS, /\.sure-table__cell\{[^}]*border-bottom/);
+  assert.doesNotMatch(PRINT_CSS, /\.sure-document__header\{[^}]*border-bottom/);
+  assert.doesNotMatch(PRINT_CSS, /\.sure-document__footer\{[^}]*border-top/);
 });
 
 test("an empty buffer still renders one sheet and says so", () => {

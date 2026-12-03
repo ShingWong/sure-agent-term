@@ -1112,3 +1112,11 @@ controls stay catalog-owned. Changes update `data-phosphor`/`data-scanlines` on
 `.sure-console`, persist in `localStorage`, and repaint xterm through the
 `--console-*` tokens. Theme presets reset the two settings; CRT remains the
 fresh default.
+
+### Print output has no synthetic rules (v0.3.9)
+
+The printable terminal document keeps the metadata header/footer but removes
+`.sure-document__header/footer` rules, `.sure-table__header/cell` borders and
+the `sure-table--print thead`. A terminal line is content, not a table row; the
+generated document now prints as continuous text. Both `ui/src/print.ts` and
+`packages/host-node/src/buffer-export.ts` carry the same print CSS.
