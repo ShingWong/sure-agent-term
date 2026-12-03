@@ -335,7 +335,7 @@ Routes (all under the UI port):
 | `POST` | `/api/panes/:id/resize` | Resize a pane. |
 | `GET` | `/api/buffer?pane=` | Read the pane's bounded scrollback. |
 | `POST` | `/api/buffer/clear` | Clear one pane or every pane. |
-| `GET` | `/__update` | Authenticated update check; `E_UPDATE_CONFIG` when no URL is set. |
+| `GET` | `/__update` | Authenticated update check; `E_UPDATE_CONFIG` only when updates are explicitly disabled. |
 | `POST` | `/__update/download` | Download and verify this platform's payload. |
 | `POST` | `/__update/apply` | Packaged only: download, swap and relaunch. |
 
@@ -493,16 +493,23 @@ The shared packager rewrites only the zero-argument launch. The CLI itself maps
 a flag-only launch (`--no-open --port 0 --relay-port 0`) to `serve --ui`, which
 is the shape the bench and the packed launcher use.
 
-## ADR-023 — Update boundary: configured URL, no source self-replacement
+## ADR-023 — Update boundary: GitHub latest release by default
 
-**Decision.** `serve` passes `SURE_TERM_UPDATE_URL` (or an injected manifest
-URL in tests) to `createSelfUpdater` from the shared helper. No product
-manifest URL is compiled in. The running version is `TERM_VERSION` (0.3.0) and
-the build is `SURE_TERM_BUILD`; a packaged binary also records its mtime as
+**Decision.** `serve` resolves the manifest from `SURE_TERM_UPDATE_URL` (or an
+injected manifest URL in tests); when neither is set it uses the GitHub
+latest-release manifest
+(`https://github.com/ShingWong/sure-agent-term/releases/latest/download/latest.json`).
+An explicitly empty value disables updates instead of silently using the
+network. The running version is `TERM_VERSION` and the build is
+`SURE_TERM_BUILD`; a packaged binary also records its mtime as
 `SURE_TERM_BUILD_DATE` so a newer local build is not downgraded.
 
 - `GET /__update` requires the session cookie and returns check information;
-  without a configured URL it returns `E_UPDATE_CONFIG` inside a 200 response.
+  when updates are disabled it returns `E_UPDATE_CONFIG` inside a 200 response.
+- `.github/workflows/release.yml` publishes the Linux x64 binary and a
+  `latest.json` generated from the binary's own build stamp. Asset URLs in the
+  manifest are tag-specific; only the manifest itself is fetched from
+  `releases/latest`.
 - `POST /__update/download` and `POST /__update/apply` additionally require
   `x-sure-term: 1` (a header a cross-origin form cannot set) and, when an
   `Origin` is present, a loopback UI origin. A missing cookie is 401; a missing
@@ -732,8 +739,9 @@ server data reaches `innerHTML`.
 **Decision.** Settings → Updates calls the authenticated `GET /__update` only
 when the section opens or Check is pressed. It renders current, latest,
 available, the configured/unconfigured state and the explanatory message. The
-UI never invents a manifest URL: `E_UPDATE_CONFIG` is shown as "not configured"
-and the host remains the only owner of `SURE_TERM_UPDATE_URL`.
+UI never invents a manifest URL: `E_UPDATE_CONFIG` is shown as "disabled" and
+the host remains the only owner of the channel (`SURE_TERM_UPDATE_URL` override
+plus the GitHub latest-release default).
 
 Download and Apply POST to `/__update/download` and `/__update/apply` with
 `x-sure-term: 1`; the browser adds the loopback Origin and the host keeps its

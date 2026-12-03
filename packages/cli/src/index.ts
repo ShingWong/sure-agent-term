@@ -31,6 +31,7 @@ import {
   createSshPort,
   currentBuild,
   defaultCoreWasmPath,
+  resolveUpdateManifestUrl,
   startHostServer,
   versionLine,
   type HostRecord,
@@ -86,7 +87,8 @@ Environment:
   SURE_TERM_VAULT_PASSPHRASE  vault passphrase (never logged)
   SURE_TERM_CORE_WASM         core.wasm path (packaged launcher sets it)
   SURE_TERM_UI_DIR            UI directory (packaged launcher sets it)
-  SURE_TERM_UPDATE_URL        update manifest URL (no default is built in)
+  SURE_TERM_UPDATE_URL        update manifest URL (default: GitHub latest
+                              release; set empty to disable updates)
   SURE_TERM_BUILD             packaged build stamp
 
 --agent '<json>' runs one command from a JSON envelope, e.g.
@@ -383,14 +385,14 @@ async function doctor(env: NodeJS.ProcessEnv): Promise<{ ok: boolean; checks: Do
 
   checks.push(await ptyCheck(env));
 
-  const updateUrl = env.SURE_TERM_UPDATE_URL;
+  const updateUrl = resolveUpdateManifestUrl({ env });
   checks.push({
     name: "update",
-    status: typeof updateUrl === "string" && updateUrl.length > 0 ? "ok" : "warn",
+    status: updateUrl === null ? "warn" : "ok",
     detail:
-      typeof updateUrl === "string" && updateUrl.length > 0
-        ? updateUrl
-        : "SURE_TERM_UPDATE_URL is not set; /__update reports E_UPDATE_CONFIG",
+      updateUrl === null
+        ? "updates are disabled by an empty SURE_TERM_UPDATE_URL"
+        : updateUrl,
   });
 
   const adminEmail = env.SURE_TERM_ADMIN_EMAIL;

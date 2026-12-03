@@ -14,9 +14,11 @@ import {
   TermAuth,
   TermStore,
   Vault,
+  DEFAULT_UPDATE_URL,
   applyTermUpdate,
   checkTermUpdate,
   downloadTermUpdate,
+  resolveUpdateManifestUrl,
   startHostServer,
 } from "../dist/index.js";
 
@@ -139,11 +141,19 @@ test("applyTermUpdate refuses a source checkout before fetching or downloading",
   assert.deepEqual(readdirSync(downloads), []);
 });
 
-test("an unset update URL is E_UPDATE_CONFIG, not a hidden default", async () => {
+test("the default channel is the GitHub latest release and empty disables it", async () => {
+  assert.equal(resolveUpdateManifestUrl({ env: {} }), DEFAULT_UPDATE_URL);
+  assert.equal(
+    resolveUpdateManifestUrl({ env: { SURE_TERM_UPDATE_URL: "https://updates.example/latest.json" } }),
+    "https://updates.example/latest.json",
+  );
+  assert.equal(resolveUpdateManifestUrl({ env: { SURE_TERM_UPDATE_URL: "" } }), null);
+  assert.equal(resolveUpdateManifestUrl({ manifestUrl: "", env: {} }), null);
+
   const info = await checkTermUpdate({ manifestUrl: "", env: {} });
   assert.equal(info.ok, false);
   assert.equal(info.code, "E_UPDATE_CONFIG");
-  assert.match(info.error, /SURE_TERM_UPDATE_URL/);
+  assert.match(info.error, /disabled/);
 });
 
 function endpointsFixture(t) {

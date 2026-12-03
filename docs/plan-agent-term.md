@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.9).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.10).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -191,10 +191,11 @@ Delivered:
   approve/deny modal, an auto-run toast, and no command body in state, logs or
   toasts.
 - Settings → Updates calls authenticated `GET /__update`, shows
-  current/latest/available and configured/unconfigured state, sends
-  `x-sure-term: 1` on download/apply, requires an explicit confirmation before
-  apply, and renders a source-checkout refusal as an explanatory message. No
-  update URL is hardcoded or stored in UI state.
+  current/latest/available and the channel state (GitHub latest release,
+  override or disabled), sends `x-sure-term: 1` on download/apply, requires an
+  explicit confirmation before apply, and renders a source-checkout refusal as
+  an explanatory message. The GitHub latest-release manifest is the default; no
+  URL is stored in UI state.
 - The M3b-1 dialog-visibility and duplicate-relay-output fix is merged into
   this branch, including its regression test and the closed-dialog CSS rule.
 
@@ -388,3 +389,13 @@ Screen/Buffer print no longer draws a table border under every terminal line,
 the synthetic `OUTPUT` table header, or the header/footer rules. Terminal text
 now prints as a clean block under the metadata line; the same print CSS change
 applies to both the UI Print Screen path and the host buffer-export path.
+
+### Default update channel 2026-12-03 (v0.3.10)
+
+Updates now default to the GitHub latest-release manifest
+(`releases/latest/download/latest.json`). An explicit empty
+`SURE_TERM_UPDATE_URL` disables updates; a non-empty value overrides the
+channel. `doctor` reports the effective URL, and the release workflow publishes
+`latest.json` plus the Linux x64 binary so the default resolves.
+`scripts/release-manifest.mjs` derives the build stamp from the packaged binary
+and writes a tag-specific asset URL.

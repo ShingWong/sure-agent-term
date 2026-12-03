@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: MIT
+# Publish a GitHub release with the packaged binary and the latest.json the
+# default update channel reads. Push a v* tag (or dispatch an existing tag).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run verify
+      - run: npm run package
+      - name: Name the platform asset
+        run: cp dist/sure-agent-term dist/sure-agent-term-linux-x64
+      - name: Build the release manifest
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          node scripts/release-manifest.mjs \
+            --binary dist/sure-agent-term-linux-x64 \
+            --out dist/latest.json \
+            --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/sure-agent-term-linux-x64 dist/latest.json --clobber
+          else
+            gh release create "$TAG" dist/sure-agent-term-linux-x64 dist/latest.json \
+              --title "$TAG" --generate-notes
+          fi

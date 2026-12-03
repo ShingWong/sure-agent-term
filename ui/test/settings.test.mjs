@@ -187,10 +187,12 @@ test("updateView reports configured, unconfigured and source-refusal states", ()
   const unconfigured = updateView({
     ok: false,
     code: "E_UPDATE_CONFIG",
-    error: "no update URL is configured (set SURE_TERM_UPDATE_URL)",
+    error:
+      "updates are disabled by an empty SURE_TERM_UPDATE_URL; unset it to use the GitHub latest release",
   });
   assert.equal(unconfigured.status, "unconfigured");
   assert.equal(unconfigured.configured, false);
+  assert.match(updateSummary(unconfigured), /disabled/);
   assert.match(updateSummary(unconfigured), /SURE_TERM_UPDATE_URL/);
 
   const refused = updateView({

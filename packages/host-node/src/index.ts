@@ -38,6 +38,7 @@ export {
   downloadTermUpdate,
   resolveUpdateManifestUrl,
   updateIsPackaged,
+  DEFAULT_UPDATE_URL,
   UPDATE_URL_ENV,
   type TermUpdateApply,
   type TermUpdateCheck,

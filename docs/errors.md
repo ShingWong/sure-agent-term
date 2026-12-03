@@ -50,7 +50,7 @@ invent a client-only failure namespace. The matrix decision is ADR-031.
 | `E_HTTP_BODY` | host (M2b-1, status 400/413) | A JSON body is malformed, not an object, has a bad field type or exceeds 1 MiB. | Correct the body; never retry with credentials in the URL. |
 | `E_HTTP_NOT_FOUND` | host (M2b-1, status 404) | No API route matches the request, or a non-GET method hit `/__update`. | Check the route table in `docs/design.md`. |
 | `E_HTTP_FORBIDDEN` | host (M2, status 403) | A mutating `/api/*` or `/__update` request lacks `x-sure-term: 1`, supplies a foreign Origin/Host, or uses a non-JSON body type. | Send the custom header and JSON from the local UI; never weaken the CSRF/rebinding rule. |
-| `E_UPDATE_CONFIG` | host (M2) | No `SURE_TERM_UPDATE_URL`/manifest URL is configured. | Set the URL; there is deliberately no baked-in product manifest. |
+| `E_UPDATE_CONFIG` | host (M2) | Updates are disabled by an explicitly empty `SURE_TERM_UPDATE_URL` (or an explicitly empty `manifestUrl`). | Unset the variable to use the GitHub latest release, or set it to a manifest URL. |
 | `E_UPDATE_SOURCE_CHECKOUT` | host (M2) | `apply` was requested by an executable named `node` (a source run). | Stop it and start the packaged build; a source run must not replace node. |
 | `E_UPDATE_MANIFEST` | updater helper (M2) | The manifest fetch failed, is malformed, or has no asset for this platform. | Fix the release manifest; the running build is unchanged. |
 | `E_UPDATE_BUSY` | host (M3, status 409) | Another download/apply is already in flight. | Wait for the current update operation to finish. |

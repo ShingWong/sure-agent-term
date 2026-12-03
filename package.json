@@ -1,6 +1,6 @@
 {
   "name": "sure-agent-term",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "private": true,
   "description": "Headless WASM terminal core, host, CLI and CRT console UI",
   "type": "module",
@@ -18,7 +18,8 @@
     "verify": "npm run build && npm test && npm run verify:docs",
     "verify:docs": "node scripts/verify-docs.mjs",
     "bench:cold": "node scripts/bench-cold.mjs",
-    "package": "node scripts/package.mjs"
+    "package": "node scripts/package.mjs",
+    "release:manifest": "node scripts/release-manifest.mjs"
   },
   "dependencies": {
     "@shing.wong/sure-document": "^0.1.0",

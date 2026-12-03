@@ -4,7 +4,7 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 + M3 (version 0.3.9).**
+**Status: M0 + M1 + M2 + M3 (version 0.3.10).**
 The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
 host-side security/port foundation (SQLite store, encrypted vault, local auth,
 write fencing, PTY, SSH and a deterministic fake brain), the loopback host
@@ -88,11 +88,22 @@ is deliberately **external**: the guarded dynamic import falls back to the POSIX
 A truly bundled native `node-pty` remains a follow-up; the standalone binary
 reports `script fallback (…)` in `doctor`.
 
-There is no hardcoded product manifest URL. `serve` passes
-`SURE_TERM_UPDATE_URL` to the host, which exposes authenticated
+The default update channel is the GitHub latest-release manifest
+(`releases/latest/download/latest.json`). `SURE_TERM_UPDATE_URL` overrides it;
+an explicitly empty value disables updates. The host exposes authenticated
 `GET /__update`, `POST /__update/download` and `POST /__update/apply`. A source
 checkout (execPath is `node`) may check and download but `apply` refuses with
 `E_UPDATE_SOURCE_CHECKOUT`; only the packaged build returns `restarting`.
+
+## Releasing
+
+Push a `v*` tag. `.github/workflows/release.yml` runs the gates, packages the
+Linux x64 binary, writes `latest.json` from the binary's own `--version` build
+stamp, and attaches both to that tag's GitHub release. The default channel
+reads `releases/latest/download/latest.json`; the manifest's asset URL is
+tag-specific so a cached manifest cannot point at another release's bytes.
+`npm run release:manifest -- --binary <path> --tag <tag>` regenerates the
+manifest by hand.
 
 ## Gates
 

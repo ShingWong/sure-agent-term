@@ -1,6 +1,6 @@
 {
   "name": "@shing.wong/sure-agent-term-host-node",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "description": "Host port implementations for sure-agent-term (SQLite store, vault, auth, fencing, PTY, SSH, brain, server, updater)",
   "type": "module",
   "license": "MIT",
@@ -22,7 +22,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@shing.wong/sure-agent-term-core": "^0.3.9",
+    "@shing.wong/sure-agent-term-core": "^0.3.10",
     "@shing.wong/sure-document": "^0.1.0",
     "@shing.wong/sure-state": "^0.1.10",
     "@shing.wong/sure-wasm-helper": "^0.1.4",

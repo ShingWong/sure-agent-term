@@ -4,8 +4,9 @@
 // `@shing.wong/sure-wasm-helper/updater`; this module only supplies the
 // product's names, its environment contract and its honesty rules:
 //
-//   * no product manifest URL is hardcoded here — the caller sets
-//     SURE_TERM_UPDATE_URL (or passes manifestUrl);
+//   * the default channel is the GitHub "latest release" manifest; an explicit
+//     non-empty SURE_TERM_UPDATE_URL overrides it and an explicit empty value
+//     disables updates;
 //   * a source checkout (execPath is node) may check and download but must
 //     refuse to replace the interpreter it is running on;
 //   * only the packaged build may return `restarting: true`, and it does so
@@ -23,9 +24,11 @@ import {
 import { TERM_APP_NAME, TERM_VERSION, currentBuild } from "./version.js";
 
 export const UPDATE_URL_ENV = "SURE_TERM_UPDATE_URL";
+export const DEFAULT_UPDATE_URL =
+  "https://github.com/ShingWong/sure-agent-term/releases/latest/download/latest.json";
 
 export interface TermUpdateOptions {
-  /** Manifest location. Defaults to SURE_TERM_UPDATE_URL; never hardcoded. */
+  /** Manifest location. Defaults to SURE_TERM_UPDATE_URL or the GitHub latest release. */
   manifestUrl?: string;
   currentVersion?: string;
   currentBuild?: string;
@@ -49,15 +52,22 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** The configured manifest URL, or null. An empty string is not configured. */
+/**
+ * Resolve the manifest URL. Precedence: explicit non-empty option, explicit
+ * non-empty env, GitHub latest-release default. An explicitly empty option or
+ * env value disables updates rather than silently using the network.
+ */
 export function resolveUpdateManifestUrl(options: TermUpdateOptions = {}): string | null {
-  if (typeof options.manifestUrl === "string" && options.manifestUrl.trim().length > 0) {
-    return options.manifestUrl.trim();
+  if (options.manifestUrl !== undefined) {
+    const value = options.manifestUrl.trim();
+    return value.length > 0 ? value : null;
   }
   const env = options.env ?? process.env;
-  const raw = env[UPDATE_URL_ENV];
-  if (typeof raw === "string" && raw.trim().length > 0) return raw.trim();
-  return null;
+  if (Object.prototype.hasOwnProperty.call(env, UPDATE_URL_ENV)) {
+    const raw = env[UPDATE_URL_ENV];
+    return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+  }
+  return DEFAULT_UPDATE_URL;
 }
 
 /**
@@ -96,7 +106,7 @@ function configError(): { ok: false; code: string; error: string } {
   return {
     ok: false,
     code: "E_UPDATE_CONFIG",
-    error: `no update URL is configured (set ${UPDATE_URL_ENV})`,
+    error: `updates are disabled by an empty ${UPDATE_URL_ENV}; unset it to use the GitHub latest release`,
   };
 }
 
@@ -134,7 +144,7 @@ export async function checkTermUpdate(
       selfUpdate,
       asset: null,
       code: "E_UPDATE_CONFIG",
-      error: `no update URL is configured (set ${UPDATE_URL_ENV})`,
+      error: `updates are disabled by an empty ${UPDATE_URL_ENV}; unset it to use the GitHub latest release`,
     };
   }
   let info;

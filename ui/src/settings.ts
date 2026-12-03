@@ -323,7 +323,9 @@ export function updateView(body: unknown): UpdateView {
       available: false,
       selfUpdate,
       code,
-      message: message ?? "No update URL is configured (set SURE_TERM_UPDATE_URL).",
+      message:
+        message ??
+        "Updates are disabled by an empty SURE_TERM_UPDATE_URL; unset it to use the GitHub latest release.",
     };
   }
   if (code === "E_UPDATE_SOURCE_CHECKOUT") {
@@ -425,7 +427,10 @@ export function applyNeedsConfirmation(): true {
 export function updateSummary(view: UpdateView): string {
   if (view.status === "idle") return "No update check has run yet.";
   if (view.status === "unconfigured") {
-    return view.message ?? "No update URL is configured (set SURE_TERM_UPDATE_URL).";
+    return (
+      view.message ??
+      "Updates are disabled by an empty SURE_TERM_UPDATE_URL; unset it to use the GitHub latest release."
+    );
   }
   if (view.status === "refused") return view.message ?? "This source run cannot apply an update.";
   if (view.status === "error") return view.message ?? "The update check failed.";

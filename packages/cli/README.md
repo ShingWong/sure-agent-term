@@ -43,5 +43,7 @@ and reports `E_PTY_UNAVAILABLE` when neither exists.
 
 The packed binary is produced by `npm run package` (`sure-pack.json`), and
 `npm run bench:cold` measures it. The shared updater helper owns the swap;
-`sure-agent-term` only supplies `SURE_TERM_UPDATE_URL` and the source-checkout
-refusal.
+`sure-agent-term` defaults to the GitHub latest-release manifest
+(`https://github.com/ShingWong/sure-agent-term/releases/latest/download/latest.json`);
+a non-empty `SURE_TERM_UPDATE_URL` overrides it and an explicit empty value
+disables updates. It also owns the source-checkout refusal.
