@@ -648,3 +648,9 @@ not live); the product already passes `--port 8798`. Unit tests run with
 
 Evidence: 175/175 unit (64 s serial), 18/18 E2E, package 121.0 MB, cold
 212.7 ms after a loaded-host rerun, scans clean.
+
+## v0.3.6 helper 0.1.4 (2026-12-02)
+
+Branch `release/v0.3.6` from `35d525a`, version 0.3.6. Consumes the live
+sure-wasm-helper 0.1.4 and sure-factor 0.6.4. 175/175 unit, 18/18 E2E, package
+121.0 MB, cold 190.1 ms, scans clean.

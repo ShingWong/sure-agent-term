@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.5).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.6).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
@@ -355,3 +355,10 @@ text, proxy-free E2E health checks, and dead-import cleanup from WO-21.
 - `npm test` runs with `--test-concurrency=1` so the standalone cold-start test
   no longer competes with the parallel unit matrix. The 350 ms budget is
   unchanged; on a loaded host `bench:cold` can still need a rerun.
+
+### Helper 0.1.4 consumption 2026-12-02 (v0.3.6)
+
+`@shing.wong/sure-wasm-helper@0.1.4` is live on npm and now installed. It adds
+the configurable `defaultUiPort`; the product still passes `--port 8798`
+explicitly in `sure-pack.json`. No code path changed beyond the dependency and
+version bump.

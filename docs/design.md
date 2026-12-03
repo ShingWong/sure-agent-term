@@ -1082,3 +1082,9 @@ class. `@shing.wong/sure-wasm-helper` remains `^0.1.3` because 0.1.4 is staged,
 not live; `sure-pack.json` already passes the explicit UI port. The unit matrix
 runs serially (`--test-concurrency=1`) to keep the cold-start package test from
 competing with parallel suites; the 350 ms budget is unchanged.
+
+### v0.3.6 helper release
+
+`@shing.wong/sure-wasm-helper@^0.1.4` is now consumed after the staged publish
+became live. The explicit `--port 8798` in `sure-pack.json` remains the
+deterministic default; `defaultUiPort` is available to other consumers.
