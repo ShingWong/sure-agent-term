@@ -861,3 +861,18 @@ loopback manifest in `publish` before upload. Release assets now include
 `install.sh` and `install.ps1`. README/design/plan updated; version 0.3.14.
 Local: new `packages/cli/test/installer.test.mjs` passes (2/2), including a
 loopback install. macOS remains deferred.
+
+## v0.3.14 released (2026-12-04)
+
+`main` is `1083702`; tag **`v0.3.14`**; Release **47427796145** succeeded on the
+first run (no test-startup hang). Assets: `install.sh`, `install.ps1`,
+`latest.json`, `sure-agent-term-linux-x64` (127,012,032 B, build
+`06bf7ffb8ecfd855`) and `sure-agent-term-win32-x64.exe` (93,042,688 B, build
+`d1fd811d36c6bf06`). The publish job ran `npm ci`, generated the installers,
+loopback-installed the Linux payload and verified `0.3.14 (build
+06bf7ffb8ecfd855)` before upload.
+
+Live `curl .../install.sh | sh -s -- --dir <tmp>` installed and ran
+`0.3.14 (build 06bf7ffb8ecfd855)`. Local gates: **181/181** tests, package
+**121.1 MB**, cold median **199.8 ms**. Helper floor is
+`@shing.wong/sure-wasm-helper@^0.2.0`; macOS remains deferred.
