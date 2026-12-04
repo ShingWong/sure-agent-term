@@ -453,3 +453,8 @@ installs `npm ci`, renders the installers, runs `scripts/smoke-installers.mjs`
 `curl | sh` and `irm | iex`, plus the inspect-first and `--version` /
 `--uninstall` forms. Supported assets remain `linux-x64` and `win32-x64`;
 macOS is not built.
+
+Released 2026-12-04 as `v0.3.14` (Release **47427796145**). The publish job
+generated both installers, loopback-installed the Linux payload and verified
+`0.3.14 (build 06bf7ffb8ecfd855)` before upload; live `curl | sh` repeats that
+check. macOS remains deferred.

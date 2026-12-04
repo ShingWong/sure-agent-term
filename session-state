@@ -876,3 +876,5 @@ Live `curl .../install.sh | sh -s -- --dir <tmp>` installed and ran
 `0.3.14 (build 06bf7ffb8ecfd855)`. Local gates: **181/181** tests, package
 **121.1 MB**, cold median **199.8 ms**. Helper floor is
 `@shing.wong/sure-wasm-helper@^0.2.0`; macOS remains deferred.
+Release 47427796145 published install.sh/install.ps1; the first docs-only
+follow-up tripped the currency gate (session-state without plan), fixed here.
