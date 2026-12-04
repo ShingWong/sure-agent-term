@@ -440,3 +440,16 @@ failed job. A verification review then found the new E2E containment check
 measured after the dialog was hidden (zero-height boxes); it now measures
 while open, asserts positive heights, and the source-order unit test checks
 every `min-height: 0` occurrence. Docs head at the release record: `13e74a3`.
+
+### One-command installers 2026-12-04 (v0.3.14)
+
+`@shing.wong/sure-wasm-helper@0.2.0` adds `./installer` and `./manifest`.
+`scripts/release-manifest.mjs` and `scripts/merge-release-manifests.mjs` are now
+thin delegates; `scripts/generate-installers.mjs` renders `dist/install.sh` and
+`dist/install.ps1` for `ShingWong/sure-agent-term`. The release `publish` job
+installs `npm ci`, renders the installers, runs `scripts/smoke-installers.mjs`
+(loopback manifest, then the installed binary's `--version`) and uploads
+`install.sh`, `install.ps1`, both payloads and `latest.json`. README documents
+`curl | sh` and `irm | iex`, plus the inspect-first and `--version` /
+`--uninstall` forms. Supported assets remain `linux-x64` and `win32-x64`;
+macOS is not built.

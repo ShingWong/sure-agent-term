@@ -1,6 +1,6 @@
 {
   "name": "sure-agent-term",
-  "version": "0.3.13",
+  "version": "0.3.14",
   "private": true,
   "description": "Headless WASM terminal core, host, CLI and CRT console UI",
   "type": "module",
@@ -21,14 +21,16 @@
     "package": "node scripts/package.mjs",
     "release:manifest": "node scripts/release-manifest.mjs",
     "smoke:package": "node scripts/smoke-packaged.mjs",
-    "release:merge": "node scripts/merge-release-manifests.mjs"
+    "release:merge": "node scripts/merge-release-manifests.mjs",
+    "release:installers": "node scripts/generate-installers.mjs",
+    "release:smoke-installers": "node scripts/smoke-installers.mjs"
   },
   "dependencies": {
     "@shing.wong/sure-document": "^0.1.0",
     "@shing.wong/sure-factor": "^0.6.4",
     "@shing.wong/sure-state": "^0.1.10",
     "@shing.wong/sure-ui": "^0.3.10",
-    "@shing.wong/sure-wasm-helper": "^0.1.4",
+    "@shing.wong/sure-wasm-helper": "^0.2.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "node-pty": "^1.1.0",

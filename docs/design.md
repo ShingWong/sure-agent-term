@@ -514,9 +514,9 @@ network. The running version is `TERM_VERSION` and the build is
   when updates are disabled it returns `E_UPDATE_CONFIG` inside a 200 response.
 - `.github/workflows/release.yml` builds the Linux x64 and Windows x64
   binaries, generates a manifest fragment from each binary's own build stamp,
-  merges them into `latest.json`, and publishes all three. Asset URLs in the
-  manifest are tag-specific; only the manifest itself is fetched from
-  `releases/latest`.
+  merges them into `latest.json`, renders `install.sh`/`install.ps1` through the
+  shared helper, and publishes all five. Asset URLs in the manifest are
+  tag-specific; only the manifest itself is fetched from `releases/latest`.
 - `POST /__update/download` and `POST /__update/apply` additionally require
   `x-sure-term: 1` (a header a cross-origin form cannot set) and, when an
   `Origin` is present, a loopback UI origin. A missing cookie is 401; a missing
@@ -532,7 +532,33 @@ network. The running version is `TERM_VERSION` and the build is
 `TERM_APP_NAME`, `currentBuild()` and `versionLine()`. A packaged SEA has no
 `package.json`, so the constant is authoritative at runtime; the CLI suite
 asserts it equals the root manifest version. All package manifests and the
-lockfile are 0.3.0. `--version` prints `0.3.0` or `0.3.0 (build <stamp>)`.
+lockfile share the current version. `--version` prints `<version>` or
+`<version> (build <stamp>)`.
+
+## ADR-025 — One-command installers from the shared helper
+
+**Decision.** `scripts/generate-installers.mjs` calls
+`writeInstallers({ app, repo, outDir })` from
+`@shing.wong/sure-wasm-helper/installer`; the product supplies only its
+`sure-pack.json` app and its GitHub repository. The generated `install.sh`
+(Linux) and `install.ps1` (Windows) verify SHA-256 and the declared byte size,
+stage the replacement inside the install directory, rename atomically, and
+refuse to install unverified bytes. The POSIX script uses a self-contained
+`awk` manifest parser and needs only `sh`, `awk`, `curl`/`wget` and a SHA-256
+tool; the PowerShell script supports 5.1 and 7+, uses `-UseBasicParsing` on
+5.1, and swaps a running `.exe` through `.old` with rollback.
+
+The release `publish` job installs from a local loopback manifest
+(`scripts/smoke-installers.mjs`) and runs the installed binary's `--version`
+**before** uploading the assets. Both installers are attached to every GitHub
+release alongside the two payloads and `latest.json`. The loopback exception is
+explicit: only a runtime `--manifest-url`/`-ManifestUrl` beginning with
+`http://127.0.0.1:` or `http://localhost:` drops the HTTPS-only downloader
+flags; production stays HTTPS-only, including redirects.
+
+**Scope.** macOS detection remains in `install.sh`, but no macOS artifact is
+built and macOS CI is deferred indefinitely (the owner has only an older Intel
+Mac mini and the hosted runner queue is not viable).
 
 ## ADR-025 — UI build, theme CSS and the shipped `ui/dist`
 
@@ -920,7 +946,7 @@ major bump requires a decision note and a full gate run.
 
 | Dependency | Floor |
 | --- | --- |
-| `@shing.wong/sure-wasm-helper` | `^0.1.4` |
+| `@shing.wong/sure-wasm-helper` | `^0.2.0` |
 | `@shing.wong/sure-ui` | `^0.3.10` |
 | `@shing.wong/sure-factor` | `^0.6.4` |
 | `@shing.wong/sure-state` | `^0.1.10` |

@@ -26,6 +26,35 @@ the independent security/correctness review (CSRF/Host, child env, crash paths,
 OSC 52, forms, SEA/SSH, sessions, vault, core and CLI hardening). Real
 federation and the explicit SSH host-key trust UX are M4.
 
+## Install
+
+Linux:
+
+```sh
+curl -fsSL https://github.com/ShingWong/sure-agent-term/releases/latest/download/install.sh | sh
+```
+
+Windows PowerShell:
+
+```powershell
+irm https://github.com/ShingWong/sure-agent-term/releases/latest/download/install.ps1 | iex
+```
+
+Both scripts verify the release SHA-256 (and declared size) before replacing
+anything, install to `~/.local/bin` (Windows: `%LOCALAPPDATA%\sure-agent-term\bin`),
+and print a `PATH` hint instead of editing shell dotfiles. To inspect first:
+
+```sh
+curl -fsSLO https://github.com/ShingWong/sure-agent-term/releases/latest/download/install.sh
+less install.sh
+sh install.sh
+```
+
+Flags: `sh install.sh --version v0.3.14` (or `--uninstall`); on Windows save
+`install.ps1` and run `.\install.ps1 -Version v0.3.14` / `-Uninstall`.
+Supported assets are `linux-x64` and `win32-x64`; macOS is not built in this
+milestone.
+
 ## Packages
 
 | Package | Status | Purpose |
