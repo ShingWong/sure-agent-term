@@ -1176,7 +1176,7 @@ It asserts at 390×844, 412×783 (the Android emulator's visual viewport),
 width, `scrollWidth` does not exceed the visual viewport, the theme/settings
 controls and the whole action strip stay inside it, the export popover starts
 below the menu and fits, the Settings dialog and its close button fit and the
-close button dismisses it, and `echo MOBILE_OK` reaches the active pane.
+close button dismisses it, and `printf 'MOBILE_%s\n' OK` reaches the active pane.
 
 ### Short-viewport settings containment (v0.3.13)
 
@@ -1192,3 +1192,11 @@ the settings body stays inside the dialog, and Close remains reachable. The
 same review fixed the `100vh` → `100dvh` cap on native dialogs, replaced the
 fractional-width gap between `max-width: 960px` and `min-width: 961px` with
 `(width > 960px)`, and reconciled the dependency-floor table.
+
+A verification review found the new E2E containment check itself was measured
+after `#settings-close` had hidden the overlay; a `display: none` ancestor
+collapses every descendant box to zero, so `bodyBottom <= settingsBottom + 1`
+was really `0 <= 1`. The measurement now runs while Settings is open and
+asserts both heights are positive. The source-order unit test checks every
+`min-height: 0` occurrence instead of only the last one, so the 720 px block
+cannot drift back above the base rule unnoticed.

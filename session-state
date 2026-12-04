@@ -836,3 +836,16 @@ source-order test), and MC-03 (printf marker, `100dvh`, fractional-width gate,
 dependency-floor table). Local gates before tagging: verify 179/179, E2E 19/19
 with five mobile viewports, package 121.1 MB, smoke
 `0.3.13 (build 05f6f0f459a67b53) · pty node-pty`, cold median 202.3 ms.
+
+## v0.3.13 test-guard hardening (2026-12-04)
+
+Verification review of v0.3.13 found the new E2E containment assertion was
+measured after `#settings-close` hid the overlay. Descendants of a
+`display: none` ancestor return zero boxes, so `bodyBottom <= settingsBottom + 1`
+was `0 <= 1` on every viewport and could never catch overflow. The measurement
+now runs while Settings is open and asserts both heights are positive. The
+build test now walks every `.sure-settings__layout{min-height:0}` occurrence
+instead of `lastIndexOf`, so the 720px block cannot drift above the base rule
+unnoticed. `docs/design.md` now names `printf 'MOBILE_%s\\n' OK` rather than the
+old `echo MOBILE_OK` marker. E2E is 19/19 and the build test 2/2 after the fix.
+No runtime or release changes; v0.3.13 remains the shipped version.

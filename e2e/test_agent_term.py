@@ -872,12 +872,6 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
                     close,
                     vh,
                 )
-                mobile.locator("#settings-close").click()
-                mobile.wait_for_function(
-                    "document.querySelector('#settings-overlay').hidden === true",
-                    timeout=5000,
-                )
-
                 layout = mobile.evaluate(
                     """() => {
                       const body = document.querySelector('.sure-settings__layout');
@@ -886,6 +880,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
                       const s = dialog.getBoundingClientRect();
                       return {
                         minHeight: getComputedStyle(body).minHeight,
+                        bodyHeight: b.height,
+                        settingsHeight: s.height,
                         bodyBottom: b.bottom,
                         settingsBottom: s.bottom,
                       };
@@ -893,10 +889,24 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
                 )
                 expected_min = "0px" if width <= 720 or height <= 640 else "384px"
                 assert layout["minHeight"] == expected_min, (width, height, layout)
+                # Measure while the overlay is still open: a hidden ancestor
+                # collapses every descendant box to zero and would make the
+                # containment comparison vacuously pass.
+                assert layout["bodyHeight"] > 0 and layout["settingsHeight"] > 0, (
+                    width,
+                    height,
+                    layout,
+                )
                 assert layout["bodyBottom"] <= layout["settingsBottom"] + 1, (
                     width,
                     height,
                     layout,
+                )
+
+                mobile.locator("#settings-close").click()
+                mobile.wait_for_function(
+                    "document.querySelector('#settings-overlay').hidden === true",
+                    timeout=5000,
                 )
 
                 mobile.locator(".sure-pane.is-active .sure-pane__terminal").click()

@@ -436,4 +436,7 @@ uses `@media (width > 960px)` for the action-strip gate, `100dvh` for native
 dialogs, and updates the dependency-floor table to the versions the workspace
 actually pins. Released 2026-12-03 as `v0.3.13`; the first Release run hit the
 known intermittent Linux test-startup hang and succeeded after rerunning the
-failed job. Final docs head: `13e74a3`.
+failed job. A verification review then found the new E2E containment check
+measured after the dialog was hidden (zero-height boxes); it now measures
+while open, asserts positive heights, and the source-order unit test checks
+every `min-height: 0` occurrence. Docs head at the release record: `13e74a3`.

@@ -86,14 +86,21 @@ test("build:ui emits the HTML, JS, CSS and every theme stylesheet", () => {
   );
 
   // Media queries add no specificity: the mobile settings overrides are only
-  // live if they appear after the base declarations they replace.
+  // live if they appear after the base declarations they replace. Check every
+  // min-height:0 occurrence, not just the last (max-height: 40rem) block.
   const baseLayout = appCss.indexOf(".sure-settings__layout{display:grid");
-  const zeroLayout = appCss.lastIndexOf(".sure-settings__layout{min-height:0}");
   assert.ok(baseLayout >= 0, "the base settings layout rule is missing");
-  assert.ok(
-    zeroLayout > baseLayout,
-    "the mobile min-height:0 rule must come after the base 24rem layout rule",
-  );
+  let zeroLayout = appCss.indexOf(".sure-settings__layout{min-height:0}");
+  let zeroCount = 0;
+  while (zeroLayout >= 0) {
+    assert.ok(
+      zeroLayout > baseLayout,
+      "every mobile min-height:0 rule must come after the base 24rem layout rule",
+    );
+    zeroCount += 1;
+    zeroLayout = appCss.indexOf(".sure-settings__layout{min-height:0}", zeroLayout + 1);
+  }
+  assert.ok(zeroCount >= 2, "both the width and height narrow-screen rules must exist");
 });
 
 test("generated theme CSS carries the console compact-viewport contract", () => {
