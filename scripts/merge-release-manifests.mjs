@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Merge per-platform release manifests into the single latest.json asset.
+// Merge per-platform release manifest fragments via the shared helper.
 //
 //   node scripts/merge-release-manifests.mjs --out dist/latest.json dist/latest-*.json
-//
-// Each fragment is produced by scripts/release-manifest.mjs on its own runner,
-// so this only combines the asset records and keeps the highest released time.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+
+import { mergeReleaseManifests } from "@shing.wong/sure-wasm-helper/manifest";
 
 const args = process.argv.slice(2);
 let out = "dist/latest.json";
@@ -21,6 +21,7 @@ for (let index = 0; index < args.length; index += 1) {
     index += 1;
     continue;
   }
+  if (args[index] === "--allow-loopback") continue;
   if (args[index].startsWith("--")) continue;
   files.push(args[index]);
 }
@@ -30,37 +31,19 @@ if (files.length === 0) {
   process.exit(2);
 }
 
-let version = "";
-let released = "";
-const assets = {};
-for (const file of files) {
-  const manifest = JSON.parse(readFileSync(file, "utf8"));
-  if (typeof manifest.version !== "string" || manifest.version.length === 0) {
-    console.error(`E_RELEASE_MANIFEST: ${file} has no version`);
-    process.exit(1);
-  }
-  if (version === "") version = manifest.version;
-  if (manifest.version !== version) {
-    console.error(`E_RELEASE_MANIFEST: ${file} is ${manifest.version}, expected ${version}`);
-    process.exit(1);
-  }
-  if (typeof manifest.released === "string" && manifest.released > released) {
-    released = manifest.released;
-  }
-  if (manifest.assets === null || typeof manifest.assets !== "object") {
-    console.error(`E_RELEASE_MANIFEST: ${file} has no assets`);
-    process.exit(1);
-  }
-  Object.assign(assets, manifest.assets);
-}
-
-if (Object.keys(assets).length === 0) {
-  console.error("E_RELEASE_MANIFEST: no assets in the supplied fragments");
+try {
+  const fragments = files.map((file) => JSON.parse(readFileSync(file, "utf8")));
+  const merged = mergeReleaseManifests(fragments, {
+    allowLoopback: args.includes("--allow-loopback"),
+  });
+  const target = resolve(out);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, `${JSON.stringify(merged, null, 2)}\n`);
+  console.log(
+    `release-manifest: merged ${files.length} fragment(s) · ${Object.keys(merged.assets).join(", ")}`,
+  );
+} catch (error) {
+  const code = error?.code ?? "E_RELEASE_MANIFEST";
+  console.error(`${code}: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 }
-
-const merged = { version, released, assets };
-writeFileSync(out, `${JSON.stringify(merged, null, 2)}\n`);
-console.log(
-  `release-manifest: merged ${files.length} fragment(s) · ${Object.keys(assets).join(", ")}`,
-);

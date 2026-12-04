@@ -849,3 +849,15 @@ instead of `lastIndexOf`, so the 720px block cannot drift above the base rule
 unnoticed. `docs/design.md` now names `printf 'MOBILE_%s\\n' OK` rather than the
 old `echo MOBILE_OK` marker. E2E is 19/19 and the build test 2/2 after the fix.
 No runtime or release changes; v0.3.13 remains the shipped version.
+
+## v0.3.14 installers (2026-12-04)
+
+Branch `feat/installers-0.3.14`. Consumes `@shing.wong/sure-wasm-helper@^0.2.0`
+(staged publish: the npm registry still reports 0.1.4 until the staged 0.2.0 is
+approved). `scripts/release-manifest.mjs` and `merge-release-manifests.mjs` now
+delegate to `./manifest`; `scripts/generate-installers.mjs` renders both
+installers; `scripts/smoke-installers.mjs` installs the Linux payload from a
+loopback manifest in `publish` before upload. Release assets now include
+`install.sh` and `install.ps1`. README/design/plan updated; version 0.3.14.
+Local: new `packages/cli/test/installer.test.mjs` passes (2/2), including a
+loopback install. macOS remains deferred.

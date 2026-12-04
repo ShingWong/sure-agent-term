@@ -1,22 +1,19 @@
 // SPDX-License-Identifier: MIT
-// Generate the GitHub release manifest consumed by the self-updater.
+// Generate a GitHub release manifest fragment via the shared helper.
 //
 //   node scripts/release-manifest.mjs \
 //     --binary dist/sure-agent-term-linux-x64 \
 //     --out dist/latest.json \
-//     --tag v0.3.10
+//     --tag v0.3.14
 //
-// The asset URL is tag-specific so a cached manifest can never point at a
-// different release's bytes. `build` is read from the packaged binary's own
-// `--version` line, which is the same content stamp the launcher computes at
-// startup; `--build` overrides it for a cross-built artifact that cannot run
-// on this host.
+// `build` is read from the packaged binary's own `--version` line; `--build`
+// overrides it for a cross-built artifact that cannot run on this host.
 
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { buildReleaseManifestFragment } from "@shing.wong/sure-wasm-helper/manifest";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(here, "..");
@@ -45,43 +42,30 @@ const repo = flag("repo", "ShingWong/sure-agent-term");
 const platform = flag("platform", process.platform);
 const arch = flag("arch", process.arch);
 const out = resolve(flag("out", "dist/latest.json"));
-const released = flag("released", new Date().toISOString());
 const assetName = flag("asset-name", `${pkg.name}-${platform}-${arch}`);
 
-let build = flag("build", "");
-if (build === "") {
-  const line = execFileSync(binary, ["--version"], { encoding: "utf8" }).trim();
-  const match = /\(build ([0-9a-f]+)\)/i.exec(line);
-  if (match === null) {
-    console.error(`E_RELEASE_BUILD: '${binary} --version' did not report a build stamp: ${line}`);
-    process.exit(1);
-  }
-  build = match[1];
+try {
+  const manifest = buildReleaseManifestFragment({
+    binary,
+    out,
+    version,
+    tag,
+    repo,
+    platform,
+    arch,
+    assetName,
+    build: flag("build", undefined),
+    released: flag("released", undefined),
+    url: flag("url", undefined),
+    allowLoopback: process.argv.includes("--allow-loopback"),
+  });
+  const asset = manifest.assets[`${platform}-${arch}`];
+  console.log(
+    `release-manifest: ${out.split("/").pop()} · ${version} · ${platform}-${arch} · ` +
+      `build ${asset.build ?? "?"} · ${asset.size} B · ${asset.sha256.slice(0, 12)}…`,
+  );
+} catch (error) {
+  const code = error?.code ?? "E_RELEASE_MANIFEST";
+  console.error(`${code}: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
 }
-
-const bytes = readFileSync(binary);
-const sha256 = createHash("sha256").update(bytes).digest("hex");
-const url = flag(
-  "url",
-  `https://github.com/${repo}/releases/download/${tag}/${assetName}`,
-);
-
-const manifest = {
-  version,
-  released,
-  assets: {
-    [`${platform}-${arch}`]: {
-      build,
-      url,
-      sha256,
-      size: statSync(binary).size,
-      builtAt: released,
-    },
-  },
-};
-
-writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`);
-console.log(
-  `release-manifest: ${basename(out)} · ${version} · ${platform}-${arch} · ` +
-    `build ${build} · ${manifest.assets[`${platform}-${arch}`].size} B · ${sha256.slice(0, 12)}…`,
-);
