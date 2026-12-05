@@ -32,7 +32,7 @@ Bindings fire when focus is not in a text field and no modal is open.
 
 | Binding | Scope | Action |
 | --- | --- | --- |
-| `ArrowLeft/Right/Home/End/Delete` | `.sure-tabs__strip` focused only | WAI-ARIA tablist navigation / close |
+| `ArrowLeft`, `ArrowRight`, `Home`, `End`, `Delete` | `.sure-tabs__strip` focused only | WAI-ARIA tablist navigation / close |
 | `Alt+ArrowLeft/Right/Up/Down` | Tab strip, pane headers and split dividers only (never inside `.xterm`) | Move split focus by direction |
 | Drag `.sure-split__divider` | Split chrome | Resize the split (clamped to 15–85%) |
 | `ArrowLeft/Right/Up/Down` on a divider | Split divider focused | Adjust the split ratio |
