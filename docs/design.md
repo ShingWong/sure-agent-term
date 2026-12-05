@@ -1378,4 +1378,6 @@ PID's files. A valid bearer token is checked before body/CSRF handling,
 bypasses cookie/`x-sure-term` checks for the local control channel, and is never
 accepted from a query or cookie. The complete bearer route list is in the work
 order and `server.ts`. One-shot CLI control requests send `Connection: close`
-so the process exits promptly after the response.
+so the process exits promptly after the response. A dedicated `windows-latest`
+CI job runs `windows-compat.test.mjs` and the shared control tests to lock the
+PowerShell/ComSpec default, the non-pausable queue cap and lock recovery.

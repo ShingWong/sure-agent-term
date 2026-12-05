@@ -40,6 +40,23 @@ jobs:
       - name: Cold-start gate
         run: npm run bench:cold
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # The Linux suite owns the POSIX gates. This job locks the Windows-only
+      # paths: shell resolution, the non-pausable ConPTY queue and the shared
+      # lock/runtime recovery.
+      - name: Windows compatibility
+        run: node --test --test-concurrency=1 --test-timeout=120000 packages/host-node/test/windows-compat.test.mjs packages/host-node/test/control.test.mjs
+
   e2e:
     # Playwright 1.58 bundles browsers for 24.04, not the newer default image.
     runs-on: ubuntu-24.04

@@ -82,6 +82,8 @@ export interface SessionManagerOptions {
   readonly reaper?: boolean;
   /** Test seam for the snapshot ladder; production uses 4 MiB. */
   readonly maxSnapshotBytes?: number;
+  /** Test seam for the non-pausable queue cap; production uses 2 MiB. */
+  readonly pendingCapBytes?: number;
 }
 
 export interface CreateSessionInput {
@@ -216,6 +218,7 @@ export class SessionManager {
   readonly #log: (message: string) => void;
   readonly #now: () => number;
   readonly #maxSnapshotBytes: number;
+  readonly #pendingCapBytes: number;
   readonly #sessions = new Map<string, SessionRecord>();
   readonly #panes = new Map<number, SessionRecord>();
   #reaper: ReturnType<typeof setInterval> | null = null;
@@ -233,6 +236,7 @@ export class SessionManager {
     this.#log = options.log ?? (() => {});
     this.#now = options.now ?? Date.now;
     this.#maxSnapshotBytes = options.maxSnapshotBytes ?? MAX_SNAPSHOT_RAW_BYTES;
+    this.#pendingCapBytes = options.pendingCapBytes ?? PENDING_CAP_BYTES;
     if (options.reaper !== false) {
       this.#reaper = setInterval(() => this.sweep(), 60_000);
       this.#reaper.unref?.();
@@ -488,8 +492,8 @@ export class SessionManager {
     if (session.barrierActive) {
       session.pendingPostBarrier.push(Buffer.from(bytes));
       session.pendingPostBarrierBytes += bytes.length;
-      if (session.pendingPostBarrierBytes > PENDING_CAP_BYTES) {
-        let excess = session.pendingPostBarrierBytes - PENDING_CAP_BYTES;
+      if (session.pendingPostBarrierBytes > this.#pendingCapBytes) {
+        let excess = session.pendingPostBarrierBytes - this.#pendingCapBytes;
         while (excess > 0 && session.pendingPostBarrier.length > 0) {
           const dropped = session.pendingPostBarrier.shift()!;
           session.pendingPostBarrierBytes -= dropped.length;
@@ -510,8 +514,8 @@ export class SessionManager {
   #queueBackpressure(session: SessionRecord, bytes: Buffer): void {
     session.pendingBackpressure.push(Buffer.from(bytes));
     session.pendingBackpressureBytes += bytes.length;
-    if (session.pendingBackpressureBytes > PENDING_CAP_BYTES) {
-      let excess = session.pendingBackpressureBytes - PENDING_CAP_BYTES;
+    if (session.pendingBackpressureBytes > this.#pendingCapBytes) {
+      let excess = session.pendingBackpressureBytes - this.#pendingCapBytes;
       while (excess > 0 && session.pendingBackpressure.length > 0) {
         const dropped = session.pendingBackpressure.shift()!;
         session.pendingBackpressureBytes -= dropped.length;
