@@ -20,6 +20,8 @@ Public contract and design record for `@shing.wong/sure-agent-term`.
   committed M3 scope (including M3c) are delivered; M4 is next.
 - [Mobile console plan](plan-mobile-console.md) — approved v0.3.12 work:
   `sure-ui@0.3.10` compact toolbar wrap plus terminal CSS/E2E.
+- [Phase 0 spike](phase0-spike.md) — headless emulator, backpressure,
+  snapshot-barrier, tmux and SEA measurements; **GO** for Order 2.
 - [Browser matrix](../e2e/README.md) — install, `PYTHONPATH`, the pinned CI
   checkout, the seams and the exact assertions.
 - [Session state](../session-state) — phase, decisions, commands and results.
