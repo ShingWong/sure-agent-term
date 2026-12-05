@@ -563,3 +563,13 @@ same-session Detach→Attach without reload, host-defaults Save round-trip, and
 the alternate-screen ANSI 409 (on the authoritative
 `/api/sessions/:id/screen?view=screen&ansi=1` route; the patch order named
 `/api/buffer`, which does not carry `view`/`ansi`).
+
+Released 2026-12-05 as `v0.4.1` (tag `9e0fea6`, Release **47570663844**,
+CI **47570663876**, Security gate **47570664704**). The Release published
+`sure-agent-term-linux-x64` (127,470,784 B, build `df1df482a09a24d8`),
+`sure-agent-term-win32-x64.exe`, `install.sh`, `install.ps1` and
+`latest.json`; the live installer reported `0.4.1 (build df1df482a09a24d8)`.
+The e2e job is 24/24; the host-defaults check was made deterministic by
+coalescing terminal renders and skipping a reload on the already-active
+settings tab. The tag was moved to include the write-sequencer and render-race
+fixes after the first CI run failed the new assertions.

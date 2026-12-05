@@ -988,5 +988,11 @@ one-host lock. Final v0.4.0 banners/tag/release stay in Order 3A.
   no reload), host-defaults Save 16→12→reopen→16, and the alternate-screen
   ANSI 409 on `/api/sessions/:id/screen?view=screen&ansi=1`.
 - Version 0.4.1, README/plan banners, `TERM_VERSION` and the server version
-  assertion updated. Pending: verify/e2e/package/cold gates, merge, tag and
-  release record.
+  assertion updated.
+- Released `v0.4.1` (tag `9e0fea6`, Release **47570663844**, CI
+  **47570663876**, Security gate **47570664704**); 241/241 unit, 24/24 e2e,
+  package smoke and cold median **218.0 ms**. The live installer reported
+  `0.4.1 (build df1df482a09a24d8)`. The first CI attempt failed the new
+  host-defaults assertion; terminal renders are now coalesced and an active
+  settings tab does not reload, and the tag was moved to include the
+  write-sequencer fix.
