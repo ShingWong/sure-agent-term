@@ -14,7 +14,7 @@
   "scripts": {
     "build": "npm run build --workspace @shing.wong/sure-agent-term-core && npm run build --workspace @shing.wong/sure-agent-term-host-node && npm run build --workspace @shing.wong/sure-agent-term-cli && npm run build:ui",
     "build:ui": "node scripts/build-ui.mjs",
-    "test": "node --test --test-concurrency=1 packages/core/test/*.test.mjs packages/host-node/test/*.test.mjs packages/cli/test/*.test.mjs ui/test/*.test.mjs",
+    "test": "node --test --test-concurrency=1 --test-timeout=120000 --test-force-exit packages/core/test/*.test.mjs packages/host-node/test/*.test.mjs packages/cli/test/*.test.mjs ui/test/*.test.mjs",
     "verify": "npm run build && npm test && npm run verify:docs",
     "verify:docs": "node scripts/verify-docs.mjs",
     "bench:cold": "node scripts/bench-cold.mjs",

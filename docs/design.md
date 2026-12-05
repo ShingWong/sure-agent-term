@@ -1288,4 +1288,8 @@ rewrites `Host`. Single-port is the only supported reverse-proxy mode. See
 ADR-016 and ADR-018 for the Host/Origin rules and the non-`Secure` cookie
 limitation. `scripts/verify-docs.mjs` now also pins the README and plan status
 banners to the `package.json` version, so a stale release banner fails
-`npm run verify` instead of reaching review.
+`npm run verify` instead of reaching review. The test script adds
+`--test-timeout=120000 --test-force-exit` because this repository has seen the
+known intermittent Linux teardown hang: a file whose tests pass but leaves an
+active handle could keep `node --test` waiting indefinitely. A real test hang
+now fails in two minutes and a leaked handle cannot stall the run.

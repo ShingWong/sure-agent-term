@@ -483,4 +483,6 @@ stays non-`Secure` because `X-Forwarded-Proto` is deliberately untrusted.
 The host/CLI/UI suites, cold bench, SEA smoke and E2E runner all default to
 single-port. The new tests cover the missing/foreign Host and non-`/` upgrade
 paths, the reverse-proxy and forwarded-port flows, explicit dual-port mode and
-the CLI collision error.
+the CLI collision error. The test script now passes
+`--test-timeout=120000 --test-force-exit` so the intermittent Linux teardown
+hang fails fast instead of consuming a release build's whole timeout.
