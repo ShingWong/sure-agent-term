@@ -50,8 +50,8 @@ less install.sh
 sh install.sh
 ```
 
-Flags: `sh install.sh --version v0.3.14` (or `--uninstall`); on Windows save
-`install.ps1` and run `.\install.ps1 -Version v0.3.14` / `-Uninstall`.
+Flags: `sh install.sh --version v0.3.15` (or `--uninstall`); on Windows save
+`install.ps1` and run `.\install.ps1 -Version v0.3.15` / `-Uninstall`.
 Supported assets are `linux-x64` and `win32-x64`; macOS is not built in this
 milestone.
 
@@ -97,7 +97,7 @@ Then:
 
 ```bash
 node packages/cli/dist/index.js doctor
-node packages/cli/dist/index.js serve --ui --port 8788 --relay-port 8797
+node packages/cli/dist/index.js serve --ui --port 8788
 node packages/cli/dist/index.js host add local --kind local
 node packages/cli/dist/index.js host test local
 node packages/cli/dist/index.js host connect local
@@ -105,8 +105,8 @@ node packages/cli/dist/index.js --agent '{"command":"doctor"}'
 ```
 
 The cold-start gate packages the real CLI with `sure-pack`, runs it five times
-with `--no-open --port 0 --relay-port 0`, requires a first response body over
-1 KiB and a median at or below 350 ms. The budget is never adjusted silently.
+with `--no-open --port 0`, requires a first response body over 1 KiB and a
+median at or below 350 ms. The budget is never adjusted silently.
 
 ## Packaging and updates
 

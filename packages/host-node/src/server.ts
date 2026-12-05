@@ -40,7 +40,6 @@ import { TERM_VERSION, currentBuild } from "./version.js";
 
 const COOKIE_NAME = "sure_term_session";
 const DEFAULT_UI_PORT = 8798;
-const DEFAULT_RELAY_PORT = 8797;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_PENDING_LINE_BYTES = 1024 * 1024;
 const MAX_PANES = 255;
@@ -67,7 +66,8 @@ export interface HostServerOptions {
   /** Static UI directory. Required; tests use a temporary fixture. */
   uiDir: string;
   port?: number;
-  relayPort?: number;
+  /** `false` (the default) shares `port`; a number opts into a second relay port. */
+  relayPort?: number | false;
   host?: string;
   noOpen?: boolean;
   auth?: TermAuth;
@@ -361,6 +361,18 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     throw new TermError("E_HOST_BIND", "uiDir is required", { status: 500 });
   }
   const bindHost = requireLoopbackHost(options.host ?? "127.0.0.1");
+  const requestedUiPort = options.port ?? DEFAULT_UI_PORT;
+  if (
+    typeof options.relayPort === "number" &&
+    options.relayPort !== 0 &&
+    options.relayPort === requestedUiPort
+  ) {
+    throw new TermError(
+      "E_HOST_BIND",
+      "relayPort must differ from port; omit relayPort for single-port mode",
+      { status: 500 },
+    );
+  }
   const log = options.log ?? (() => {});
   const ownsStore = options.store === undefined;
   const store = options.store ?? new TermStore({ home: options.home });
@@ -376,12 +388,21 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   const extraOrigins = (process.env.SURE_TERM_ALLOWED_ORIGINS ?? "")
     .split(",")
     .map((value) => value.trim())
-    .filter((value) => value.length > 0);
+    .filter((value) => value.length > 0)
+    .map((value) => {
+      // Normalise once so the Host, Origin and WebSocket checks share one list.
+      try {
+        return new URL(value).origin;
+      } catch {
+        return value;
+      }
+    });
   for (const origin of extraOrigins) allowedOrigins.add(origin);
 
   const usedPaneIds = new Set<number>();
   const vaultFailures = { count: 0, until: 0 };
-  let uiPort = options.port ?? DEFAULT_UI_PORT;
+  let uiPort = requestedUiPort;
+  let relayPort: number = typeof options.relayPort === "number" ? options.relayPort : uiPort;
   let codec: CoreBridge | null = null;
   let codecPending: Promise<CoreBridge> | null = null;
   let shutdown: (() => Promise<void>) | null = null;
@@ -743,11 +764,33 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     ]);
     for (const origin of extraOrigins) {
       try {
-        hosts.add(new URL(origin).host.toLowerCase());
+        const parsed = new URL(origin);
+        hosts.add(parsed.host.toLowerCase());
+        // A proxy may preserve an explicit default port (`:443` / `:80`) even
+        // though `new URL(origin).host` omits it.
+        if (parsed.port === "") {
+          hosts.add(
+            `${parsed.hostname.toLowerCase()}:${parsed.protocol === "https:" ? "443" : "80"}`,
+          );
+        }
       } catch {
         // An invalid extra origin is ignored for Host matching; the Origin
-        // check still compares the raw entry and will reject it.
+        // check still compares the normalized entry and will reject it.
       }
+    }
+    return hosts;
+  };
+
+  /**
+   * The relay shares the UI listener by default, so its Host allow-list is the
+   * UI's. Explicit dual-port mode also accepts the loopback relay-port hosts.
+   */
+  const allowedWsHosts = (): Set<string> => {
+    const hosts = allowedHosts();
+    if (relayPort !== uiPort) {
+      hosts.add(`127.0.0.1:${relayPort}`);
+      hosts.add(`localhost:${relayPort}`);
+      hosts.add(`[::1]:${relayPort}`);
     }
     return hosts;
   };
@@ -1352,8 +1395,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       appName: "sure-agent-term",
       uiDir: options.uiDir,
       host: bindHost,
-      port: options.port ?? DEFAULT_UI_PORT,
-      relayPort: options.relayPort ?? DEFAULT_RELAY_PORT,
+      port: requestedUiPort,
+      relayPort: options.relayPort ?? false,
       noOpen: options.noOpen ?? true,
       maxFrameBytes: options.maxFrameBytes,
       log,
@@ -1366,6 +1409,19 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         }
       },
       onWsUpgrade: async (req) => {
+        let upgradePath: string;
+        try {
+          upgradePath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        } catch {
+          return { reject: true, status: 400, reason: "invalid upgrade url" };
+        }
+        if (upgradePath !== "/") {
+          return { reject: true, status: 404, reason: "relay path not found" };
+        }
+        const hostHeader = req.headers.host;
+        if (typeof hostHeader !== "string" || !allowedWsHosts().has(hostHeader.toLowerCase())) {
+          return { reject: true, status: 403, reason: "host not allowed" };
+        }
         const origin = req.headers.origin;
         const allowed = [
           `http://127.0.0.1:${uiPort}`,
@@ -1555,7 +1611,10 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     });
   }
 
+  // `startHostServer` resolves only after both bound ports are recorded, so
+  // the request handlers above never observe the pre-bind placeholder values.
   uiPort = host.uiPort;
+  relayPort = host.relayPort;
 
   let closed = false;
   const closeAll = async (): Promise<void> => {

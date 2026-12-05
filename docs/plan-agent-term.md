@@ -458,3 +458,29 @@ Released 2026-12-04 as `v0.3.14` (Release **47427796145**). The publish job
 generated both installers, loopback-installed the Linux payload and verified
 `0.3.14 (build 06bf7ffb8ecfd855)` before upload; live `curl | sh` repeats that
 check. macOS remains deferred.
+
+### Single-port relay by default 2026-12-04 (v0.3.15)
+
+`serve --ui` now runs the HTTP API/UI and the WebSocket relay on one listener
+(`--port`, 8798 by default) through the helper's existing `relayPort: false`
+mode. `--relay-port <n>` remains the explicit dual-port opt-in, and
+`--port N --relay-port N` is rejected as `E_CLI_USAGE` (the host also throws
+`E_HOST_BIND`). The UI's `relayWebSocketUrl` compares the relay and UI ports,
+copies `location.host` in single-port mode (clearing the port first so `:8798`
+never sticks on a proxy's `:443`) and keeps the relay port in dual-port mode.
+
+Host and Origin checks are now shared and strict: normalized
+`SURE_TERM_ALLOWED_ORIGINS` entries seed the Host and Origin lists, configured
+origins add their explicit `:443`/`:80` Host variants, and WebSocket upgrades
+are accepted only on `/` with an allow-listed Host and Origin. Same-port
+tunnels (`ssh -L 8798`, `adb reverse tcp:8798 tcp:8798`) need no configuration;
+`ssh -L 9000:127.0.0.1:8798` needs
+`SURE_TERM_ALLOWED_ORIGINS=http://127.0.0.1:9000`; HTTPS reverse proxies always
+need `SURE_TERM_ALLOWED_ORIGINS=https://<host>` even when they rewrite `Host`.
+Dual-port behind a public proxy remains out of scope, and the session cookie
+stays non-`Secure` because `X-Forwarded-Proto` is deliberately untrusted.
+
+The host/CLI/UI suites, cold bench, SEA smoke and E2E runner all default to
+single-port. The new tests cover the missing/foreign Host and non-`/` upgrade
+paths, the reverse-proxy and forwarded-port flows, explicit dual-port mode and
+the CLI collision error.

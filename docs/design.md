@@ -309,11 +309,35 @@ adapter in M4.
 ## ADR-016 — Server API is a loopback JSON surface
 
 **Decision.** `startHostServer` composes `createLoopbackHost` with an
-`onHttp` router. The UI is served from `uiDir` at the UI port; the binary relay
-runs on `relayPort` (8797 by default) and the UI listens on `port` (8798 by
-default). Both bind `127.0.0.1` unless `host` is overridden, and a non-loopback
-bind is an explicit caller decision that already requires its own network
-policy.
+`onHttp` router. From v0.3.15 the UI and the binary relay share one listener:
+`port` (8798 by default), and `createLoopbackHost` runs in `relayPort: false`
+single-port mode, so `host.relayPort === host.uiPort` and
+`host.relayUrl === ws://<host>:<uiPort>/`. A numeric `relayPort` (the CLI's
+`--relay-port <n>`) is the explicit dual-port opt-in; a number equal to `port`
+is `E_HOST_BIND`, and the CLI rejects it as `E_CLI_USAGE`. The listener binds
+`127.0.0.1` unless `host` is overridden, and a non-loopback bind is an explicit
+caller decision that already requires its own network policy.
+
+**Host header.** Every `/api/*` and `/__*` request—and every WebSocket
+upgrade—must carry a `Host` in the allow-list: `127.0.0.1:<uiPort>`,
+`localhost:<uiPort>`, `[::1]:<uiPort>`, plus each normalized
+`SURE_TERM_ALLOWED_ORIGINS` entry's `host` and, when that entry omits a port,
+its explicit default (`:443` for `https`, `:80` for `http`). A missing or
+foreign Host is 403; Node's HTTP/1.1 parser itself answers 400 before the
+router when `Host` is absent.
+
+**Tunnels and proxies.**
+
+- Same-port tunnels (`ssh -L 8798:127.0.0.1:8798`,
+  `adb reverse tcp:8798 tcp:8798`) need no extra configuration.
+- A different local port (`ssh -L 9000:127.0.0.1:8798`) works only with
+  `SURE_TERM_ALLOWED_ORIGINS=http://127.0.0.1:9000`; that entry admits both its
+  `Origin` and `Host`.
+- An HTTPS reverse proxy (`https://term.example.ts.net`) always requires
+  `SURE_TERM_ALLOWED_ORIGINS=https://term.example.ts.net`. Rewriting `Host` to
+  `127.0.0.1:8798` satisfies the Host check but not the browser's Origin.
+- Single-port is the only supported reverse-proxy mode; dual-port behind a
+  public proxy is out of scope.
 
 Routes (all under the UI port):
 
@@ -374,8 +398,22 @@ parameter, and there is no "null" origin exception.
 ## ADR-018 — WebSocket relay protocol and the 409 fence
 
 **Decision.** The relay is the helper's WebSocket server; the host supplies
-`onWsUpgrade`, `onWsMessage` and `onWsClose`. Client-to-server frames are JSON
-text only:
+`onWsUpgrade`, `onWsMessage` and `onWsClose`. In single-port mode the helper
+attaches upgrades to the UI listener, but the host's `onWsUpgrade` still
+decides. An upgrade is accepted only on `/` (any other path is 404), with an
+allow-listed `Host` (403 otherwise), an allow-listed `Origin` (403) and a valid
+session cookie (401). The Host allow-list is the HTTP one; explicit dual-port
+mode additionally accepts
+`127.0.0.1|localhost|[::1]:<relayPort>`. An upgrade without `Host` is rejected
+defensively with 403, although HTTP/1.1 without Host never reaches the handler
+because Node's parser answers 400 first.
+
+Dual-port behind a public reverse proxy is not supported. The session cookie
+stays `HttpOnly; SameSite=Lax` without `Secure`; the host deliberately does not
+trust `X-Forwarded-Proto`, so direct `http://127.0.0.1` keeps working and an
+HTTPS proxy must be treated as the trusted boundary.
+
+Client-to-server frames are JSON text only:
 
 ```text
 {type:"hello"}
@@ -496,7 +534,7 @@ source entry has no shebang (the launcher prelude is prepended); `tsc` produces
 npm's bin shim.
 
 The shared packager rewrites only the zero-argument launch. The CLI itself maps
-a flag-only launch (`--no-open --port 0 --relay-port 0`) to `serve --ui`, which
+a flag-only launch (`--no-open --port 0`) to `serve --ui`, which
 is the shape the bench and the packed launcher use.
 
 ## ADR-023 — Update boundary: GitHub latest release by default
@@ -618,6 +656,15 @@ bound to that socket and no other.
 - Unexpected socket close marks panes disconnected, reconnects with bounded
   backoff (0.5, 1, 2, 4, then 8 seconds) and reallocates local panes after the
   new `status` greeting. Logout and unload stop the loop.
+
+**Relay URL.** `relayWebSocketUrl(relayUrl, location, uiUrl)` compares the
+effective ports. When the relay shares the UI port it clears the URL port
+first (so `:8798` never sticks on a proxy's `:443`), copies `location.host`,
+and upgrades `ws:`/`wss:` from `location.protocol`. In dual-port mode it only
+replaces the hostname and keeps the relay's own port. A malformed `uiUrl`
+falls back to the dual-port path instead of throwing. This is what makes
+`https://term.example.ts.net` produce `wss://term.example.ts.net/` and
+`ssh -L 9000` produce `ws://127.0.0.1:9000/`.
 
 **Panes and toolbar.** `.sure-pane-grid` uses `data-layout="1x1|2x1|2x2"` and
 M3a actually creates/closes 1, 2 or 4 panes, each with its own xterm, FIT addon
@@ -792,7 +839,7 @@ download path or a digest.
 and `HOME`, starts a loopback mock release manifest, then runs the real CLI:
 
 ```bash
-node packages/cli/dist/index.js serve --ui --port 0 --relay-port 0 --no-open
+node packages/cli/dist/index.js serve --ui --port 0 --no-open
 ```
 
 The UI and relay URLs are parsed from the host's stdout; readiness is the
@@ -1226,3 +1273,17 @@ was really `0 <= 1`. The measurement now runs while Settings is open and
 asserts both heights are positive. The source-order unit test checks every
 `min-height: 0` occurrence instead of only the last one, so the 720 px block
 cannot drift back above the base rule unnoticed.
+
+### Single-port relay by default (v0.3.15)
+
+`serve --ui` now serves the API/UI and the WebSocket relay on `--port` (8798)
+by default; `--relay-port <n>` is an explicit dual-port opt-in and a colliding
+value is a usage error. Same-port tunnels (`ssh -L 8798`,
+`adb reverse tcp:8798 tcp:8798`) need no configuration. A different local port
+(`ssh -L 9000:127.0.0.1:8798`) needs
+`SURE_TERM_ALLOWED_ORIGINS=http://127.0.0.1:9000`; an HTTPS reverse proxy
+(`https://term.example.ts.net`) always needs
+`SURE_TERM_ALLOWED_ORIGINS=https://term.example.ts.net`, even when the proxy
+rewrites `Host`. Single-port is the only supported reverse-proxy mode. See
+ADR-016 and ADR-018 for the Host/Origin rules and the non-`Secure` cookie
+limitation.

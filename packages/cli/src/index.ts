@@ -53,7 +53,10 @@ commands:
   serve --ui [--port <n>] [--relay-port <n>] [--host <addr>]
              [--ui-dir <path>] [--no-open]
                                            serve the M3a console shell and the
-                                           binary WebSocket relay (loopback)
+                                           binary WebSocket relay (loopback).
+                                           The relay shares --port by default;
+                                           --relay-port <n> opts into a
+                                           separate relay port.
   host add <name> [--kind local|ssh] [--address <addr>]
                   [--port <n>] [--username <user>]
   host list                                list configured hosts
@@ -470,7 +473,11 @@ async function serve(flags: Flags, ctx: Context): Promise<void> {
   }
   if (!bool(flags, "ui")) failUsage("serve needs --ui (the M3a console shell and relay)");
   const port = portOf(flags, "port", 8798);
-  const relayPort = portOf(flags, "relay-port", 8797);
+  const relayPort =
+    str(flags, "relay-port") === undefined ? false : portOf(flags, "relay-port", 0);
+  if (relayPort !== false && relayPort !== 0 && relayPort === port) {
+    failUsage("--relay-port must differ from --port (omit --relay-port for single-port mode)");
+  }
   const host = str(flags, "host") ?? "127.0.0.1";
   const uiDir = resolveUiDir(flags, ctx.env);
   if (!existsSync(join(uiDir, "index.html"))) {

@@ -259,6 +259,74 @@ test("serve --ui publishes the M3a console shell and the relay URL", async (t) =
   const home = tempDir(t, "sure-term-cli-");
   const child = spawn(
     process.execPath,
+    [CLI, "serve", "--ui", "--port", "0", "--no-open"],
+    {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        SURE_TERM_HOME: home,
+        SURE_TERM_UPDATE_URL: "",
+        SURE_TERM_BUILD: "",
+        SURE_TERM_CORE_WASM: "",
+        SURE_TERM_UI_DIR: "",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  t.after(() => {
+    if (child.exitCode === null) child.kill("SIGKILL");
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const urls = await new Promise((resolvePromise, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no UI/relay URL. stdout=${stdout} stderr=${stderr}`)), 15000);
+    const check = () => {
+      const ui = /UI on (http:\/\/127\.0\.0\.1:\d+)\//.exec(stdout);
+      const relay = /relay on (ws:\/\/127\.0\.0\.1:\d+)\//.exec(stdout);
+      if (ui && relay) {
+        clearTimeout(timer);
+        resolvePromise({ ui: ui[1], relay: relay[1] });
+      }
+    };
+    child.stdout.on("data", check);
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`serve exited early with ${code}: ${stderr}`));
+    });
+  });
+  t.after(() => {
+    if (child.exitCode === null) child.kill("SIGTERM");
+  });
+  assert.equal(new URL(urls.ui).port, new URL(urls.relay).port);
+  const url = urls.ui;
+  const page = await fetch(`${url}/`);
+  const body = await page.text();
+  assert.equal(page.status, 200);
+  assert.ok(Buffer.byteLength(body) > 1024, `console page was ${Buffer.byteLength(body)} bytes`);
+  assert.match(body, /sure-console/);
+  assert.match(body, /id="login-form"/);
+  assert.match(body, /\/api\/health/);
+  const health = await fetch(`${url}/api/health`);
+  assert.equal(health.status, 200);
+  assert.equal((await health.json()).name, "sure-agent-term");
+
+  const exited = new Promise((resolvePromise) => child.once("exit", (code) => resolvePromise(code)));
+  child.kill("SIGTERM");
+  assert.equal(await exited, 0);
+});
+
+test("serve --ui --relay-port 0 opts into a separate relay port", async (t) => {
+  const home = tempDir(t, "sure-term-cli-");
+  const child = spawn(
+    process.execPath,
     [CLI, "serve", "--ui", "--port", "0", "--relay-port", "0", "--no-open"],
     {
       cwd: ROOT,
@@ -286,15 +354,17 @@ test("serve --ui publishes the M3a console shell and the relay URL", async (t) =
   child.stderr.on("data", (chunk) => {
     stderr += chunk;
   });
-  const url = await new Promise((resolvePromise, reject) => {
-    const timer = setTimeout(() => reject(new Error(`no UI URL. stdout=${stdout} stderr=${stderr}`)), 15000);
-    child.stdout.on("data", () => {
-      const match = /UI on (http:\/\/127\.0\.0\.1:\d+)\//.exec(stdout);
-      if (match) {
+  const urls = await new Promise((resolvePromise, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no UI/relay URL. stdout=${stdout} stderr=${stderr}`)), 15000);
+    const check = () => {
+      const ui = /UI on (http:\/\/127\.0\.0\.1:\d+)\//.exec(stdout);
+      const relay = /relay on (ws:\/\/127\.0\.0\.1:\d+)\//.exec(stdout);
+      if (ui && relay) {
         clearTimeout(timer);
-        resolvePromise(match[1]);
+        resolvePromise({ ui: ui[1], relay: relay[1] });
       }
-    });
+    };
+    child.stdout.on("data", check);
     child.once("exit", (code) => {
       clearTimeout(timer);
       reject(new Error(`serve exited early with ${code}: ${stderr}`));
@@ -303,20 +373,25 @@ test("serve --ui publishes the M3a console shell and the relay URL", async (t) =
   t.after(() => {
     if (child.exitCode === null) child.kill("SIGTERM");
   });
-  const page = await fetch(`${url}/`);
-  const body = await page.text();
-  assert.equal(page.status, 200);
-  assert.ok(Buffer.byteLength(body) > 1024, `console page was ${Buffer.byteLength(body)} bytes`);
-  assert.match(body, /sure-console/);
-  assert.match(body, /id="login-form"/);
-  assert.match(body, /\/api\/health/);
-  const health = await fetch(`${url}/api/health`);
-  assert.equal(health.status, 200);
-  assert.equal((await health.json()).name, "sure-agent-term");
+  assert.notEqual(new URL(urls.ui).port, new URL(urls.relay).port);
 
   const exited = new Promise((resolvePromise) => child.once("exit", (code) => resolvePromise(code)));
   child.kill("SIGTERM");
   assert.equal(await exited, 0);
+});
+
+test("serve rejects a colliding --relay-port", (t) => {
+  const result = run(t, [
+    "serve",
+    "--ui",
+    "--port",
+    "8798",
+    "--relay-port",
+    "8798",
+    "--no-open",
+  ]);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /--relay-port.*must differ/i);
 });
 
 test("--agent rejects unknown commands and malformed envelopes as JSON", (t) => {

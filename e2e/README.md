@@ -12,7 +12,7 @@ python3 e2e/run_tests.py
 The runner starts the CLI exactly as the release does:
 
 ```bash
-node packages/cli/dist/index.js serve --ui --port 0 --relay-port 0 --no-open
+node packages/cli/dist/index.js serve --ui --port 0 --no-open
 ```
 
 with a throw-away `SURE_TERM_HOME`, a throw-away `HOME` (so updater downloads

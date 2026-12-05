@@ -182,14 +182,69 @@ export function planPaneChange(currentCount: number, targetCount: number): PaneC
  * port instead of the configured `127.0.0.1` literal. The Origin stays the UI
  * origin and the server's allow-list does the rest.
  */
+export interface BrowserLocationLike {
+  readonly protocol?: string;
+  readonly host?: string;
+  readonly hostname?: string;
+  readonly port?: string;
+}
+
+function effectivePort(url: URL): string {
+  if (url.port.length > 0) return url.port;
+  if (url.protocol === "https:" || url.protocol === "wss:") return "443";
+  if (url.protocol === "http:" || url.protocol === "ws:") return "80";
+  return "";
+}
+
+function hostnameFromLocation(location: BrowserLocationLike): string {
+  if (typeof location.hostname === "string" && location.hostname.length > 0) {
+    return location.hostname;
+  }
+  if (typeof location.host === "string" && location.host.length > 0) {
+    try {
+      return new URL(`http://${location.host}`).hostname;
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
 export function relayWebSocketUrl(
   relayUrl: string,
-  location: { readonly hostname?: string; readonly protocol?: string },
+  location: BrowserLocationLike,
+  uiUrl?: string,
 ): string {
   const url = new URL(relayUrl);
-  if (typeof location.hostname === "string" && location.hostname.length > 0) {
-    url.hostname = location.hostname;
+  let samePort = false;
+  if (typeof uiUrl === "string" && uiUrl.length > 0) {
+    try {
+      samePort = effectivePort(url) === effectivePort(new URL(uiUrl));
+    } catch {
+      samePort = false;
+    }
   }
+
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+
+  if (samePort) {
+    // WHATWG URL spec: assigning `url.host` without a port does NOT clear an
+    // existing `url.port`. Clear `url.port` first so `:8798` does not stick on `:443`.
+    url.port = "";
+    if (typeof location.host === "string" && location.host.length > 0) {
+      url.host = location.host;
+    } else {
+      const hostname = hostnameFromLocation(location);
+      if (hostname.length > 0) {
+        url.hostname = hostname;
+        if (typeof location.port === "string" && location.port.length > 0) {
+          url.port = location.port;
+        }
+      }
+    }
+  } else {
+    const hostname = hostnameFromLocation(location);
+    if (hostname.length > 0) url.hostname = hostname;
+  }
   return url.toString();
 }

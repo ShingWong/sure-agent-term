@@ -98,3 +98,75 @@ test("the relay URL follows the window hostname without changing the port", () =
     "wss://localhost:8797/",
   );
 });
+
+test("a single-port relay follows the UI location including its port", () => {
+  const relayUrl = "ws://127.0.0.1:8798/";
+  const uiUrl = "http://127.0.0.1:8798/";
+
+  assert.equal(
+    relayWebSocketUrl(relayUrl, { protocol: "http:", host: "127.0.0.1:8798", hostname: "127.0.0.1", port: "8798" }, uiUrl),
+    "ws://127.0.0.1:8798/",
+  );
+  assert.equal(
+    relayWebSocketUrl(relayUrl, { protocol: "http:", host: "localhost:8798", hostname: "localhost", port: "8798" }, uiUrl),
+    "ws://localhost:8798/",
+  );
+  assert.equal(
+    relayWebSocketUrl(relayUrl, { protocol: "http:", host: "[::1]:8798", hostname: "[::1]", port: "8798" }, uiUrl),
+    "ws://[::1]:8798/",
+  );
+  // HTTPS reverse proxy on the default port: the UI port must not leak.
+  assert.equal(
+    relayWebSocketUrl(
+      relayUrl,
+      { protocol: "https:", host: "term.example.ts.net", hostname: "term.example.ts.net", port: "" },
+      uiUrl,
+    ),
+    "wss://term.example.ts.net/",
+  );
+  assert.equal(
+    relayWebSocketUrl(
+      relayUrl,
+      { protocol: "https:", host: "term.example.ts.net:8443", hostname: "term.example.ts.net", port: "8443" },
+      uiUrl,
+    ),
+    "wss://term.example.ts.net:8443/",
+  );
+  assert.equal(
+    relayWebSocketUrl(
+      relayUrl,
+      { protocol: "http:", host: "127.0.0.1:9000", hostname: "127.0.0.1", port: "9000" },
+      uiUrl,
+    ),
+    "ws://127.0.0.1:9000/",
+  );
+  // No `location.host`: the hostname+empty-port fallback still drops `:8798`.
+  assert.equal(
+    relayWebSocketUrl(relayUrl, { protocol: "https:", hostname: "term.example.ts.net", port: "" }, uiUrl),
+    "wss://term.example.ts.net/",
+  );
+  // A malformed uiUrl falls back to the dual-port path instead of throwing.
+  assert.equal(
+    relayWebSocketUrl("ws://127.0.0.1:8797/", { hostname: "localhost", protocol: "http:" }, "not-a-url"),
+    "ws://localhost:8797/",
+  );
+});
+
+test("a dual-port relay keeps its own port while following the hostname", () => {
+  const relayUrl = "ws://127.0.0.1:8797/";
+  const uiUrl = "http://127.0.0.1:8798/";
+
+  assert.equal(
+    relayWebSocketUrl(
+      relayUrl,
+      { protocol: "https:", host: "term.example.ts.net", hostname: "term.example.ts.net" },
+      uiUrl,
+    ),
+    "wss://term.example.ts.net:8797/",
+  );
+  // Omitting `hostname` exercises the `location.host` fallback.
+  assert.equal(
+    relayWebSocketUrl(relayUrl, { protocol: "https:", host: "term.example.ts.net:8443" }, uiUrl),
+    "wss://term.example.ts.net:8797/",
+  );
+});

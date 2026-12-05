@@ -183,7 +183,6 @@ test("/__update needs a session cookie and POST needs the CSRF header and origin
     vault: parts.vault,
     auth,
     port: 0,
-    relayPort: 0,
     noOpen: true,
     update: {
       manifestUrl: release.manifestUrl,

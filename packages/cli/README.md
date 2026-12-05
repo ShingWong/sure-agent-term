@@ -11,7 +11,7 @@ single-file SEA build. `serve --ui` now serves the M3a console shell from
 sure-agent-term --version
 sure-agent-term --help
 sure-agent-term doctor
-sure-agent-term serve --ui [--port 8798] [--relay-port 8797] [--host 127.0.0.1]
+sure-agent-term serve --ui [--port 8798] [--relay-port <n>] [--host 127.0.0.1]
 sure-agent-term host add <name> [--kind local|ssh] [--address <addr>]
 sure-agent-term host list
 sure-agent-term host remove <id|name>
@@ -32,9 +32,10 @@ printed or logged; `key list` returns names and a mask only.
 
 ## M2/M3a boundary
 
-`serve --ui` serves the M3a console shell from `ui/dist` and the binary relay.
-The shell supports local-admin login, authenticated `GET /api/config`, one relay
-socket and 1/2/4 xterm panes with themes and bounded reconnect. M3b-1 adds the
+`serve --ui` serves the M3a console shell from `ui/dist` and the binary relay
+on the same `--port` by default; `--relay-port <n>` opts into a separate relay
+port. The shell supports local-admin login, authenticated `GET /api/config`,
+one relay socket and 1/2/4 xterm panes with themes and bounded reconnect. M3b-1 adds the
 live buffer, dual clipboard and print/export; CRUD drawers, scriptlet approval
 and the updater UI are M3b-2; the full Playwright matrix is M3c. The shell does
 not claim those features.

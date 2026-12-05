@@ -1604,7 +1604,7 @@ function connect(): void {
   setLinkStatus("connecting");
   let url: string;
   try {
-    url = relayWebSocketUrl(state.config.relayUrl, window.location);
+    url = relayWebSocketUrl(state.config.relayUrl, window.location, state.config.uiUrl);
   } catch {
     setStatus("The configured relay URL is invalid.", "error");
     notify("error", "The configured relay URL is invalid.");

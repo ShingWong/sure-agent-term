@@ -878,3 +878,15 @@ Live `curl .../install.sh | sh -s -- --dir <tmp>` installed and ran
 `@shing.wong/sure-wasm-helper@^0.2.0`; macOS remains deferred.
 Release 47427796145 published install.sh/install.ps1; the first docs-only
 follow-up tripped the currency gate (session-state without plan), fixed here.
+
+## v0.3.15 single-port default (2026-12-04)
+
+`serve --ui` defaults to the helper's `relayPort: false` single-port mode;
+`--relay-port <n>` is the explicit dual-port opt-in and a collision is
+`E_CLI_USAGE`/`E_HOST_BIND`. `packages/host-node` now shares one normalized
+`SURE_TERM_ALLOWED_ORIGINS` list across the HTTP Host/Origin checks and the
+WebSocket upgrade, adds `:443`/`:80` Host variants, and accepts upgrades only
+on `/` with allowed Host and Origin. `ui/src/protocol.ts` takes `uiUrl` as a
+third argument to keep the UI port in single-port mode and drop it behind a
+default-port proxy. Tests, cold bench, SEA smoke and E2E all launch
+single-port.

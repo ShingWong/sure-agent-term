@@ -36,7 +36,10 @@ npm run build:ui   # or npm run build
   plain denial.
 - **Config:** authenticated `GET /api/config` returns `uiUrl`, `relayUrl`,
   `version`, `build` and `coreAbi`.
-- **Transport:** one WebSocket to the relay on the UI hostname. The shell sends
+- **Transport:** one WebSocket to the relay on the UI hostname. The relay shares
+  the UI port by default, so the shell opens `ws(s)://<location.host>/`; a
+  different-port tunnel or reverse proxy is followed from `location` and must be
+  admitted by `SURE_TERM_ALLOWED_ORIGINS`. The shell sends
   `{type:"hello"}`, reads `{type:"status", socket}`, then creates local panes
   with `POST /api/panes {kind:"local", cols, rows, socketId}`.
 - **Frames:** binary `0x00 <pane> <bytes>` writes to the matching xterm;

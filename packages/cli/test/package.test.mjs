@@ -87,7 +87,7 @@ test("the standalone binary runs doctor with the script PTY fallback", () => {
 
 test("a flag-only launch serves the console shell and protects /__update", async (t) => {
   const env = envFor();
-  const child = spawn(binary, ["--no-open", "--port", "0", "--relay-port", "0"], {
+  const child = spawn(binary, ["--no-open", "--port", "0"], {
     cwd: isolated,
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -144,7 +144,7 @@ test("a flag-only launch serves the console shell and protects /__update", async
 test("the standalone binary meets the cold-start budget", async () => {
   const measurement = await assertColdStart({
     binary,
-    args: ["--no-open", "--port", "0", "--relay-port", "0"],
+    args: ["--no-open", "--port", "0"],
     runs: 3,
     budgetMs: 350,
     timeoutMs: 30000,

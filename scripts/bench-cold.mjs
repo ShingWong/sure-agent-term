@@ -55,7 +55,7 @@ if (flag === -1) {
 try {
   const measurement = await assertColdStart({
     binary,
-    args: ["--no-open", "--port", "0", "--relay-port", "0"],
+    args: ["--no-open", "--port", "0"],
     runs: 5,
     budgetMs: 350,
     timeoutMs: 30000,

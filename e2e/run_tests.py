@@ -8,9 +8,10 @@ The runner owns three things and cleans them up on every path:
 2. a loopback mock release manifest/payload for Settings -> Updates;
 3. the real CLI host, started exactly as production starts it:
 
-       node packages/cli/dist/index.js serve --ui --port 0 --relay-port 0 --no-open
+       node packages/cli/dist/index.js serve --ui --port 0 --no-open
 
-The UI URL and relay URL are parsed from the host's own stdout. The browser is
+The UI URL and relay URL are parsed from the host's own stdout; the relay
+shares the UI port by default. The browser is
 created through ``sure-web-testing``'s ``BrowserManager`` (the same package the
 sure-examples chatbot uses), so ``ALLOW_EVALUATE=true`` must be set in this
 process before the manager runs an ``evaluate`` call.
@@ -38,6 +39,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -266,8 +268,6 @@ def main() -> int:
                     "--ui",
                     "--port",
                     "0",
-                    "--relay-port",
-                    "0",
                     "--no-open",
                 ],
                 cwd=ROOT,
@@ -277,6 +277,8 @@ def main() -> int:
                 start_new_session=True,
             )
         ui_url, relay_url = _wait_for_urls(log_path, host)
+        if urllib.parse.urlparse(ui_url).port != urllib.parse.urlparse(relay_url).port:
+            raise SystemExit(f"the relay did not share the UI port: {ui_url} vs {relay_url}")
         _wait_for_health(ui_url)
         print(f"e2e: UI {ui_url}")
         print(f"e2e: relay {relay_url}")

@@ -139,7 +139,6 @@ async function start(t, parts) {
     auth,
     approvals: parts.approvals,
     port: 0,
-    relayPort: 0,
     noOpen: true,
     log: (message) => parts.logs.push(message),
   });
@@ -247,10 +246,10 @@ class Client {
   }
 }
 
-function openClient(server, cookie, origin) {
+function openClient(server, cookie, origin, host) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(server.relayUrl, {
-      headers: { cookie },
+      headers: { cookie, ...(host === undefined ? {} : { host }) },
       ...(origin === undefined ? {} : { origin }),
     });
     ws.once("open", () => resolve(new Client(ws)));
@@ -274,6 +273,50 @@ function rejectedStatus(url, options) {
       // `unexpected-response` is the expected path; ignore the socket error.
     });
     setTimeout(() => reject(new Error("timed out waiting for a rejected upgrade")), 2000);
+  });
+}
+
+/** Raw HTTP request; `Host` is a forbidden header in fetch, so tests use this. */
+function rawHttp(port, path, options = {}) {
+  return new Promise((resolve, reject) => {
+    const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+    const headers = { ...options.headers };
+    if (body !== undefined) headers["content-length"] = Buffer.byteLength(body);
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        method: options.method ?? "GET",
+        setHost: options.setHost ?? true,
+        headers,
+      },
+      (response) => {
+        response.resume();
+        response.on("end", () => {
+          resolve({
+            status: response.statusCode,
+            cookie: (response.headers["set-cookie"] ?? [])[0]?.split(";")[0],
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+function rawLogin(server, host, origin) {
+  return rawHttp(Number(new URL(server.uiUrl).port), "/api/auth/login", {
+    method: "POST",
+    setHost: host !== undefined,
+    headers: {
+      ...(host === undefined ? {} : { host }),
+      ...(origin === undefined ? {} : { origin }),
+      "x-sure-term": "1",
+      "content-type": "application/json",
+    },
+    body: { email: EMAIL, password: PASSWORD },
   });
 }
 
@@ -356,7 +399,7 @@ test("config is authenticated and reports the relay, version and core ABI", asyn
   assert.equal(config.status, 200);
   assert.equal(config.json.uiUrl, server.uiUrl);
   assert.equal(config.json.relayUrl, server.relayUrl);
-  assert.equal(config.json.version, "0.3.14");
+  assert.equal(config.json.version, "0.3.15");
   assert.equal(typeof config.json.build, "string");
   assert.equal(config.json.coreAbi, 1);
   assert.equal(config.text.includes("token"), false);
@@ -374,7 +417,6 @@ test("login reports a missing local admin instead of looking like a bad password
     ssh: parts.ssh,
     auth,
     port: 0,
-    relayPort: 0,
     noOpen: true,
     log: (message) => parts.logs.push(message),
   });
@@ -775,6 +817,133 @@ test("SURE_TERM_ALLOWED_ORIGINS extends the origin allow list", async (t) => {
       origin: "http://other.example:3210",
     }),
     403,
+  );
+});
+
+test("single-port is the default: the relay shares the UI port", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  assert.equal(server.relayPort, server.uiPort);
+  assert.equal(new URL(server.relayUrl).port, String(server.uiPort));
+  assert.equal(server.relayUrl, `ws://127.0.0.1:${server.uiPort}/`);
+});
+
+test("the relay rejects missing/foreign Host headers and non-root paths", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const origin = `http://127.0.0.1:${server.uiPort}`;
+  const port = Number(new URL(server.uiUrl).port);
+
+  // Node's HTTP/1.1 parser rejects a request without Host before our upgrade
+  // handler runs; `onWsUpgrade` keeps a defensive 403 for HTTP/1.0.
+  assert.equal((await rawHttp(port, "/api/health", { setHost: false })).status, 400);
+
+  assert.equal(
+    await rejectedStatus(server.relayUrl, {
+      headers: { cookie, host: `evil.example:${port}` },
+      origin,
+    }),
+    403,
+  );
+  assert.equal(
+    await rejectedStatus(`ws://127.0.0.1:${port}/api/health`, { headers: { cookie }, origin }),
+    404,
+  );
+});
+
+test("a reverse proxy works with a normalized allowed origin", async (t) => {
+  const previous = process.env.SURE_TERM_ALLOWED_ORIGINS;
+  process.env.SURE_TERM_ALLOWED_ORIGINS = "https://term.example.ts.net/";
+  t.after(() => {
+    if (previous === undefined) delete process.env.SURE_TERM_ALLOWED_ORIGINS;
+    else process.env.SURE_TERM_ALLOWED_ORIGINS = previous;
+  });
+
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const origin = "https://term.example.ts.net";
+  const loopbackHost = `127.0.0.1:${server.uiPort}`;
+
+  // Preserved Host, explicit default-port Host, and rewritten loopback Host all
+  // pass; the trailing slash in the env var is normalized for the Origin check.
+  for (const host of ["term.example.ts.net", "term.example.ts.net:443", loopbackHost]) {
+    const logged = await rawLogin(server, host, origin);
+    assert.equal(logged.status, 200, `login with Host ${host}`);
+    assert.ok(logged.cookie, `cookie with Host ${host}`);
+    const client = await openClient(server, logged.cookie, origin, host);
+    await client.ws.close();
+  }
+
+  assert.equal((await rawLogin(server, loopbackHost, "http://127.0.0.1:9999")).status, 403);
+});
+
+test("a public Origin is rejected without SURE_TERM_ALLOWED_ORIGINS", async (t) => {
+  const previous = process.env.SURE_TERM_ALLOWED_ORIGINS;
+  delete process.env.SURE_TERM_ALLOWED_ORIGINS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.SURE_TERM_ALLOWED_ORIGINS;
+    else process.env.SURE_TERM_ALLOWED_ORIGINS = previous;
+  });
+
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const loopbackHost = `127.0.0.1:${server.uiPort}`;
+  assert.equal((await rawLogin(server, loopbackHost, "https://term.example.ts.net")).status, 403);
+});
+
+test("a different local port works when admitted by SURE_TERM_ALLOWED_ORIGINS", async (t) => {
+  const previous = process.env.SURE_TERM_ALLOWED_ORIGINS;
+  process.env.SURE_TERM_ALLOWED_ORIGINS = "http://127.0.0.1:9000";
+  t.after(() => {
+    if (previous === undefined) delete process.env.SURE_TERM_ALLOWED_ORIGINS;
+    else process.env.SURE_TERM_ALLOWED_ORIGINS = previous;
+  });
+
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const origin = "http://127.0.0.1:9000";
+  const logged = await rawLogin(server, "127.0.0.1:9000", origin);
+  assert.equal(logged.status, 200);
+  const client = await openClient(server, logged.cookie, origin, "127.0.0.1:9000");
+  await client.ws.close();
+});
+
+test("an explicit relay port allocates a second listener", async (t) => {
+  const parts = fixture(t);
+  const auth = await TermAuth.create({
+    env: { SURE_TERM_ADMIN_EMAIL: EMAIL, SURE_TERM_ADMIN_PASSWORD: PASSWORD },
+  });
+  const server = await startHostServer({
+    uiDir: parts.uiDir,
+    home: parts.home,
+    store: parts.store,
+    vault: parts.vault,
+    pty: parts.pty,
+    ssh: parts.ssh,
+    auth,
+    approvals: parts.approvals,
+    port: 0,
+    relayPort: 0,
+    noOpen: true,
+    log: (message) => parts.logs.push(message),
+  });
+  t.after(async () => {
+    await server.close();
+  });
+
+  assert.notEqual(server.relayPort, server.uiPort);
+  assert.equal(new URL(server.relayUrl).port, String(server.relayPort));
+  const cookie = await login(server);
+  const client = await openClient(server, cookie, `http://127.0.0.1:${server.uiPort}`);
+  await client.ws.close();
+});
+
+test("colliding explicit UI and relay ports are rejected", async (t) => {
+  const parts = fixture(t);
+  await assert.rejects(
+    startHostServer({ home: parts.home, uiDir: parts.uiDir, port: 8798, relayPort: 8798 }),
+    (error) => error.code === "E_HOST_BIND" && /relayPort must differ/.test(error.message),
   );
 });
 
