@@ -1141,6 +1141,7 @@ async function controlRequest(
   const headers: Record<string, string> = {
     authorization: `Bearer ${runtime.token}`,
     accept: "application/json",
+    connection: "close",
   };
   let body: string | undefined;
   if (init.body !== undefined) {

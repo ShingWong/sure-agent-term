@@ -1027,6 +1027,9 @@ export class SessionManager {
       );
     }
     session.emulator.terminal.clear();
+    // Keep the visible screen coherent with the cleared scrollback: the
+    // prompt line survives clear(), so erase the viewport and home the cursor.
+    session.emulator.terminal.write("\x1b[2J\x1b[H");
   }
 
   screen(sessionId: string, query: ScreenQuery = {}): ScreenResult {

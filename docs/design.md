@@ -1352,7 +1352,9 @@ sources use a bounded 2 MiB coalesced queue and an `output-truncated` status.
 `buffer.active.viewportY + y`; `view=scrollback` reads the normal history with
 optional `historyOnly`. ANSI recall is escape-safe and capped at 256 KiB with a
 reduction ladder; the alternate-screen ANSI view returns `E_BUFFER_ALT_SCREEN`.
-`buffer clear` is a 409 while alternate-screen is active.
+`buffer clear` is a 409 while alternate-screen is active. A normal clear also
+erases the current viewport (`ESC[2J ESC[H`) so a freshly cleared quiet pane
+reports `total: 0`; the shell prompt reappears with the next output.
 
 **Geometry.** `SessionGeometry` carries mode, size, font scale, minimum font
 size and `resizable`. Fixed mode ignores client resize with a
@@ -1375,4 +1377,5 @@ The CLI probes the authenticated loopback health route and never unlinks a live
 PID's files. A valid bearer token is checked before body/CSRF handling,
 bypasses cookie/`x-sure-term` checks for the local control channel, and is never
 accepted from a query or cookie. The complete bearer route list is in the work
-order and `server.ts`.
+order and `server.ts`. One-shot CLI control requests send `Connection: close`
+so the process exits promptly after the response.

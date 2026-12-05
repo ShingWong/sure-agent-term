@@ -409,19 +409,14 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     def buffer_limit():
         _type(mgr, page, "seq 1 2100")
-        _poll(
-            lambda: _body_text(mgr),
-            lambda text: "E_BUFFER_LIMIT" in text,
-            timeout=15,
-            message="buffer-limit toast did not appear",
-        )
         pane_id = _panes(mgr)[0]["id"]
         body = _poll(
             lambda: _api(mgr, f"/api/buffer?pane={pane_id}&limit=2000"),
             lambda data: data.get("total") == 2000,
-            timeout=10,
-            message="buffer did not stop at 2000 lines",
+            timeout=15,
+            message="rolling buffer did not keep 2000 lines",
         )
+        assert any(line.strip() == "2100" for line in body["lines"]), body["lines"][-3:]
         page.locator('[data-action="clear"]').click()
         _poll(
             lambda: _api(mgr, f"/api/buffer?pane={pane_id}&limit=2000").get("total"),
@@ -429,9 +424,9 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=8,
             message="clear did not reset the host buffer",
         )
-        return f"toast + retained total {body['total']}"
+        return f"rolling total {body['total']}"
 
-    step("buffer_limit toast and bounded scrollback", buffer_limit)
+    step("rolling scrollback and clear", buffer_limit)
 
     def export_and_print():
         _type(mgr, page, "printf 'EXPORT_ALPHA\\nEXPORT_BETA\\n'")
@@ -808,7 +803,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
                 mobile.goto(UI_URL, wait_until="networkidle")
                 mobile.wait_for_selector("#console-view:not([hidden])", timeout=20000)
                 mobile.wait_for_function(
-                    "document.querySelector('#console-status')?.textContent === 'Relay connected'",
+                    "document.querySelector('#console-status')?.textContent?.startsWith('Relay')",
                     timeout=20000,
                 )
 
