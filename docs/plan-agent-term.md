@@ -556,8 +556,10 @@ leaking the xterm/terminal/addon/pane maps and leaving a zombie pane that made
 reattaching. `v0.4.1` captures the closing record before the store mutation
 (and falls back to the rendered tree), disposes the orphan pane before a fresh
 attach, closes Settings after attach, and uses `parseHostSettings` for the
-detach-cap pre-flight. Three browser assertions were added: same-session
-Detach→Attach without reload, host-defaults Save round-trip, and the
-alternate-screen ANSI 409 (on the authoritative
+detach-cap pre-flight. A rebind now also resets the client's per-pane write
+sequencer to the host fence, so a recycled pane id cannot drop the first
+keystrokes of a reattached session. Three browser assertions were added:
+same-session Detach→Attach without reload, host-defaults Save round-trip, and
+the alternate-screen ANSI 409 (on the authoritative
 `/api/sessions/:id/screen?view=screen&ansi=1` route; the patch order named
 `/api/buffer`, which does not carry `view`/`ansi`).

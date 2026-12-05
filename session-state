@@ -979,6 +979,11 @@ one-host lock. Final v0.4.0 banners/tag/release stay in Order 3A.
   successful focus/attach so the restored terminal is visible.
 - `detachCap` reads `parseHostSettings(...).maxDetachedSessions` instead of
   hand-indexing the settings body.
+- Rebinding a pane id now resets the client's per-pane `WriteSequencer` and
+  clears pending writes to match the host fence, so recycled pane ids no longer
+  drop the first keystrokes of a reattached session.
+- A freshly created/attached pane reports `running` only at `snapshot-end`, not
+  at the HTTP response, so input cannot race the snapshot reset.
 - E2E additions: same-session Detach→Attach (marker restored via snapshot,
   no reload), host-defaults Save 16→12→reopen→16, and the alternate-screen
   ANSI 409 on `/api/sessions/:id/screen?view=screen&ansi=1`.

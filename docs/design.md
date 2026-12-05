@@ -1453,6 +1453,8 @@ leaked every xterm/addon and left a zombie pane that made
 Settings → Sessions → Attach a no-op. `disposeTab` now accepts the closing
 record (with the rendered tree as fallback), `openDetachedSession` drops an
 orphan pane before attaching a fresh one, and the detach-cap pre-flight uses
-`parseHostSettings`. The browser matrix now proves Detach→Attach without a
-reload, host-defaults Save, and the alternate-screen ANSI 409 on the
+`parseHostSettings`. A rebind also resets the client's per-pane write
+sequencer to match the host fence, so a recycled pane id cannot drop the first
+keystrokes of a reattached session. The browser matrix now proves Detach→Attach
+without a reload, host-defaults Save, and the alternate-screen ANSI 409 on the
 authoritative `/api/sessions/:id/screen` route.

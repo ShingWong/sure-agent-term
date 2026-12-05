@@ -118,6 +118,12 @@ export function createSessionClient(deps: SessionClientDeps): SessionClient {
     deps.onStatus(pane);
   }
 
+  /** A fresh bind resets the host fence; the client sequence must match it. */
+  function resetPaneFence(paneId: number): void {
+    deps.state.sequencer.reset(paneId);
+    deps.state.pendingWrites.delete(paneId);
+  }
+
   function applySessionIdentity(pane: PaneState, record: Record<string, unknown> | null): void {
     if (record === null) return;
     const kind = record.kind === "ssh" ? "ssh" : "local";
@@ -517,11 +523,13 @@ export function createSessionClient(deps: SessionClientDeps): SessionClient {
       if (paneId !== null) {
         pane.relayPaneId = paneId;
         panesByRelay.set(paneId, pane);
+        resetPaneFence(paneId);
       }
       const geometry = parseGeometry(record?.geometry);
       if (geometry !== null) setGeometry(pane, geometry);
       pane.exited = false;
-      statusText(pane, "running");
+      // `running` is published by snapshot-end, not by the HTTP response:
+      // input must not race the snapshot reset on a freshly created pane.
       return true;
     } catch (error) {
       pane.awaitingStart = false;
@@ -561,6 +569,7 @@ export function createSessionClient(deps: SessionClientDeps): SessionClient {
       if (paneId !== null) {
         pane.relayPaneId = paneId;
         panesByRelay.set(paneId, pane);
+        resetPaneFence(paneId);
       }
       const session =
         typeof attached.session === "object" && attached.session !== null
@@ -570,7 +579,7 @@ export function createSessionClient(deps: SessionClientDeps): SessionClient {
       const geometry = parseGeometry(session?.geometry);
       if (geometry !== null) setGeometry(pane, geometry);
       pane.reattach.hidden = true;
-      statusText(pane, "running");
+      // `running` is published by snapshot-end once the restored screen is in.
       return true;
     } catch (error) {
       const status = (error as HttpError).status;
@@ -603,6 +612,7 @@ export function createSessionClient(deps: SessionClientDeps): SessionClient {
     if (pane.relayPaneId !== null) {
       panesByRelay.delete(pane.relayPaneId);
       deps.state.pendingWrites.delete(pane.relayPaneId);
+      deps.state.sequencer.reset(pane.relayPaneId);
       pane.relayPaneId = null;
     }
     pane.sentCols = 0;
@@ -651,6 +661,7 @@ export function createSessionClient(deps: SessionClientDeps): SessionClient {
     pane.relayPaneId = paneId;
     panesBySession.set(sessionId, pane);
     panesByRelay.set(paneId, pane);
+    resetPaneFence(paneId);
     snapshotPaneIds.add(paneId);
     const geometry = parseGeometry(message.geometry);
     if (geometry !== null) setGeometry(pane, geometry);
@@ -966,6 +977,7 @@ export function createSessionClient(deps: SessionClientDeps): SessionClient {
     if (pane.relayPaneId !== null) {
       panesByRelay.delete(pane.relayPaneId);
       deps.state.pendingWrites.delete(pane.relayPaneId);
+      deps.state.sequencer.reset(pane.relayPaneId);
     }
     if (pane.sessionId !== null) panesBySession.delete(pane.sessionId);
     panes.delete(pane.paneKey);

@@ -144,7 +144,13 @@ def _wait_active_running(mgr, timeout: float = 20.0) -> str:
     return _poll(
         lambda: _ev(
             mgr,
-            "document.querySelector('.sure-pane.is-active .sure-pane__status')?.textContent ?? ''",
+            """() => {
+              const pane = document.querySelector('.sure-pane.is-active');
+              if (!pane) return '';
+              const panel = pane.closest('.sure-tabs__panel');
+              if (!panel || panel.hidden) return '';
+              return pane.querySelector('.sure-pane__status')?.textContent ?? '';
+            }""",
         ),
         lambda text: text.startswith("running"),
         timeout=timeout,
@@ -455,6 +461,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.fill("#host-max-detached", "12")
         page.click("#host-settings-save")
         _poll(
+            lambda: _api(mgr, "/api/settings")["settings"]["maxDetachedSessions"],
+            lambda value: value == 12,
+            timeout=10,
+            message="host maxDetachedSessions did not reach the API",
+        )
+        _poll(
             lambda: page.locator("#host-max-detached").input_value(),
             lambda value: value == "12",
             timeout=10,
@@ -472,6 +484,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         )
         page.fill("#host-max-detached", "16")
         page.click("#host-settings-save")
+        _poll(
+            lambda: _api(mgr, "/api/settings")["settings"]["maxDetachedSessions"],
+            lambda value: value == 16,
+            timeout=10,
+            message="host maxDetachedSessions did not restore via the API",
+        )
         _poll(
             lambda: page.locator("#host-max-detached").input_value(),
             lambda value: value == "16",
