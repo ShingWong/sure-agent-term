@@ -478,8 +478,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         assert page.locator("#host-max-detached").input_value() == "12"
         page.locator("#settings-close").click()
 
-        page.locator('[data-action="settings"]').click()
         reopened_from = generation()
+        page.locator('[data-action="settings"]').click()
         page.locator("#settings-tab-terminal").click()
         _poll(
             generation,

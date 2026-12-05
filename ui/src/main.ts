@@ -1337,7 +1337,10 @@ function populateSettingsControls(): void {
     button.setAttribute("role", "tab");
     button.setAttribute("aria-controls", `settings-panel-${section.id}`);
     button.setAttribute("aria-selected", String(settingsState.section === section.id));
-    button.addEventListener("click", () => selectSettingsSection(section.id));
+    button.addEventListener("click", () => {
+      if (settingsState.section === section.id) return;
+      selectSettingsSection(section.id);
+    });
     settingsNav.append(button);
   }
   settingsTheme.replaceChildren();

@@ -43,6 +43,7 @@ export function createSessionsPanel(deps: SessionsPanelDeps): SessionsPanel {
   let sessions: SessionSummary[] = [];
   let hostSettings: HostSettings = DEFAULT_HOST_SETTINGS;
   let hostSettingsGeneration = 0;
+  let terminalRender: Promise<void> | null = null;
 
   function renderSessions(): void {
     sessionsList.replaceChildren();
@@ -339,14 +340,21 @@ export function createSessionsPanel(deps: SessionsPanelDeps): SessionsPanel {
     }
   }
 
-  async function renderTerminal(): Promise<void> {
-    try {
-      hostSettings = parseHostSettings(await api("/api/settings"));
-    } catch {
-      hostSettings = DEFAULT_HOST_SETTINGS;
-    }
-    renderGeometryCard();
-    renderHostSettings();
+  function renderTerminal(): Promise<void> {
+    if (terminalRender !== null) return terminalRender;
+    terminalRender = (async () => {
+      try {
+        hostSettings = parseHostSettings(await api("/api/settings"));
+      } catch {
+        hostSettings = DEFAULT_HOST_SETTINGS;
+      }
+      renderGeometryCard();
+      renderHostSettings();
+    })();
+    terminalRender.finally(() => {
+      terminalRender = null;
+    });
+    return terminalRender;
   }
 
   function bind(): void {
