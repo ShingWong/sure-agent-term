@@ -83,7 +83,6 @@ const ssh = {
 
 function setup(t, pty, options = {}) {
   const home = mkdtempSync(join(tmpdir(), "sure-win-compat-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
   const store = new TermStore({ home });
   const messages = [];
   const manager = new SessionManager({
@@ -110,6 +109,7 @@ function setup(t, pty, options = {}) {
   t.after(async () => {
     await manager.closeAll();
     store.close();
+    rmSync(home, { recursive: true, force: true });
   });
   return { manager, messages };
 }
