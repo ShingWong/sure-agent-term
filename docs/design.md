@@ -1292,4 +1292,7 @@ banners to the `package.json` version, so a stale release banner fails
 `--test-timeout=120000 --test-force-exit` because this repository has seen the
 known intermittent Linux teardown hang: a file whose tests pass but leaves an
 active handle could keep `node --test` waiting indefinitely. A real test hang
-now fails in two minutes and a leaked handle cannot stall the run.
+now fails in two minutes and a leaked handle cannot stall the run. The CI
+currency step peels `github.event.before` to a commit and falls back to
+`origin/main` when the object is not in the clone; a force-moved annotated tag
+otherwise reports an old tag object that `git diff` cannot resolve.
