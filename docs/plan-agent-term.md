@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.13).** M0, M1, M2 and the committed M3 scope are
+**Delivery status (v0.3.15).** M0, M1, M2 and the committed M3 scope are
 implemented and green. M2 is complete: security/port foundation, loopback
 server and relay, the CLI, the update boundary and the SEA package all ship in
 v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
