@@ -68,7 +68,7 @@ invent a client-only failure namespace. The matrix decision is ADR-031.
 | `E_ABI_MISMATCH` | host (M2b-1) | The wasm module does not implement `sure_*` ABI v1, cannot instantiate or does not export memory. | Rebuild the core; never guess. |
 | `E_IMPORT_FORBIDDEN` | build | `core.wasm` imports a symbol other than `env.abort`. | Remove the import from the core. |
 | `E_INIT_FAILED` | host (M2b-1) | `sure_init` returned non-zero while `CoreBridge` mounted the module. | Abort the launch and report the code. |
-| `E_DOCS_STALE` | `scripts/verify-docs.mjs` | A source or manifest change lacks its mapped document, or a doc is orphaned. | Update the mapped document in the same commit. |
+| `E_DOCS_STALE` | `scripts/verify-docs.mjs` | A source or manifest change lacks its mapped document, a doc is orphaned, or a README/plan status banner disagrees with `package.json`. | Update the mapped document or banner in the same commit. |
 | `E_BENCH_FAILED` | `scripts/bench-cold.mjs` | Packaging or measurement failed before a median was produced. | Fix the binary/gate; never raise the budget silently. |
 | `E_BENCH_BUDGET` | bench (helper) | The cold-start median exceeds 350 ms. | Investigate the regression; the budget is not adjustable. |
 | `E_STORE_OPEN` | host (M2a) | The store directory/database cannot be opened, or `user_version` is newer than this host. | Fix permissions/path; migrate with a newer host, never downgrade in place. |

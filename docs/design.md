@@ -1286,4 +1286,6 @@ value is a usage error. Same-port tunnels (`ssh -L 8798`,
 `SURE_TERM_ALLOWED_ORIGINS=https://term.example.ts.net`, even when the proxy
 rewrites `Host`. Single-port is the only supported reverse-proxy mode. See
 ADR-016 and ADR-018 for the Host/Origin rules and the non-`Secure` cookie
-limitation.
+limitation. `scripts/verify-docs.mjs` now also pins the README and plan status
+banners to the `package.json` version, so a stale release banner fails
+`npm run verify` instead of reaching review.

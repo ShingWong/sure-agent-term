@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Documentation currency gate. Node built-ins only.
 //
-// Two checks:
+// Three checks:
 //   1. Every docs/*.md except index.md is linked from docs/index.md.
-//   2. With --base <git-ref>, a change to a mapped source/manifest is
+//   2. The status banners in README.md and docs/plan-agent-term.md carry the
+//      version in package.json.
+//   3. With --base <git-ref>, a change to a mapped source/manifest is
 //      accompanied by the contract document(s) for that change.
 
 import { execFileSync } from "node:child_process";
@@ -69,6 +71,29 @@ function checkLinks() {
   return failures;
 }
 
+/** Status banners that must track the manifest version. */
+const VERSION_BANNERS = [
+  { file: "README.md", pattern: /^\*\*Status:.*\(version (\d+\.\d+\.\d+)\)\.\*\*/m },
+  { file: "docs/plan-agent-term.md", pattern: /^\*\*Delivery status \(v(\d+\.\d+\.\d+)\)\.\*\*/m },
+];
+
+function checkVersions() {
+  const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+  const failures = [];
+  for (const { file, pattern } of VERSION_BANNERS) {
+    const text = readFileSync(join(root, file), "utf8");
+    const match = pattern.exec(text);
+    if (match === null) {
+      failures.push(`${file} has no status banner matching ${pattern}`);
+    } else if (match[1] !== version) {
+      failures.push(
+        `${file} status banner says ${match[1]} but package.json says ${version}`,
+      );
+    }
+  }
+  return failures;
+}
+
 function changedFiles(base) {
   try {
     const out = execFileSync("git", ["diff", "--name-only", base, "--"], {
@@ -120,7 +145,7 @@ function checkCurrency(base) {
   return failures;
 }
 
-let failures = checkLinks();
+let failures = [...checkLinks(), ...checkVersions()];
 const { base } = parseArgs(process.argv.slice(2));
 if (base) {
   try {

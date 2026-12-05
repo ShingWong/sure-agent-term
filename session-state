@@ -889,4 +889,6 @@ WebSocket upgrade, adds `:443`/`:80` Host variants, and accepts upgrades only
 on `/` with allowed Host and Origin. `ui/src/protocol.ts` takes `uiUrl` as a
 third argument to keep the UI port in single-port mode and drop it behind a
 default-port proxy. Tests, cold bench, SEA smoke and E2E all launch
-single-port.
+single-port. `scripts/verify-docs.mjs` now checks that the README and plan
+status banners match `package.json`, after this release initially shipped with
+stale 0.3.13 banners.

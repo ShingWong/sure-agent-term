@@ -21,8 +21,8 @@ Delivered:
   workspace manifest.
 - `AGENTS.md`, `README.md` and the docs contract.
 - Pinned security gate workflow plus a Node 22 CI workflow.
-- `githooks/pre-commit`, `scripts/verify-docs.mjs` (orphan links and `--base`
-  currency mapping).
+- `githooks/pre-commit`, `scripts/verify-docs.mjs` (orphan links, status-banner
+  versions and `--base` currency mapping).
 - Package skeletons: core, host-node ports, CLI `--version`, `ui/README.md`.
 - Cold-start bench fixture and `scripts/bench-cold.mjs`.
 
