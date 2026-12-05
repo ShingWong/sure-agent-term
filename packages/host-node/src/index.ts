@@ -96,3 +96,41 @@ export {
   type SshStreamLike,
 } from "./ssh.js";
 export { FakeBrain, createFakeBrain } from "./brain.js";
+export {
+  acquireHostLock,
+  clearLockFile,
+  clearRuntimeFile,
+  controlToken,
+  probeRuntime,
+  readRuntimeFile,
+  runtimeForCli,
+  writeRuntimeFile,
+  LOCK_FILE,
+  RUNTIME_FILE,
+  type HostLock,
+  type RuntimeFile,
+} from "./control.js";
+export {
+  DEFAULT_HOST_SETTINGS,
+  SETTING_KEYS,
+  describeSettings,
+  getHostSettings,
+  updateHostSettings,
+  validateSetting,
+  type ApprovalOnDetach,
+  type FontScaleMode,
+  type GeometryMode,
+  type HostSettings,
+  type SettingKey,
+} from "./settings-policy.js";
+export {
+  SessionManager,
+  type CreateSessionInput,
+  type ScreenQuery,
+  type ScreenResult,
+  type SessionGeometry,
+  type SessionState,
+  type SessionSummary,
+  type WaitOptions,
+  type WaitResult,
+} from "./sessions.js";

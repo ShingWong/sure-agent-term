@@ -18,9 +18,17 @@ export interface PtySpawnOptions {
 /** A live terminal child. All methods are host-side and may allocate. */
 export interface PtyHandle {
   readonly pid: number;
+  /** False when the backend cannot resize the child (POSIX `script`). */
+  readonly resizable?: boolean;
+  /** False when pause()/resume() are no-ops on this backend (ConPTY). */
+  readonly pausable?: boolean;
   /** Write user keystrokes to the child. The core never sees this call. */
   write(data: Uint8Array): void;
   resize(cols: number, rows: number): void;
+  /** Pause the source under backpressure, when the backend supports it. */
+  pause?(): void;
+  /** Resume the source after backpressure clears. */
+  resume?(): void;
   kill(signal?: string): void;
   /** Subscribe to child output. Returns an unsubscribe function. */
   onData(listener: (data: Uint8Array) => void): () => void;
@@ -59,6 +67,12 @@ export interface SshSession {
   readonly id: string;
   write(data: Uint8Array): void;
   resize(cols: number, rows: number): void;
+  /** Pause the source under backpressure, when the backend supports it. */
+  pause?(): void;
+  /** Resume the source after backpressure clears. */
+  resume?(): void;
+  /** False when pause()/resume() are unavailable or no-ops. */
+  readonly pausable?: boolean;
   close(): Promise<void>;
   onData(listener: (data: Uint8Array) => void): () => void;
   onExit(listener: (reason: string) => void): () => void;

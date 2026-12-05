@@ -16,6 +16,7 @@ function storeAt(clock, ttlMs = 1000) {
 function request(overrides = {}) {
   return {
     scriptletId: 7,
+    sessionId: "ses_test",
     pane: 3,
     name: "Deploy check",
     body: BODY,
@@ -35,6 +36,7 @@ test("a pending summary never contains the scriptlet body", () => {
     "name",
     "pane",
     "scriptletId",
+    "sessionId",
   ]);
   assert.equal(JSON.stringify(summary).includes(BODY), false);
   assert.equal(JSON.stringify(approvals.list()).includes(BODY), false);
@@ -52,6 +54,17 @@ test("closing a pane cancels only its pending approvals", () => {
   assert.equal(approvals.list().some((item) => item.id === first.id), false);
 });
 
+test("closing a session cancels only its pending approvals", () => {
+  const clock = { value: 1000 };
+  const approvals = storeAt(clock);
+  const first = approvals.create(request({ sessionId: "ses_a", pane: 3 }));
+  const second = approvals.create(request({ sessionId: "ses_b", pane: 4, scriptletId: 8 }));
+  assert.equal(approvals.cancelSession("ses_a"), 1);
+  assert.deepEqual(approvals.list().map((item) => item.id), [second.id]);
+  assert.equal(approvals.cancelSession("ses_a"), 0);
+  assert.equal(approvals.list().some((item) => item.id === first.id), false);
+});
+
 test("take returns the body once and removes the approval", () => {
   const clock = { value: 1000 };
   const approvals = storeAt(clock);
@@ -61,6 +74,7 @@ test("take returns the body once and removes the approval", () => {
   assert.equal(taken.body, BODY);
   assert.equal(taken.pane, 3);
   assert.equal(taken.scriptletId, 7);
+  assert.equal(taken.sessionId, "ses_test");
   assert.equal(approvals.size(), 0);
   assert.throws(
     () => approvals.take(summary.id),

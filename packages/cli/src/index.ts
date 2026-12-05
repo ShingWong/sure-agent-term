@@ -30,14 +30,19 @@ import {
   createPtyPort,
   createSshPort,
   currentBuild,
+  describeSettings,
   defaultCoreWasmPath,
+  getHostSettings,
   loadNodePty,
   resolveUpdateManifestUrl,
+  runtimeForCli,
   startHostServer,
+  updateHostSettings,
   versionLine,
   type HostRecord,
   type HostServerHandle,
   type PtyHandle,
+  type SessionSummary,
   type SshSession,
   type TermUpdateOptions,
 } from "@shing.wong/sure-agent-term-host-node";
@@ -79,6 +84,23 @@ commands:
                                            captured output file
   buffer export [--format txt|json] [--out <path>] [--in <path>]
   buffer clear [--in <path>]               truncate the capture file
+  session list                             list live/detached sessions
+  session create [--host <id|name>] [--title <label>]
+                 [--cols <n>] [--rows <n>] [--fixed]
+                 [--font-scale none|fit-floor]
+  session screen <id> [--view screen|scrollback] [--lines <n>]
+                 [--history-only] [--ansi]
+  session send <id> [--text <str> | --stdin] [--enter]
+                 [--bracketed-paste]
+  session wait <id> --match <str> [--regex] [--timeout <ms>]
+                 [--view screen|scrollback]
+  session detach <id>
+  session kill <id>
+  vault unlock --passphrase-stdin          unlock the running host vault
+  vault lock                               lock the running host vault
+  config list                              show live host settings
+  config get <key>
+  config set <key> <value>
   apply-update <pid> <target> [--relaunch ...]
                                            internal: swap a verified build
   --version                                print the version
@@ -114,8 +136,30 @@ const VALUE_FLAGS = new Set([
   "format",
   "out",
   "in",
+  "title",
+  "cols",
+  "rows",
+  "font-scale",
+  "view",
+  "lines",
+  "match",
+  "timeout",
+  "text",
 ]);
-const BOOL_FLAGS = new Set(["ui", "no-open", "passphrase-stdin", "stdin", "help", "version"]);
+const BOOL_FLAGS = new Set([
+  "ui",
+  "no-open",
+  "passphrase-stdin",
+  "stdin",
+  "help",
+  "version",
+  "fixed",
+  "enter",
+  "bracketed-paste",
+  "regex",
+  "history-only",
+  "ansi",
+]);
 
 const FIRST_ARG_PASSTHROUGH = new Set([
   "--help",
@@ -1085,6 +1129,268 @@ async function bufferClear(flags: Flags, ctx: Context): Promise<unknown> {
   return { ok: true, cleared, source };
 }
 
+// -- control-channel commands ---------------------------------------------
+
+async function controlRequest(
+  ctx: Context,
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<Record<string, unknown>> {
+  const runtime = await runtimeForCli(termHome(ctx.env));
+  const url = new URL(path, runtime.uiUrl).toString();
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${runtime.token}`,
+    accept: "application/json",
+  };
+  let body: string | undefined;
+  if (init.body !== undefined) {
+    headers["content-type"] = "application/json";
+    body = JSON.stringify(init.body);
+  }
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: init.method ?? "GET",
+      headers,
+      ...(body === undefined ? {} : { body }),
+    });
+  } catch (error) {
+    throw new CliError("E_HOST_UNRESPONSIVE", messageOf(error), 1);
+  }
+  const raw = await response.text();
+  let parsed: Record<string, unknown> = {};
+  if (raw.length > 0) {
+    try {
+      parsed = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      parsed = { message: raw };
+    }
+  }
+  if (!response.ok) {
+    throw new CliError(
+      typeof parsed.code === "string" ? parsed.code : "E_CLI_FAILED",
+      typeof parsed.message === "string" ? parsed.message : `host returned ${response.status}`,
+      1,
+    );
+  }
+  return parsed;
+}
+
+function sessionTarget(flags: Flags): string {
+  const id = flags.positional[0];
+  if (id === undefined) failUsage("session command needs a session id");
+  return id;
+}
+
+async function sessionList(_flags: Flags, ctx: Context): Promise<unknown> {
+  const body = await controlRequest(ctx, "/api/sessions");
+  const sessions = Array.isArray(body.sessions) ? (body.sessions as SessionSummary[]) : [];
+  if (!ctx.json) {
+    for (const session of sessions) {
+      console.log(
+        `${session.id}\t${session.state}\t${session.paneId ?? "-"}\t${session.hostName}\t${session.title}`,
+      );
+    }
+    if (sessions.length === 0) console.log("no sessions");
+  }
+  return { sessions };
+}
+
+async function sessionCreate(flags: Flags, ctx: Context): Promise<unknown> {
+  const store = openStore(ctx.env);
+  let hostId: number | undefined;
+  try {
+    const requested = str(flags, "host");
+    if (requested !== undefined) hostId = resolveHost(store, requested).id;
+  } finally {
+    store.close();
+  }
+  const cols = flags.values.has("cols") ? Number(str(flags, "cols")) : undefined;
+  const rows = flags.values.has("rows") ? Number(str(flags, "rows")) : undefined;
+  const geometry: Record<string, unknown> = {};
+  if (bool(flags, "fixed")) geometry.mode = "fixed";
+  const fontScale = str(flags, "font-scale");
+  if (fontScale !== undefined) geometry.fontScale = fontScale;
+  const body = await controlRequest(ctx, "/api/sessions", {
+    method: "POST",
+    body: {
+      kind: hostId === undefined ? "local" : "ssh",
+      ...(hostId === undefined ? {} : { hostId }),
+      ...(str(flags, "title") === undefined ? {} : { title: str(flags, "title") }),
+      ...(cols === undefined ? {} : { cols }),
+      ...(rows === undefined ? {} : { rows }),
+      ...(Object.keys(geometry).length === 0 ? {} : { geometry }),
+    },
+  });
+  if (!ctx.json) {
+    const session = body.session as SessionSummary;
+    console.log(`${session.id}\t${session.state}\t${session.title}`);
+  }
+  return body;
+}
+
+async function sessionScreen(flags: Flags, ctx: Context): Promise<unknown> {
+  const id = sessionTarget(flags);
+  const query = new URLSearchParams();
+  const view = str(flags, "view");
+  if (view !== undefined) query.set("view", view);
+  const lines = str(flags, "lines");
+  if (lines !== undefined) query.set("lines", lines);
+  if (bool(flags, "history-only")) query.set("historyOnly", "1");
+  if (bool(flags, "ansi")) query.set("ansi", "1");
+  const suffix = query.size === 0 ? "" : `?${query.toString()}`;
+  const body = await controlRequest(ctx, `/api/sessions/${encodeURIComponent(id)}/screen${suffix}`);
+  if (!ctx.json) {
+    if (typeof body.ansi === "string") process.stdout.write(body.ansi);
+    else {
+      for (const line of (body.lines as string[] | undefined) ?? []) console.log(line);
+    }
+  }
+  return body;
+}
+
+async function sessionSend(flags: Flags, ctx: Context): Promise<unknown> {
+  const id = sessionTarget(flags);
+  let text = str(flags, "text");
+  if (text === undefined && (bool(flags, "stdin") || !process.stdin.isTTY)) {
+    text = await readStdin();
+  }
+  if (text === undefined) failUsage("session send needs --text or --stdin");
+  const body = await controlRequest(ctx, `/api/sessions/${encodeURIComponent(id)}/send`, {
+    method: "POST",
+    body: {
+      text,
+      ...(bool(flags, "enter") ? { enter: true } : {}),
+      ...(bool(flags, "bracketed-paste") ? { bracketedPaste: true } : {}),
+    },
+  });
+  if (!ctx.json) console.log("sent");
+  return body;
+}
+
+async function sessionWait(flags: Flags, ctx: Context): Promise<unknown> {
+  const id = sessionTarget(flags);
+  const match = str(flags, "match");
+  if (match === undefined) failUsage("session wait needs --match");
+  const body = await controlRequest(ctx, `/api/sessions/${encodeURIComponent(id)}/wait`, {
+    method: "POST",
+    body: {
+      match,
+      ...(bool(flags, "regex") ? { regex: true } : {}),
+      ...(str(flags, "timeout") === undefined ? {} : { timeoutMs: Number(str(flags, "timeout")) }),
+      ...(str(flags, "view") === undefined ? {} : { view: str(flags, "view") }),
+    },
+  });
+  if (!ctx.json) console.log(typeof body.line === "string" ? body.line : "matched");
+  return body;
+}
+
+async function sessionDetach(flags: Flags, ctx: Context): Promise<unknown> {
+  const id = sessionTarget(flags);
+  const body = await controlRequest(ctx, `/api/sessions/${encodeURIComponent(id)}/detach`, {
+    method: "POST",
+    body: {},
+  });
+  if (!ctx.json) console.log(`detached ${id}`);
+  return body;
+}
+
+async function sessionKill(flags: Flags, ctx: Context): Promise<unknown> {
+  const id = sessionTarget(flags);
+  const body = await controlRequest(ctx, `/api/sessions/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!ctx.json) console.log(`killed ${id}`);
+  return body;
+}
+
+async function vaultUnlock(flags: Flags, ctx: Context): Promise<unknown> {
+  let passphrase =
+    typeof ctx.inputs.passphrase === "string" ? ctx.inputs.passphrase : undefined;
+  if (passphrase === undefined && bool(flags, "passphrase-stdin")) {
+    passphrase = (await readStdin()).replace(/\r?\n$/, "");
+  }
+  if (passphrase === undefined) {
+    passphrase = ctx.env.SURE_TERM_VAULT_PASSPHRASE;
+  }
+  if (passphrase === undefined || passphrase.length === 0) {
+    failUsage("vault unlock needs --passphrase-stdin or SURE_TERM_VAULT_PASSPHRASE");
+  }
+  const body = await controlRequest(ctx, "/api/vault/unlock", {
+    method: "POST",
+    body: { passphrase },
+  });
+  if (!ctx.json) console.log("vault unlocked");
+  return body;
+}
+
+async function vaultLock(_flags: Flags, ctx: Context): Promise<unknown> {
+  const body = await controlRequest(ctx, "/api/vault/lock", { method: "POST", body: {} });
+  if (!ctx.json) console.log("vault locked");
+  return body;
+}
+
+function parseConfigValue(key: string, value: string): string | number {
+  if (
+    key.endsWith("Seconds") ||
+    key.endsWith("Sessions") ||
+    key.endsWith("cols") ||
+    key.endsWith("rows") ||
+    key.endsWith("minFontPx")
+  ) {
+    return Number(value);
+  }
+  return value;
+}
+
+async function configList(_flags: Flags, ctx: Context): Promise<unknown> {
+  const store = openStore(ctx.env);
+  try {
+    const entries = describeSettings(store);
+    if (!ctx.json) {
+      for (const entry of entries) console.log(`${entry.key}\t${entry.value}`);
+    }
+    return { settings: getHostSettings(store), entries };
+  } finally {
+    store.close();
+  }
+}
+
+async function configGet(flags: Flags, ctx: Context): Promise<unknown> {
+  const key = flags.positional[0];
+  if (key === undefined) failUsage("config get needs a key");
+  const store = openStore(ctx.env);
+  try {
+    const entry = describeSettings(store).find((candidate) => candidate.key === key);
+    if (entry === undefined) {
+      throw new CliError("E_SETTING_INVALID", `unknown setting '${key}'`, 1);
+    }
+    if (!ctx.json) console.log(String(entry.value));
+    return { key: entry.key, value: entry.value };
+  } finally {
+    store.close();
+  }
+}
+
+async function configSet(flags: Flags, ctx: Context): Promise<unknown> {
+  const key = flags.positional[0];
+  const raw =
+    flags.positional[1] ??
+    (ctx.inputs.value === undefined ? undefined : String(ctx.inputs.value));
+  if (key === undefined || raw === undefined) failUsage("config set needs <key> <value>");
+  const store = openStore(ctx.env);
+  try {
+    const settings = updateHostSettings(store, {
+      [key]: parseConfigValue(key, raw),
+    });
+    const entry = describeSettings(store).find((candidate) => candidate.key === key);
+    if (!ctx.json) console.log(`${key}\t${String(entry?.value ?? raw)}`);
+    return { settings, key, value: entry?.value ?? raw };
+  } finally {
+    store.close();
+  }
+}
+
 // -- apply-update ---------------------------------------------------------
 
 async function applyUpdate(flags: Flags, ctx: Context): Promise<void> {
@@ -1140,6 +1446,18 @@ const COMMANDS = new Map<string, Command>([
   ["buffer.list", { run: bufferList }],
   ["buffer.export", { run: bufferExport }],
   ["buffer.clear", { run: bufferClear }],
+  ["session.list", { run: sessionList }],
+  ["session.create", { run: sessionCreate }],
+  ["session.screen", { run: sessionScreen }],
+  ["session.send", { run: sessionSend }],
+  ["session.wait", { run: sessionWait }],
+  ["session.detach", { run: sessionDetach }],
+  ["session.kill", { run: sessionKill }],
+  ["vault.unlock", { run: vaultUnlock }],
+  ["vault.lock", { run: vaultLock }],
+  ["config.list", { run: configList }],
+  ["config.get", { run: configGet }],
+  ["config.set", { run: configSet }],
   [
     "apply-update",
     {
@@ -1151,7 +1469,16 @@ const COMMANDS = new Map<string, Command>([
   ],
 ]);
 
-const NAMESPACE_COMMANDS = new Set(["host", "group", "key", "scriptlet", "buffer"]);
+const NAMESPACE_COMMANDS = new Set([
+  "host",
+  "group",
+  "key",
+  "scriptlet",
+  "buffer",
+  "session",
+  "vault",
+  "config",
+]);
 
 function commandName(argv: string[]): { name: string; rest: string[] } | null {
   const [first, second, ...tail] = argv;
@@ -1175,6 +1502,13 @@ const AGENT_POSITIONALS: Record<string, string[]> = {
   "key.remove": ["name"],
   "scriptlet.add": ["name"],
   "scriptlet.remove": ["id"],
+  "session.screen": ["id"],
+  "session.send": ["id"],
+  "session.wait": ["id"],
+  "session.detach": ["id"],
+  "session.kill": ["id"],
+  "config.get": ["key"],
+  "config.set": ["key"],
 };
 
 /** Map an `--agent` envelope's args to the same argv a person would type. */

@@ -234,21 +234,35 @@ logout and no product logic added to generic packages all pass in the real
 browser matrix. Scrollback search and a fully keyboard-only management flow
 are explicit post-M3 follow-ups; they are not claimed by v0.3.0.
 
-## M4 — Federation, SSH and end-to-end proof (v0.4.0)
+## M4 — Persistent sessions, multi-tab, geometry and agent CLI (v0.4.0)
 
 Planned:
 
-- Brain federation through `BrainPort`, sibling queries, session summaries.
-- SSH host-key trust UX, agent/ProxyJump and persistent sessions. Connection
-  profiles, Connect/Disconnect, active panes and `host connect`/`host test`
-  ship in the v0.3.1 follow-up with the existing `accept-new` policy.
-- Extend the M3c matrix only where federation and SSH UX add real surfaces.
-- Packaging: the M2 SEA binary already embeds the core and UI; M4 extends it
-  only if federation adds assets. Update/rollback follows the Sure helper
-  pattern (M2).
+- Tier-1 in-host persistent sessions behind `SessionManager`/`SessionHost`:
+  socket drop detaches, explicit kill or the detached idle TTL ends, host
+  restart/`apply-update` ends every child.
+- Headless `@xterm/headless` screen model, atomic snapshot barrier, strict
+  socket ownership and rolling 2000-line buffer/screen-recall routes.
+- Geometry negotiation, fixed/adaptive/font-scale policy and the non-resizable
+  `script` fallback.
+- Local bearer control channel, `host.lock`/`host.runtime.json`, CLI
+  `session`/`vault`/`config` verbs and Windows compatibility.
+- Multi-tab UI is the Order 3A release surface; the final `v0.4.0` tag, release
+  assets and installer publication happen there.
 
-Exit criteria: E2E green in CI, packaged binary runs without a checkout, full
-history scan passes, and the cold-start median is still at or below 350 ms.
+Exit criteria: unit/security/docs/cold/package gates pass, the snapshot and
+ownership tests are green, and the packaged binary still starts under 350 ms.
+
+## M5 — Federation and SSH host-key UX (v0.5.0)
+
+Planned:
+
+- Brain federation through `BrainPort` and sibling queries.
+- Explicit SSH host-key trust UX, agent/ProxyJump and the remaining SSH
+  connection-management polish.
+- Extend the browser matrix only where federation/SSH add real surfaces.
+- Packaging follows the Sure helper pattern; no new runtime dependency is
+  implied by federation.
 
 ## Re-scope rules
 

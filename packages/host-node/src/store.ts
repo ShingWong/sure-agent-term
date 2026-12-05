@@ -21,7 +21,16 @@ export interface HostRecord {
   readonly address: string;
   readonly port: number;
   readonly username: string;
+  readonly geometry: HostGeometry | null;
   readonly created_at: string;
+}
+
+export interface HostGeometry {
+  readonly mode: "adaptive" | "fixed";
+  readonly cols: number;
+  readonly rows: number;
+  readonly fontScale: "none" | "fit-floor";
+  readonly minFontPx: number;
 }
 
 export interface HostInput {
@@ -30,6 +39,7 @@ export interface HostInput {
   address: string;
   port: number;
   username: string;
+  geometry?: HostGeometry | null;
 }
 
 export interface GroupRecord {
@@ -74,7 +84,7 @@ export interface TermStoreOptions {
   filename?: string;
 }
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS hosts (
@@ -84,6 +94,7 @@ CREATE TABLE IF NOT EXISTS hosts (
   address TEXT NOT NULL,
   port INTEGER NOT NULL,
   username TEXT NOT NULL,
+  geometry_json TEXT,
   created_at TEXT NOT NULL
 ) STRICT;
 
@@ -158,8 +169,36 @@ function asHost(row: Record<string, unknown>): HostRecord {
     address: String(row.address),
     port: number(row.port as number | bigint),
     username: String(row.username),
+    geometry: parseGeometry(row.geometry_json),
     created_at: String(row.created_at),
   };
+}
+
+function parseGeometry(value: unknown): HostGeometry | null {
+  if (typeof value !== "string" || value.length === 0) return null;
+  try {
+    const parsed = JSON.parse(value) as Record<string, unknown>;
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      (parsed.mode !== "adaptive" && parsed.mode !== "fixed") ||
+      typeof parsed.cols !== "number" ||
+      typeof parsed.rows !== "number" ||
+      (parsed.fontScale !== "none" && parsed.fontScale !== "fit-floor") ||
+      typeof parsed.minFontPx !== "number"
+    ) {
+      return null;
+    }
+    return {
+      mode: parsed.mode,
+      cols: parsed.cols,
+      rows: parsed.rows,
+      fontScale: parsed.fontScale,
+      minFontPx: parsed.minFontPx,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function asGroup(row: Record<string, unknown>): GroupRecord {
@@ -267,6 +306,14 @@ export class TermStore {
       }
 
       this.#db.exec(SCHEMA);
+      // Forward-only v1 -> v2: existing databases keep their rows and gain the
+      // nullable per-host geometry profile.
+      const hostColumns = this.#db.prepare("PRAGMA table_info(hosts)").all() as Array<{
+        name?: string;
+      }>;
+      if (!hostColumns.some((column) => column.name === "geometry_json")) {
+        this.#db.exec("ALTER TABLE hosts ADD COLUMN geometry_json TEXT");
+      }
       this.#db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       this.#db.exec("PRAGMA synchronous = NORMAL");
     } catch (error) {
@@ -298,9 +345,19 @@ export class TermStore {
       try {
         const result = database
           .prepare(
-            "INSERT INTO hosts (name, kind, address, port, username, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO hosts (name, kind, address, port, username, geometry_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
           )
-          .run(name, kind, address, port(input.port), username, now());
+          .run(
+            name,
+            kind,
+            address,
+            port(input.port),
+            username,
+            input.geometry === undefined || input.geometry === null
+              ? null
+              : JSON.stringify(input.geometry),
+            now(),
+          );
         const row = database
           .prepare("SELECT * FROM hosts WHERE id = ?")
           .get(number(result.lastInsertRowid));

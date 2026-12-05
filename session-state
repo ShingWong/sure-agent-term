@@ -910,3 +910,18 @@ after `TAP version 13` (44 minutes). The test script now uses
 `--test-timeout=120000 --test-force-exit`; the tag was moved to `cfd54aa` and
 the rebuilt Release succeeded. `scripts/verify-docs.mjs` now pins the README
 and plan status banners to `package.json`.
+
+## M4 persistent-sessions backend (Order 2, 2026-12-05)
+
+Implemented the Tier-1 session manager, headless screen model, snapshot
+barrier, strict socket ownership, buffer/screen-recall migration, geometry
+policy, live settings, session-keyed approvals and the local bearer control
+channel. `@xterm/headless@6.0.0` and `@xterm/addon-serialize@0.14.0` are pinned
+and lazy-loaded; `packages/core` and ABI v1 are untouched.
+
+Added `host.lock` / `host.runtime.json`, `session`/`vault`/`config` CLI verbs,
+`sessions`/`settings`/`screen`/`send`/`wait` routes, schema v2 with nullable
+`hosts.geometry_json`, and Windows-compatible shell/queue decisions. Tests now
+cover persistent detached output, snapshot chunking/fallback, cursor
+visibility, reattach invalidation, zero-frame detached output, settings and the
+one-host lock. Final v0.4.0 banners/tag/release stay in Order 3A.

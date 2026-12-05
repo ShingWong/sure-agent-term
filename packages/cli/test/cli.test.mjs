@@ -430,3 +430,90 @@ test("apply-update without a pid is a usage error and changes nothing", (t) => {
   assert.notEqual(result.code, 0);
   assert.match(result.stderr, /apply-update: usage/);
 });
+
+test("session, vault and config verbs drive the running host", async (t) => {
+  const home = tempDir(t, "sure-term-cli-");
+  const child = spawn(
+    process.execPath,
+    [CLI, "serve", "--ui", "--port", "0", "--no-open"],
+    {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        SURE_TERM_HOME: home,
+        SURE_TERM_UPDATE_URL: "",
+        SURE_TERM_BUILD: "",
+        SURE_TERM_CORE_WASM: "",
+        SURE_TERM_UI_DIR: "",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  t.after(() => {
+    if (child.exitCode === null) child.kill("SIGKILL");
+  });
+  let stdout = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  await new Promise((resolvePromise, reject) => {
+    const timer = setTimeout(() => reject(new Error(`serve did not start: ${stdout}`)), 15000);
+    const check = () => {
+      if (/UI on http:\/\/127\.0\.0\.1:\d+\//.test(stdout)) {
+        clearTimeout(timer);
+        resolvePromise();
+      }
+    };
+    child.stdout.on("data", check);
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`serve exited early with ${code}`));
+    });
+  });
+
+  const agent = (command, args = {}) =>
+    run(t, ["--agent", JSON.stringify({ command, args })], { home });
+  const created = agent("session.create", { title: "cli", cols: 80, rows: 24 });
+  assert.equal(created.code, 0, created.stderr);
+  const session = JSON.parse(created.stdout).session;
+  assert.match(session.id, /^ses_/);
+  assert.equal(session.state, "detached");
+
+  const listed = agent("session.list");
+  assert.equal(listed.code, 0, listed.stderr);
+  assert.equal(JSON.parse(listed.stdout).sessions[0].id, session.id);
+
+  const sent = agent("session.send", { id: session.id, text: "echo CLI_OK", enter: true });
+  assert.equal(sent.code, 0, sent.stderr);
+  const waited = agent("session.wait", { id: session.id, match: "CLI_OK", timeout: 5000 });
+  assert.equal(waited.code, 0, waited.stderr);
+  assert.equal(JSON.parse(waited.stdout).matched, true);
+
+  const screen = agent("session.screen", { id: session.id, view: "scrollback" });
+  assert.equal(screen.code, 0, screen.stderr);
+  assert.equal(JSON.parse(screen.stdout).lines.includes("CLI_OK"), true);
+
+  const detached = agent("session.detach", { id: session.id });
+  assert.equal(detached.code, 0, detached.stderr);
+  assert.equal(JSON.parse(agent("session.list").stdout).sessions[0].state, "detached");
+  const killed = agent("session.kill", { id: session.id });
+  assert.equal(killed.code, 0, killed.stderr);
+
+  const unlocked = run(t, ["vault", "unlock", "--passphrase-stdin"], {
+    home,
+    input: `${VAULT_PASSPHRASE}\n`,
+  });
+  assert.equal(unlocked.code, 0, unlocked.stderr);
+  const locked = run(t, ["vault", "lock"], { home });
+  assert.equal(locked.code, 0, locked.stderr);
+
+  const listedConfig = run(t, ["config", "list"], { home });
+  assert.equal(listedConfig.code, 0, listedConfig.stderr);
+  assert.match(listedConfig.stdout, /session\.maxDetachedSessions\t16/);
+  const set = run(t, ["config", "set", "session.maxDetachedSessions", "5"], { home });
+  assert.equal(set.code, 0, set.stderr);
+  const get = run(t, ["config", "get", "session.maxDetachedSessions"], { home });
+  assert.equal(get.code, 0, get.stderr);
+  assert.equal(get.stdout.trim(), "5");
+});

@@ -32,7 +32,7 @@ test("creates the forward-only schema and restrictive file modes", (t) => {
   db.close();
 
   assert.deepEqual(tables, ["group_hosts", "groups", "hosts", "scriptlets", "secrets", "settings"]);
-  assert.equal(version, 1);
+  assert.equal(version, 2);
   if (process.platform !== "win32") {
     assert.equal(statSync(dir).mode & 0o777, 0o700);
     assert.equal(statSync(store.path).mode & 0o777, 0o600);
@@ -171,4 +171,41 @@ test("rejects invalid input with stable codes", (t) => {
     () => store.hosts.add({ name: "x", kind: "local", address: "127.0.0.1", port: 2, username: "x" }),
     (error) => error.code === "E_STORE_CONFLICT",
   );
+});
+
+test("migrates a v1 hosts table forward with nullable geometry", (t) => {
+  const dir = home(t);
+  const db = new DatabaseSync(join(dir, "sure.db"));
+  db.exec(`
+    CREATE TABLE hosts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL,
+      address TEXT NOT NULL,
+      port INTEGER NOT NULL,
+      username TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    ) STRICT;
+    INSERT INTO hosts (name, kind, address, port, username, created_at)
+      VALUES ('legacy', 'local', '127.0.0.1', 22, 'dev', '2026-01-01T00:00:00.000Z');
+    PRAGMA user_version = 1;
+  `);
+  db.close();
+
+  const store = new TermStore({ home: dir });
+  try {
+    const host = store.hosts.get(1);
+    assert.equal(host.name, "legacy");
+    assert.equal(host.geometry, null);
+    const probe = new DatabaseSync(join(dir, "sure.db"));
+    try {
+      const columns = probe.prepare("PRAGMA table_info(hosts)").all().map((row) => row.name);
+      assert.equal(columns.includes("geometry_json"), true);
+      assert.equal(probe.prepare("PRAGMA user_version").get().user_version, 2);
+    } finally {
+      probe.close();
+    }
+  } finally {
+    store.close();
+  }
 });

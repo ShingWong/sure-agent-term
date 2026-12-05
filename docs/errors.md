@@ -92,6 +92,17 @@ invent a client-only failure namespace. The matrix decision is ADR-031.
 | `E_BRAIN_UNAVAILABLE` | host (M4, **reserved**) | No brain adapter is configured or reachable. | Continue without federation. |
 | `E_BRAIN_INVALID` | host (M2a) | A turn or query has the wrong shape, including a bad role or limit. | Drop the input; log only a redacted diagnostic. |
 | `E_HOST_BIND` | host (M2b-1, status 500) | The loopback server could not start or the UI directory option is missing. | Choose another port/address; report the address. |
+| `E_SESSION_NOT_FOUND` | host (M4, status 404) | A session id or pane id does not resolve to a live session. | List sessions and retry with a current id. |
+| `E_SESSION_LIMIT` | host (M4, status 429) | The detached-session or pane table cap was reached. | Kill an old detached session or raise `session.maxDetachedSessions`. |
+| `E_SESSION_EXITED` | host (M4, status 409) | A write/send targeted a session whose child has exited. | Inspect the screen and start a new session. |
+| `E_SESSION_TIMEOUT` | host (M4, status 408) | `session wait` reached its timeout. | Read the returned screen snapshot and retry with a longer timeout if appropriate. |
+| `E_SESSION_PATTERN` | host (M4, status 400) | A `session wait` regex was invalid, too long, or exceeded the `vm` CPU bound. | Use a shorter/simpler pattern or literal matching. |
+| `E_BUFFER_ALT_SCREEN` | host (M4, status 409) | `buffer clear` or `screen?ansi=1` was requested while an alternate-screen app is active. | Exit the TUI first, or request plain `view=screen` lines. |
+| `E_PTY_NOT_RESIZABLE` | host (M4, status 409) | A geometry size change targeted a non-resizable `script` fallback. | Change font scale only, or restart on a resizable PTY. |
+| `E_SETTING_INVALID` | host (M4, status 400) | A host setting is unknown or outside its documented range. | Read `GET /api/settings` and use the allowed range/enum. |
+| `E_HOST_NOT_RUNNING` | CLI (M4, exit 1) | No live `host.runtime.json` was found, or its PID is dead. | Start `sure-agent-term serve --ui`. |
+| `E_HOST_UNRESPONSIVE` | CLI (M4, exit 1) | The runtime PID is alive but the authenticated 250 ms probe failed. | Stop the stuck host and restart it; files are not unlinked while the PID lives. |
+| `E_HOST_ALREADY_RUNNING` | host (M4, status 409) | Another host owns the same `SURE_TERM_HOME`. | Stop it or use a separate `SURE_TERM_HOME`. |
 | `E_CLI_UNSUPPORTED` | CLI (M2) | A requested subcommand is unknown, or `serve`/`host connect` was requested inside the one-shot `--agent` envelope. | Print the supported surface; exit 2. |
 | `E_CLI_USAGE` | CLI (M2, exit 2) | A verb is missing required positionals, an option is unknown, or a value is malformed. | Correct the invocation. |
 | `E_CLI_INPUT` | CLI (M2) | Required stdin (passphrase, key value, body) is missing or stdin is a TTY with no prompt available. | Pipe the value or set `SURE_TERM_VAULT_PASSPHRASE`; agent mode passes it in JSON. |

@@ -358,11 +358,18 @@ Routes (all under the UI port):
 | `POST` | `/api/vault/unlock`, `/api/vault/lock` | Unlock or lock the vault. |
 | `GET` | `/api/keys` | Key names plus masked metadata; never plaintext. |
 | `PUT/DELETE` | `/api/keys/:name` | Store or delete one key value. |
-| `GET/POST` | `/api/panes` | List panes or spawn a local/SSH pane. |
-| `DELETE` | `/api/panes/:id` | Close a pane. |
-| `POST` | `/api/panes/:id/resize` | Resize a pane. |
-| `GET` | `/api/buffer?pane=` | Read the pane's bounded scrollback. |
-| `POST` | `/api/buffer/clear` | Clear one pane or every pane. |
+| `GET/POST` | `/api/panes` | Legacy alias: list attached sessions or create a session/pane. |
+| `DELETE` | `/api/panes/:id` | Legacy alias: kill the session behind a pane id. |
+| `POST` | `/api/panes/:id/resize` | Legacy alias: resize the session behind a pane id. |
+| `GET/POST` | `/api/sessions` | List live/detached sessions or create one (headless without `socketId`). |
+| `POST` | `/api/sessions/:id/attach`, `detach` | Attach a socket or explicitly detach; both keep/kill by policy. |
+| `GET` | `/api/sessions/:id/screen` | Screen recall: `view=screen|scrollback`, `lines`, `historyOnly`, `ansi`. |
+| `POST` | `/api/sessions/:id/send`, `wait` | Agent input and expect-style matching with timeout/abort cleanup. |
+| `PUT` | `/api/sessions/:id/geometry` | Live adaptive/fixed geometry and font-scale policy. |
+| `DELETE` | `/api/sessions/:id` | Kill a live session. |
+| `GET/PUT` | `/api/settings` | Read or update validated host/session/geometry settings. |
+| `GET` | `/api/buffer?session=&pane=` | Read the rolling 2000-line normal-buffer view. |
+| `POST` | `/api/buffer/clear` | Clear normal scrollback; `409 E_BUFFER_ALT_SCREEN` while alternate is active. |
 | `GET` | `/__update` | Authenticated update check; `E_UPDATE_CONFIG` only when updates are explicitly disabled. |
 | `POST` | `/__update/download` | Download and verify this platform's payload. |
 | `POST` | `/__update/apply` | Packaged only: download, swap and relaunch. |
@@ -445,6 +452,11 @@ so the pane is owned by that relay connection.
 
 ## ADR-019 — CoreBridge owns wasm memory and keeps the core zero-I/O
 
+> Amended by ADR-035: live sessions keep their 2000-line screen in the
+> host-side `@xterm/headless` emulator. CoreBridge remains the zero-I/O frame
+> codec and OSC/scriptlet parser; its legacy bounded buffer is retained for
+> ABI v1 but is no longer fed raw PTY lines.
+
 **Decision.** `CoreBridge` mounts `packages/core/dist/core.wasm` through
 `mountWasmCore` with an `instantiate` hook that supplies `env.abort` plus the
 helper's `sure` imports. It exposes `encodeData`, `encodeResize`, `encodeGroup`,
@@ -464,6 +476,10 @@ helper's `sure` imports. It exposes `encodeData`, `encodeResize`, `encodeGroup`,
   text.
 
 ## ADR-020 — Pane lifecycle is per socket, never leaked
+
+> Superseded by ADR-035 for live sessions. A relay socket close now detaches;
+> explicit kill, the idle TTL, host shutdown or `apply-update` ends the child.
+> A pane id is only a socket-scoped view of a stable session id.
 
 **Decision.** A pane is either local (`PtyHandle`) or SSH (`SshSession`). It
 owns its wasm bridge, subscribers and line-splitting state. Output is split on
@@ -631,6 +647,10 @@ console chrome always share the same Sure UI tokens.
 
 ## ADR-026 — M3a shell and the WebSocket client contract
 
+> Amended by ADR-035: the relay carries chunked snapshot frames, a monotonic
+> per-session output sequence and strict owner checks; the legacy pane alias
+> remains for the pre-M4 browser shell.
+
 **Decision.** The shell is a vanilla TypeScript module with pure helpers in
 `ui/src/protocol.ts`. It logs in with `POST /api/auth/login`, fetches
 `GET /api/config` (`uiUrl`, `relayUrl`, `version`, `build`, `coreAbi`), opens
@@ -687,6 +707,9 @@ password was merely wrong. The WebSocket still requires the session cookie and
 an allow-listed Origin; this adds no unauthenticated surface.
 
 ## ADR-027 — M3b-1 live buffer, dual clipboard and printable output
+
+> Amended by ADR-035: `/api/buffer` and export read the emulator normal buffer
+> (rolling 2000 lines); `buffer clear` is a 409 while alternate-screen is active.
 
 **Decision.** M3b-1 adds the host live-buffer endpoints, the browser dual-buffer
 clipboard and print/export, without starting the M3b-2 management surface.
@@ -1296,3 +1319,60 @@ now fails in two minutes and a leaked handle cannot stall the run. The CI
 currency step peels `github.event.before` to a commit and falls back to
 `origin/main` when the object is not in the clone; a force-moved annotated tag
 otherwise reports an old tag object that `git diff` cannot resolve.
+
+
+## ADR-035 — Persistent sessions, headless screen model and local control (M4)
+
+**Decision.** A live session owns a `PtyHandle`/`SshSession`, one bounded
+`CoreBridge` (ABI v1 frame/OSC/scriptlet codec) and one lazy-loaded
+`@xterm/headless` terminal with `scrollback: 2000`. `@xterm/headless` plus
+`@xterm/addon-serialize` is the host-side screen model; the WASM core remains
+zero-I/O and does not grow a VT screen emulator. Screen/scrollback stays in
+memory only.
+
+**Sessions and ownership.** `SessionManager` keeps stable `ses_<short>` ids.
+Each socket owns a `paneId` and an `attachGeneration`; write/resize/close/group
+messages are accepted only from the owner and only for the current generation.
+A socket drop detaches, keeping the child and emulator alive. Explicit kill,
+the detached idle TTL, host shutdown or `apply-update` ends it. Reattach
+allocates a fresh pane id, resets the socket's `WriteFence`, notifies the old
+viewer and sends a snapshot barrier.
+
+**Snapshot barrier.** `outputSeq` increments only when a chunk is submitted to
+`emulator.write`. Attach pauses the source, buffers residual chunks without
+submitting them, drains the emulator with an empty write sentinel, captures
+`barrierSeq`, serializes (cursor-visibility suffix when hidden), sends
+`snapshot-start` / 192 KiB raw chunks / `snapshot-end`, then submits and
+forwards only the buffered chunks with new sequences above `barrierSeq`.
+Source backpressure uses `pause()`/`resume()` at 256/64 KiB; non-pausable
+sources use a bounded 2 MiB coalesced queue and an `output-truncated` status.
+
+**Buffers and screen recall.** `/api/buffer` and export read `buffer.normal`
+(trimmed, capped at 2000 lines). `view=screen` reads
+`buffer.active.viewportY + y`; `view=scrollback` reads the normal history with
+optional `historyOnly`. ANSI recall is escape-safe and capped at 256 KiB with a
+reduction ladder; the alternate-screen ANSI view returns `E_BUFFER_ALT_SCREEN`.
+`buffer clear` is a 409 while alternate-screen is active.
+
+**Geometry.** `SessionGeometry` carries mode, size, font scale, minimum font
+size and `resizable`. Fixed mode ignores client resize with a
+`geometry-locked` status. The POSIX `script` fallback is non-resizable: the
+emulator is never resized independently, and size changes return
+`E_PTY_NOT_RESIZABLE` while font settings remain allowed. Per-host geometry is
+stored in `hosts.geometry_json` (schema v2, nullable, forward-only migration).
+
+**Settings/approvals.** Host settings are read from `TermStore.settings` on
+every operation, so CLI/GUI changes apply immediately. Detached sessions are
+capped by `maxDetachedSessions`; explicit detach over the cap is 429, while an
+involuntary disconnect never kills a child. Approvals are keyed by `sessionId`,
+survive reattach when `approvalOnDetach = keep`, and are cancelled on kill, exit
+or `cancel`.
+
+**Local control.** One host per `SURE_TERM_HOME` is enforced by an atomic
+`host.lock` (`wx`, 0600, PID+token). The bound host writes
+`host.runtime.json` atomically with its URL, PID and a 32-byte bearer token.
+The CLI probes the authenticated loopback health route and never unlinks a live
+PID's files. A valid bearer token is checked before body/CSRF handling,
+bypasses cookie/`x-sure-term` checks for the local control channel, and is never
+accepted from a query or cookie. The complete bearer route list is in the work
+order and `server.ts`.

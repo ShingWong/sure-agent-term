@@ -22,6 +22,8 @@ import type { SshConnectOptions, SshPort, SshSession } from "./ports.js";
 export interface SshStreamLike extends EventEmitter {
   write(data: string | Uint8Array): unknown;
   setWindow(rows: number, cols: number, height: number, width: number): void;
+  pause?(): void;
+  resume?(): void;
   end(): void;
 }
 
@@ -143,6 +145,7 @@ function toBytes(data: Uint8Array): Uint8Array {
 
 class SshSessionImpl implements SshSession {
   readonly id: string;
+  readonly pausable = true;
   readonly #client: SshClientLike;
   #stream: SshStreamLike | null = null;
   #finished = false;
@@ -213,6 +216,14 @@ class SshSessionImpl implements SshSession {
     positiveSize(cols, rows);
     if (this.#finished || this.#stream === null) return;
     this.#stream.setWindow(rows, cols, 0, 0);
+  }
+
+  pause(): void {
+    this.#stream?.pause?.();
+  }
+
+  resume(): void {
+    this.#stream?.resume?.();
   }
 
   async close(): Promise<void> {

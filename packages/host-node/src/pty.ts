@@ -45,6 +45,8 @@ export interface NodePtyProcess {
   readonly pid: number;
   write(data: string): void;
   resize(cols: number, rows: number): void;
+  pause?(): void;
+  resume?(): void;
   kill(signal?: string): void;
   onData(listener: (data: string) => void): NodePtyDisposable;
   onExit(listener: (event: { exitCode: number; signal?: number }) => void): NodePtyDisposable;
@@ -231,6 +233,8 @@ class ListenerHub {
 
 class NodePtyHandle implements PtyHandle {
   readonly pid: number;
+  readonly resizable = true;
+  readonly pausable: boolean;
   readonly #process: NodePtyProcess;
   readonly #hub = new ListenerHub();
   #subscriptions: NodePtyDisposable[] = [];
@@ -238,6 +242,7 @@ class NodePtyHandle implements PtyHandle {
   constructor(process: NodePtyProcess) {
     this.#process = process;
     this.pid = process.pid;
+    this.pausable = typeof process.pause === "function" && typeof process.resume === "function";
     this.#subscriptions.push(
       process.onData((data) => {
         this.#hub.data(toBytes(data));
@@ -262,6 +267,14 @@ class NodePtyHandle implements PtyHandle {
     validSize(cols, rows);
     if (this.#hub.exited) return;
     this.#process.resize(cols, rows);
+  }
+
+  pause(): void {
+    this.#process.pause?.();
+  }
+
+  resume(): void {
+    this.#process.resume?.();
   }
 
   kill(signal?: string): void {
@@ -291,6 +304,8 @@ class NodePtyHandle implements PtyHandle {
 
 class ScriptHandle implements PtyHandle {
   readonly pid: number;
+  readonly resizable = false;
+  readonly pausable = true;
   readonly #child: ChildProcessWithoutNullStreams;
   readonly #hub = new ListenerHub();
   #cleaned = false;
@@ -342,6 +357,16 @@ class ScriptHandle implements PtyHandle {
   resize(cols: number, rows: number): void {
     validSize(cols, rows);
     // `script` owns the child terminal; there is no portable way to resize it.
+  }
+
+  pause(): void {
+    this.#child.stdout.pause();
+    this.#child.stderr.pause();
+  }
+
+  resume(): void {
+    this.#child.stdout.resume();
+    this.#child.stderr.resume();
   }
 
   kill(signal?: string): void {

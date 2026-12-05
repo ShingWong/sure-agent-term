@@ -17,7 +17,10 @@ export const APPROVAL_MAX_PENDING = 128;
 
 export interface ApprovalInput {
   scriptletId: number;
-  pane: number;
+  /** Stable session id; survives detach/reattach under a new pane id. */
+  sessionId: string;
+  /** Current relay pane id, if the approval was created while attached. */
+  pane?: number;
   name: string;
   body: string;
 }
@@ -25,7 +28,8 @@ export interface ApprovalInput {
 export interface ApprovalSummary {
   readonly id: string;
   readonly scriptletId: number;
-  readonly pane: number;
+  readonly sessionId: string;
+  readonly pane: number | null;
   readonly name: string;
   readonly createdAt: string;
 }
@@ -114,7 +118,8 @@ export class ApprovalStore {
     const record: ApprovalRecord = {
       id: `apr_${randomUUID()}`,
       scriptletId: input.scriptletId,
-      pane: input.pane,
+      sessionId: input.sessionId,
+      pane: input.pane ?? null,
       name: input.name,
       body: input.body,
       createdAt,
@@ -147,6 +152,17 @@ export class ApprovalStore {
     return removed;
   }
 
+  /** Drop pending approvals bound to a session that ended or opted out. */
+  cancelSession(sessionId: string): number {
+    let removed = 0;
+    for (const [id, record] of this.#pending) {
+      if (record.sessionId !== sessionId) continue;
+      this.#pending.delete(id);
+      removed += 1;
+    }
+    return removed;
+  }
+
   take(id: string): ApprovalExecution {
     this.sweep();
     const record = this.#pending.get(id);
@@ -155,6 +171,7 @@ export class ApprovalStore {
     return {
       id: record.id,
       scriptletId: record.scriptletId,
+      sessionId: record.sessionId,
       pane: record.pane,
       name: record.name,
       createdAt: record.createdAt,
@@ -181,6 +198,7 @@ export class ApprovalStore {
     return {
       id: record.id,
       scriptletId: record.scriptletId,
+      sessionId: record.sessionId,
       pane: record.pane,
       name: record.name,
       createdAt: record.createdAt,

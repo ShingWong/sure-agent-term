@@ -7,7 +7,7 @@
 // token is never returned in JSON or written to a log. WebSocket upgrades also
 // require a session cookie and an allow-listed Origin.
 
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { createLoopbackHost } from "@shing.wong/sure-wasm-helper/loopback-host";
@@ -22,11 +22,14 @@ import {
   renderBufferDocument,
   sliceBuffer,
 } from "./buffer-export.js";
+import { acquireHostLock, clearRuntimeFile, controlToken as createControlToken, runtimeForCli, writeRuntimeFile, type HostLock } from "./control.js";
 import { CoreBridge, type CoreWasmSource } from "./core-bridge.js";
 import { TermError } from "./errors.js";
 import { WriteFence } from "./fencing.js";
-import type { BrainPort, PtyHandle, PtyPort, SshPort, SshSession, VaultPort } from "./ports.js";
+import type { BrainPort, PtyPort, SshPort, VaultPort } from "./ports.js";
 import { createPtyPort } from "./pty.js";
+import { SessionManager, type SessionRecord } from "./sessions.js";
+import { getHostSettings, updateHostSettings, describeSettings } from "./settings-policy.js";
 import { StoreHostKeyStore, createSshPort } from "./ssh.js";
 import { TermStore } from "./store.js";
 import {
@@ -93,30 +96,12 @@ export interface HostServerHandle {
   close(): Promise<void>;
 }
 
-interface PaneRecord {
-  readonly id: number;
-  readonly kind: "local" | "ssh";
-  cols: number;
-  rows: number;
-  readonly bridge: CoreBridge;
-  readonly pty?: PtyHandle;
-  readonly ssh?: SshSession;
-  readonly detach: Array<() => void>;
-  readonly sends: Set<string>;
-  createdBy?: string;
-  hostId?: number;
-  hostName?: string;
-  pending: Buffer;
-  bufferFull: boolean;
-  exited: boolean;
-  closed: boolean;
-}
-
 interface SocketState {
   readonly id: string;
   readonly sessionToken: string;
   send: Send | null;
-  readonly panes: Set<number>;
+  readonly panes: Map<number, { sessionId: string; generation: number }>;
+  readonly fence: WriteFence;
   greeted: boolean;
   revoked: boolean;
 }
@@ -159,6 +144,16 @@ const STATUS_BY_CODE = new Map<string, number>([
   ["E_HTTP_FORBIDDEN", 403],
   ["E_HTTP_NOT_FOUND", 404],
   ["E_HOST_INTERNAL", 500],
+  ["E_SESSION_NOT_FOUND", 404],
+  ["E_SESSION_LIMIT", 429],
+  ["E_SESSION_EXITED", 409],
+  ["E_SESSION_TIMEOUT", 408],
+  ["E_SESSION_PATTERN", 400],
+  ["E_BUFFER_ALT_SCREEN", 409],
+  ["E_PTY_NOT_RESIZABLE", 409],
+  ["E_SETTING_INVALID", 400],
+  ["E_HOST_ALREADY_RUNNING", 409],
+  ["E_HOST_UNRESPONSIVE", 503],
 ]);
 
 function statusOf(error: TermError): number {
@@ -167,6 +162,19 @@ function statusOf(error: TermError): number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseBearer(req: IncomingMessage): string | null {
+  const header = req.headers.authorization;
+  if (typeof header !== "string") return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(header);
+  return match === null ? null : match[1];
+}
+
+function tokenMatches(candidate: string, expected: string): boolean {
+  const left = Buffer.from(candidate, "utf8");
+  const right = Buffer.from(expected, "utf8");
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -380,10 +388,51 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   const pty = options.pty ?? createPtyPort();
   const ssh = options.ssh ?? createSshPort({ hostKeyStore: new StoreHostKeyStore(store.settings) });
   const auth = options.auth ?? (await TermAuth.create());
-  const fence = new WriteFence();
   const approvals = options.approvals ?? new ApprovalStore();
-  const panes = new Map<number, PaneRecord>();
   const sockets = new Map<string, SocketState>();
+  const controlToken = createControlToken();
+  let hostLock: HostLock | null = null;
+  try {
+    hostLock = acquireHostLock(store.home, controlToken);
+  } catch (error) {
+    if (ownsStore) store.close();
+    throw error;
+  }
+  const manager = new SessionManager({
+    store,
+    vault,
+    pty,
+    ssh,
+    approvals,
+    coreWasm: options.coreWasm,
+    home: options.home,
+    log,
+    hooks: {
+      send(socketId, payload) {
+        sockets.get(socketId)?.send?.(payload);
+      },
+      sendBinary(socketId, data) {
+        sockets.get(socketId)?.send?.(data);
+      },
+      bind(socketId, paneId, sessionId, generation) {
+        const socket = sockets.get(socketId);
+        if (socket === undefined) return;
+        socket.panes.set(paneId, { sessionId, generation });
+        socket.fence.reset(paneId);
+      },
+      unbind(socketId, paneId) {
+        const socket = sockets.get(socketId);
+        socket?.panes.delete(paneId);
+        socket?.fence.reset(paneId);
+      },
+      hostWrite(socketId, paneId) {
+        const socket = sockets.get(socketId);
+        if (socket === undefined) return undefined;
+        socket.fence.hostWrite(paneId);
+        return socket.fence.last(paneId) + 1;
+      },
+    },
+  });
   const allowedOrigins = new Set<string>();
   const extraOrigins = (process.env.SURE_TERM_ALLOWED_ORIGINS ?? "")
     .split(",")
@@ -399,7 +448,6 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     });
   for (const origin of extraOrigins) allowedOrigins.add(origin);
 
-  const usedPaneIds = new Set<number>();
   const vaultFailures = { count: 0, until: 0 };
   let uiPort = requestedUiPort;
   let relayPort: number = typeof options.relayPort === "number" ? options.relayPort : uiPort;
@@ -448,299 +496,44 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     return session;
   };
 
-  const broadcast = (buffer: Buffer | string): void => {
-    for (const socket of sockets.values()) socket.send?.(buffer);
-  };
-
-  const sendToPane = (pane: PaneRecord, buffer: Buffer | string): void => {
-    if (pane.sends.size > 0) {
-      for (const socketId of pane.sends) sockets.get(socketId)?.send?.(buffer);
-      return;
-    }
-    broadcast(buffer);
-  };
-
-  const forwardOsc = (pane: PaneRecord, chunk: Buffer): void => {
-    if (chunk.length === 0 || chunk[0] !== 0x1b) return;
-    let event;
+  const sessionRecord = (value: unknown): SessionRecord => {
     try {
-      event = pane.bridge.parseOsc(chunk);
-    } catch {
-      return;
+      return manager.resolve(value);
+    } catch (error) {
+      if (error instanceof TermError) throw error;
+      throw new TermError("E_SESSION_NOT_FOUND", "session not found", { status: 404 });
     }
-    if (event === null) return;
-    const text: Record<string, unknown> = {
-      type: "osc",
-      pane: pane.id,
-      kind: event.kind,
-    };
-    if (event.exitCode !== undefined) text.exitCode = event.exitCode;
-    if (event.payload !== undefined) text.b64 = event.payload.toString("base64");
-    sendToPane(pane, JSON.stringify(text));
   };
 
-  const bindPane = (pane: PaneRecord, socket: SocketState): void => {
-    socket.panes.add(pane.id);
-    pane.sends.add(socket.id);
-    if (pane.createdBy === undefined) pane.createdBy = socket.id;
-  };
-
-  const closePane = async (pane: PaneRecord): Promise<void> => {
-    if (pane.closed) return;
-    pane.closed = true;
-    for (const detach of pane.detach) {
-      try {
-        detach();
-      } catch {
-        // Cleaning up a dead pane must not fail the request.
+  const legacySessionRecord = (value: unknown): SessionRecord => {
+    try {
+      return sessionRecord(value);
+    } catch (error) {
+      if (error instanceof TermError && error.code === "E_SESSION_NOT_FOUND") {
+        throw new TermError("E_PANE_NOT_FOUND", `pane ${String(value)} does not exist`, {
+          status: 404,
+        });
       }
+      throw error;
     }
-    pane.detach.length = 0;
-    pane.sends.clear();
-    fence.reset(pane.id);
-    approvals.cancelForPane(pane.id);
-    for (const socket of sockets.values()) socket.panes.delete(pane.id);
-    panes.delete(pane.id);
-    usedPaneIds.delete(pane.id);
-    try {
-      if (pane.pty) pane.pty.kill("SIGTERM");
-      else if (pane.ssh) await pane.ssh.close();
-    } catch {
-      // The child may already be gone.
-    }
-    pane.bridge.close();
+  };
+
+  const writeSessionBody = (session: SessionRecord, body: string): void => {
+    manager.write(session.id, Buffer.from(body, "utf8"));
   };
 
   const revokeSocket = async (socket: SocketState): Promise<void> => {
     if (socket.revoked) return;
     socket.revoked = true;
     sockets.delete(socket.id);
-    const owned = [...socket.panes]
-      .map((id) => panes.get(id))
-      .filter((pane): pane is PaneRecord => pane !== undefined);
     socket.panes.clear();
-    for (const pane of owned) {
-      try {
-        await closePane(pane);
-      } catch {
-        // Revocation must not fail because one pane is already gone.
-      }
-    }
+    await manager.detachSocket(socket.id);
     socket.send?.({
       type: "error",
       code: "E_AUTH_DENIED",
       status: 401,
       message: "session revoked",
     });
-  };
-
-  const paneById = (value: unknown): PaneRecord => {
-    const numeric =
-      typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
-    const id = integer(numeric, "pane", 0, 255);
-    const pane = panes.get(id);
-    if (pane === undefined) {
-      throw new TermError("E_PANE_NOT_FOUND", `pane ${id} does not exist`, { status: 404 });
-    }
-    return pane;
-  };
-
-  /**
-   * Write a scriptlet body once through the pane's PTY/SSH session. The write
-   * consumes a host sequence in the same fence the relay uses, then tells every
-   * attached socket what the next client sequence is. The body is not logged,
-   * returned, or included in a status message.
-   */
-  const writePaneBody = (pane: PaneRecord, body: string): void => {
-    if (pane.closed) {
-      throw new TermError("E_PTY_CLOSED", "the pane is closed", { status: 409 });
-    }
-    const bytes = Buffer.from(body, "utf8");
-    fence.hostWrite(pane.id);
-    let failure: unknown = null;
-    try {
-      if (pane.pty) pane.pty.write(bytes);
-      else if (pane.ssh) pane.ssh.write(bytes);
-      else throw new TermError("E_PTY_UNAVAILABLE", "the pane has no PTY or SSH session", {
-        status: 501,
-      });
-    } catch (error) {
-      failure = error;
-    }
-    // Even a failed write consumed the host sequence; resynchronise clients.
-    sendToPane(
-      pane,
-      JSON.stringify({
-        type: "status",
-        pane: pane.id,
-        state: "fence",
-        expected: fence.last(pane.id) + 1,
-      }),
-    );
-    if (failure !== null) {
-      if (failure instanceof TermError) throw failure;
-      throw new TermError("E_PTY_CLOSED", "the pane could not accept the scriptlet body", {
-        status: 409,
-        cause: failure,
-      });
-    }
-  };
-
-  const allocatePaneId = (): number => {
-    for (let candidate = 1; candidate <= MAX_PANES; candidate += 1) {
-      if (!usedPaneIds.has(candidate)) {
-        usedPaneIds.add(candidate);
-        return candidate;
-      }
-    }
-    throw new TermError("E_PANE_LIMIT", "the pane table is full", { status: 409 });
-  };
-
-  /** One core data frame carries at most MAX_OUT - 2 bytes. */
-  const RELAY_CHUNK_BYTES = (1 << 20) - 2;
-
-  const handlePaneOutput = (pane: PaneRecord, chunk: Buffer): void => {
-    if (pane.closed || chunk.length === 0) return;
-    try {
-      for (let offset = 0; offset < chunk.length; offset += RELAY_CHUNK_BYTES) {
-        const end = Math.min(offset + RELAY_CHUNK_BYTES, chunk.length);
-        sendToPane(pane, pane.bridge.encodeData(pane.id, chunk.subarray(offset, end)));
-      }
-      forwardOsc(pane, chunk);
-      if (pane.bufferFull) return;
-      const { lines, rest } = splitLines(pane.pending, chunk);
-      pane.pending = Buffer.from(rest);
-      for (const line of lines) {
-        try {
-          pane.bridge.appendLine(line);
-        } catch (error) {
-          if (error instanceof TermError && error.code === "E_BUFFER_LIMIT") {
-            pane.bufferFull = true;
-            pane.pending = Buffer.alloc(0);
-            sendToPane(
-              pane,
-              JSON.stringify({ type: "error", code: "buffer_limit", status: 507, pane: pane.id }),
-            );
-            break;
-          }
-          throw error;
-        }
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      log(`pane ${pane.id} output failed: ${message}`);
-      void closePane(pane).catch(() => {});
-    }
-  };
-
-  const addPane = async (
-    kind: unknown,
-    hostId: unknown,
-    cols: unknown,
-    rows: unknown,
-    socketId: unknown,
-  ): Promise<PaneRecord> => {
-    if (usedPaneIds.size >= MAX_PANES) {
-      throw new TermError("E_PANE_LIMIT", "the pane table is full", { status: 409 });
-    }
-    if (kind !== "local" && kind !== "ssh") {
-      throw new TermError("E_PANE_KIND", "kind must be 'local' or 'ssh'", { status: 400 });
-    }
-    const sizeCols = integer(cols, "cols", 1, 65535);
-    const sizeRows = integer(rows, "rows", 1, 65535);
-    // Reserve synchronously so concurrent addPane calls cannot collide.
-    const id = allocatePaneId();
-    let bridge: CoreBridge;
-    try {
-      bridge = await CoreBridge.open(coreOptions);
-    } catch (error) {
-      usedPaneIds.delete(id);
-      throw error;
-    }
-    const pane: PaneRecord = {
-      id,
-      kind,
-      cols: sizeCols,
-      rows: sizeRows,
-      bridge,
-      detach: [],
-      sends: new Set(),
-      pending: Buffer.alloc(0),
-      bufferFull: false,
-      exited: false,
-      closed: false,
-    };
-    try {
-      if (kind === "local") {
-        const handle = await pty.spawn({
-          command: process.env.SURE_TERM_SHELL || process.env.SHELL || "/bin/sh",
-          args: [],
-          cwd: options.home,
-          cols: sizeCols,
-          rows: sizeRows,
-        });
-        (pane as { pty?: PtyHandle }).pty = handle;
-        pane.detach.push(
-          handle.onData((data) => handlePaneOutput(pane, Buffer.from(data))),
-        );
-        pane.detach.push(handle.onExit((exitCode) => {
-          pane.exited = true;
-          if (pane.closed) return;
-          sendToPane(
-            pane,
-            JSON.stringify({ type: "status", pane: pane.id, state: "exited", exitCode }),
-          );
-        }));
-      } else {
-        if (hostId === undefined) {
-          throw new TermError("E_HTTP_BODY", "hostId is required for an ssh pane", { status: 400 });
-        }
-        const record = store.hosts.get(integer(hostId, "hostId", 1));
-        if (record === null) {
-          throw new TermError("E_HOST_NOT_FOUND", "the SSH host is not in the store", { status: 404 });
-        }
-        pane.hostId = record.id;
-        pane.hostName = record.name;
-        const credentials = await sshCredentials(vault, record.id);
-        const session = await ssh.connect({
-          host: record.address,
-          port: record.port,
-          username: record.username,
-          hostKey: "accept-new",
-          cols: sizeCols,
-          rows: sizeRows,
-          ...credentials,
-        });
-        (pane as { ssh?: SshSession }).ssh = session;
-        pane.detach.push(
-          session.onData((data) => handlePaneOutput(pane, Buffer.from(data))),
-        );
-        pane.detach.push(session.onExit((reason) => {
-          pane.exited = true;
-          if (pane.closed) return;
-          sendToPane(
-            pane,
-            JSON.stringify({ type: "status", pane: pane.id, state: "exited", reason }),
-          );
-        }));
-      }
-      panes.set(id, pane);
-      if (typeof socketId === "string") {
-        const socket = sockets.get(socketId);
-        if (socket !== undefined) bindPane(pane, socket);
-      }
-      if (pane.sends.size === 0) {
-        // A pane created before its socket connects is picked up by the first
-        // socket that touches it; a pane created while sockets exist is bound
-        // to them so onWsClose cleans it up.
-        for (const socket of sockets.values()) bindPane(pane, socket);
-      }
-      return pane;
-    } catch (error) {
-      usedPaneIds.delete(id);
-      pane.bridge.close();
-      throw error;
-    }
   };
 
   const allowedUiOrigins = (): string[] => [
@@ -846,7 +639,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
     const optionsUpdate = options.update ?? {};
     if (pathname === "/__update") {
-      json(res, 200, await checkTermUpdate(optionsUpdate));
+      const result = await checkTermUpdate(optionsUpdate);
+      json(res, 200, { ...result, liveSessions: manager.liveSessions() });
       return;
     }
     if (updateBusy) {
@@ -898,6 +692,23 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       return true;
     }
 
+    // Local control channel: a valid bearer token is checked before the body
+    // and before cookie/CSRF checks. It is never accepted from query/cookie.
+    const bearer = parseBearer(req);
+    let controlAuth = false;
+    if (bearer !== null) {
+      if (!tokenMatches(bearer, controlToken)) {
+        json(res, 401, {
+          error: "E_AUTH_DENIED",
+          code: "E_AUTH_DENIED",
+          status: 401,
+          message: "invalid control token",
+        });
+        return true;
+      }
+      controlAuth = true;
+    }
+
     /**
      * Same-site cookies are port-agnostic, so a page on any other loopback
      * port could otherwise POST here with the session cookie. Mutations must
@@ -906,7 +717,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
      * logout as well as every pane/scriptlet/key/host mutation.
      */
     const mutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
-    if (mutating) {
+    if (mutating && !controlAuth) {
       if (req.headers["x-sure-term"] !== "1") {
         forbidden(res, "the x-sure-term header is required");
         return true;
@@ -916,6 +727,19 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         forbidden(res, "origin not allowed");
         return true;
       }
+      const contentType = req.headers["content-type"];
+      const hasBody =
+        Number(req.headers["content-length"] ?? 0) > 0 ||
+        req.headers["transfer-encoding"] !== undefined;
+      if (
+        hasBody &&
+        (typeof contentType !== "string" || !/^application\/json\b/i.test(contentType))
+      ) {
+        forbidden(res, "content-type must be application/json");
+        return true;
+      }
+    }
+    if (mutating && controlAuth) {
       const contentType = req.headers["content-type"];
       const hasBody =
         Number(req.headers["content-length"] ?? 0) > 0 ||
@@ -961,12 +785,21 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
 
     if (method === "GET" && pathname === "/api/health") {
-      json(res, 200, { status: "ok", name: "sure-agent-term" });
+      json(
+        res,
+        200,
+        controlAuth
+          ? { status: "ok", name: "sure-agent-term", ok: true, pid: process.pid }
+          : { status: "ok", name: "sure-agent-term" },
+      );
       return true;
     }
 
-    const session = await requireSession(req, res);
-    if (session === null) return true;
+    let session: AuthSession | null = null;
+    if (!controlAuth) {
+      session = await requireSession(req, res);
+      if (session === null) return true;
+    }
 
     if (pathname === "/__update" || pathname === "/__update/download" || pathname === "/__update/apply") {
       await handleUpdate(req, res, pathname, method);
@@ -992,7 +825,11 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
 
     if (method === "GET" && pathname === "/api/auth/session") {
-      json(res, 200, { identity: session.identity, expiresAt: session.expiresAt });
+      if (controlAuth) {
+        json(res, 200, { control: true });
+        return true;
+      }
+      json(res, 200, { identity: session!.identity, expiresAt: session!.expiresAt });
       return true;
     }
 
@@ -1113,15 +950,16 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         });
       }
       const request = await readJson(req);
-      const pane = paneById(request.pane);
+      const session = request.sessionId === undefined ? legacySessionRecord(request.pane) : sessionRecord(request.sessionId);
       if (scriptlet.mode === "auto") {
-        writePaneBody(pane, scriptlet.body);
-        json(res, 200, { ran: true });
+        writeSessionBody(session, scriptlet.body);
+        json(res, 200, { ran: true, sessionId: session.id, pane: session.paneId });
         return true;
       }
       const approval = approvals.create({
         scriptletId: scriptlet.id,
-        pane: pane.id,
+        sessionId: session.id,
+        ...(session.paneId === null ? {} : { pane: session.paneId }),
         name: scriptlet.name,
         body: scriptlet.body,
       });
@@ -1151,13 +989,14 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         return true;
       }
       const approval = approvals.take(approvalId);
-      const pane = paneById(approval.pane);
-      writePaneBody(pane, approval.body);
+      const session = sessionRecord(approval.sessionId);
+      writeSessionBody(session, approval.body);
       json(res, 200, {
         ok: true,
         ran: true,
         approvalId: approval.id,
         scriptletId: approval.scriptletId,
+        sessionId: approval.sessionId,
         pane: approval.pane,
       });
       return true;
@@ -1222,77 +1061,174 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       }
     }
 
-    if (method === "GET" && pathname === "/api/panes") {
-      json(res, 200, {
-        panes: [...panes.values()].map((pane) => ({
-          id: pane.id,
-          kind: pane.kind,
-          hostId: pane.hostId ?? null,
-          hostName: pane.hostName ?? null,
-          cols: pane.cols,
-          rows: pane.rows,
-          alive: !pane.closed && !pane.exited,
-        })),
+    if (method === "GET" && pathname === "/api/sessions") {
+      json(res, 200, { sessions: manager.list() });
+      return true;
+    }
+    if (method === "POST" && pathname === "/api/sessions") {
+      const body = await readJson(req);
+      const kind = body.kind;
+      if (kind !== "local" && kind !== "ssh") {
+        throw new TermError("E_HTTP_BODY", "kind must be 'local' or 'ssh'", { status: 400 });
+      }
+      const session = await manager.create({
+        kind,
+        ...(body.hostId === undefined ? {} : { hostId: integer(body.hostId, "hostId", 1, Number.MAX_SAFE_INTEGER) }),
+        ...(typeof body.title === "string" ? { title: body.title } : {}),
+        ...(body.cols === undefined ? {} : { cols: integer(body.cols, "cols", 1, 65535) }),
+        ...(body.rows === undefined ? {} : { rows: integer(body.rows, "rows", 1, 65535) }),
+        ...(isRecord(body.geometry) ? { geometry: body.geometry } : {}),
+        ...(typeof body.socketId === "string" ? { socketId: body.socketId } : {}),
       });
+      json(res, 201, { session });
+      return true;
+    }
+    const sessionPath = /^\/api\/sessions\/([^/]+)(?:\/(attach|detach|send|wait|screen|geometry))?$/.exec(pathname);
+    if (sessionPath) {
+      const id = decodeURIComponent(sessionPath[1]);
+      const action = sessionPath[2];
+      if (action === "attach" && method === "POST") {
+        const body = await readJson(req);
+        if (typeof body.socketId !== "string") {
+          throw new TermError("E_HTTP_BODY", "socketId is required", { status: 400 });
+        }
+        const attached = await manager.attach(id, body.socketId);
+        json(res, 200, { session: attached.session, paneId: attached.paneId });
+        return true;
+      }
+      if (action === "detach" && method === "POST") {
+        await manager.detach(id);
+        json(res, 200, { ok: true, session: manager.get(id) });
+        return true;
+      }
+      if (action === "send" && method === "POST") {
+        const body = await readJson(req);
+        manager.send(id, {
+          ...(typeof body.text === "string" ? { text: body.text } : {}),
+          ...(typeof body.b64 === "string" ? { b64: body.b64 } : {}),
+          ...(body.enter === true ? { enter: true } : {}),
+          ...(body.bracketedPaste === true ? { bracketedPaste: true } : {}),
+        });
+        json(res, 200, { ok: true });
+        return true;
+      }
+      if (action === "wait" && method === "POST") {
+        const body = await readJson(req);
+        const match = requireString(body.match, "match");
+        const controller = new AbortController();
+        req.on("close", () => controller.abort());
+        res.on("close", () => controller.abort());
+        const result = await manager.wait(id, {
+          match,
+          ...(body.regex === true ? { regex: true } : {}),
+          ...(body.timeoutMs === undefined ? {} : { timeoutMs: integer(body.timeoutMs, "timeoutMs", 100, 60000) }),
+          ...(body.view === "screen" || body.view === "scrollback" ? { view: body.view } : {}),
+          signal: controller.signal,
+        });
+        if (result === null) {
+          json(res, 200, { aborted: true });
+          return true;
+        }
+        json(res, 200, result);
+        return true;
+      }
+      if (action === "screen" && method === "GET") {
+        const view = url.searchParams.get("view");
+        const lines = url.searchParams.get("lines");
+        json(
+          res,
+          200,
+          manager.screen(id, {
+            ...(view === "screen" || view === "scrollback" ? { view } : {}),
+            ...(lines === null ? {} : { lines: integer(Number(lines), "lines", 1, 2000) }),
+            ...(url.searchParams.get("historyOnly") === "1" ? { historyOnly: true } : {}),
+            ...(url.searchParams.get("ansi") === "1" ? { ansi: true } : {}),
+          }),
+        );
+        return true;
+      }
+      if (action === "geometry" && method === "PUT") {
+        const body = await readJson(req);
+        json(res, 200, { session: manager.setGeometry(id, body) });
+        return true;
+      }
+      if (action === undefined && method === "DELETE") {
+        await manager.kill(id);
+        json(res, 200, { ok: true });
+        return true;
+      }
+    }
+
+    if (method === "GET" && pathname === "/api/settings") {
+      json(res, 200, {
+        settings: getHostSettings(store),
+        entries: describeSettings(store),
+      });
+      return true;
+    }
+    if (method === "PUT" && pathname === "/api/settings") {
+      const body = await readJson(req);
+      json(res, 200, { settings: updateHostSettings(store, body) });
+      return true;
+    }
+
+    const legacyPane = (session: ReturnType<SessionManager["list"]>[number]) => ({
+      id: session.paneId,
+      kind: session.kind,
+      hostId: session.hostId,
+      hostName: session.hostName,
+      cols: session.geometry.cols,
+      rows: session.geometry.rows,
+      alive: session.state !== "exited",
+    });
+
+    if (method === "GET" && pathname === "/api/panes") {
+      json(res, 200, { panes: manager.attached().map(legacyPane) });
       return true;
     }
     if (method === "POST" && pathname === "/api/panes") {
       const body = await readJson(req);
-      const pane = await addPane(
-        body.kind,
-        body.hostId,
-        body.cols,
-        body.rows,
-        body.socketId,
-      );
-      json(res, 201, {
-        pane: {
-          id: pane.id,
-          kind: pane.kind,
-          hostId: pane.hostId ?? null,
-          hostName: pane.hostName ?? null,
-          cols: pane.cols,
-          rows: pane.rows,
-          alive: true,
-        },
+      const kind = body.kind;
+      if (kind !== "local" && kind !== "ssh") {
+        throw new TermError("E_PANE_KIND", "kind must be 'local' or 'ssh'", { status: 400 });
+      }
+      const session = await manager.create({
+        kind,
+        ...(body.hostId === undefined ? {} : { hostId: integer(body.hostId, "hostId", 1, Number.MAX_SAFE_INTEGER) }),
+        ...(body.cols === undefined ? {} : { cols: integer(body.cols, "cols", 1, 65535) }),
+        ...(body.rows === undefined ? {} : { rows: integer(body.rows, "rows", 1, 65535) }),
+        ...(typeof body.socketId === "string"
+          ? { socketId: body.socketId }
+          : sockets.size > 0
+            ? { socketId: sockets.keys().next().value as string }
+            : { legacyPane: true }),
       });
+      json(res, 201, { pane: legacyPane(session) });
       return true;
     }
     const paneDelete = /^\/api\/panes\/(\d+)$/.exec(pathname);
     if (method === "DELETE" && paneDelete) {
-      const pane = paneById(Number(paneDelete[1]));
-      await closePane(pane);
+      const session = legacySessionRecord(Number(paneDelete[1]));
+      await manager.kill(session.id);
       json(res, 200, { ok: true });
       return true;
     }
     const paneResize = /^\/api\/panes\/(\d+)\/resize$/.exec(pathname);
     if (method === "POST" && paneResize) {
-      const pane = paneById(Number(paneResize[1]));
+      const session = legacySessionRecord(Number(paneResize[1]));
       const body = await readJson(req);
-      const cols = integer(body.cols, "cols", 1, 65535);
-      const rows = integer(body.rows, "rows", 1, 65535);
-      // Validate through the same core codec the relay uses.
-      const decoded = (await codecBridge()).decodeFrame(
-        (await codecBridge()).encodeResize(pane.id, cols, rows),
-      );
-      if (decoded.kind !== "resize" || decoded.cols !== cols || decoded.rows !== rows) {
-        throw new TermError("E_FRAME_INVALID", "resize did not round-trip", { status: 400 });
-      }
-      if (pane.pty) pane.pty.resize(cols, rows);
-      else if (pane.ssh) pane.ssh.resize(cols, rows);
-      pane.cols = cols;
-      pane.rows = rows;
-      json(res, 200, { ok: true, cols, rows });
+      const updated = manager.resize(session.id, body.cols, body.rows);
+      json(res, 200, { ok: true, cols: updated.geometry.cols, rows: updated.geometry.rows });
       return true;
     }
 
-    /**
-     * A pane owns a live CoreBridge buffer. `offset` selects a window, `limit`
-     * defaults to 500 and is clamped to 2000. `truncated` is true when the
-     * window omits either earlier lines (offset > 0) or later lines.
-     */
-    const bufferWindow = (pane: PaneRecord): ReturnType<typeof sliceBuffer> => {
-      const all = pane.bridge.bufferLines().map((line) => line.toString("utf8"));
+    const bufferSession = (): SessionRecord => {
+      const sessionId = url.searchParams.get("session");
+      if (sessionId !== null) return sessionRecord(sessionId);
+      return legacySessionRecord(url.searchParams.get("pane"));
+    };
+    const bufferWindow = (session: SessionRecord): ReturnType<typeof sliceBuffer> => {
+      const all = manager.bufferLines(session.id);
       const offset = queryInteger(url, "offset", 0, 0, Number.MAX_SAFE_INTEGER);
       const limit = queryInteger(url, "limit", BUFFER_DEFAULT_LIMIT, 1, BUFFER_MAX_LIMIT);
       if (offset > all.length) {
@@ -1302,14 +1238,15 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
           { status: 416, details: { total: all.length, offset } },
         );
       }
-      return sliceBuffer(pane.id, all, offset, clampBufferLimit(limit));
+      return sliceBuffer(session.paneId ?? 0, all, offset, clampBufferLimit(limit));
     };
 
     if (method === "GET" && pathname === "/api/buffer") {
-      const pane = paneById(url.searchParams.get("pane"));
-      const slice = bufferWindow(pane);
+      const session = bufferSession();
+      const slice = bufferWindow(session);
       json(res, 200, {
-        pane: pane.id,
+        pane: session.paneId,
+        sessionId: session.id,
         lines: slice.lines,
         total: slice.total,
         truncated: slice.truncated,
@@ -1317,8 +1254,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
       return true;
     }
     if (method === "GET" && pathname === "/api/buffer/export") {
-      const pane = paneById(url.searchParams.get("pane"));
-      const slice = bufferWindow(pane);
+      const session = bufferSession();
+      const slice = bufferWindow(session);
       const format = url.searchParams.get("format") ?? "txt";
       if (format !== "txt" && format !== "json" && format !== "html") {
         throw new TermError("E_HTTP_BODY", "format must be txt, json or html", { status: 400 });
@@ -1334,7 +1271,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
           res,
           200,
           JSON.stringify({
-            pane: pane.id,
+            pane: session.paneId,
+            sessionId: session.id,
             lines: slice.lines,
             total: slice.total,
             truncated: slice.truncated,
@@ -1361,20 +1299,19 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
     if (method === "POST" && pathname === "/api/buffer/clear") {
       const body = await readJson(req);
+      if (body.sessionId !== undefined || body.pane !== undefined) {
+        const session =
+          body.sessionId === undefined
+            ? legacySessionRecord(body.pane)
+            : sessionRecord(body.sessionId);
+        manager.clearBuffer(session.id);
+        json(res, 200, { ok: true, cleared: 1 });
+        return true;
+      }
       let cleared = 0;
-      if (body.pane !== undefined) {
-        const pane = paneById(body.pane);
-        pane.bridge.clearBuffer();
-        pane.bufferFull = false;
-        pane.pending = Buffer.alloc(0);
-        cleared = 1;
-      } else {
-        for (const pane of panes.values()) {
-          pane.bridge.clearBuffer();
-          pane.bufferFull = false;
-          pane.pending = Buffer.alloc(0);
-          cleared += 1;
-        }
+      for (const session of manager.list()) {
+        manager.clearBuffer(session.id);
+        cleared += 1;
       }
       json(res, 200, { ok: true, cleared });
       return true;
@@ -1440,7 +1377,8 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
           id: randomSocketId(),
           sessionToken: session.token,
           send: null,
-          panes: new Set(),
+          panes: new Map(),
+          fence: new WriteFence(),
           greeted: false,
           revoked: false,
         };
@@ -1488,14 +1426,40 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
 
         if (message.type === "hello") return;
 
-        if (message.type === "write") {
-          let pane: PaneRecord;
-          try {
-            pane = paneById(message.pane);
-          } catch (error) {
-            send({ type: "error", code: "invalid", status: 404, message: "unknown pane" });
-            return;
+        const bindingFor = (paneValue: unknown) => {
+          const paneId = integer(paneValue, "pane", 0, 255);
+          const binding = socket.panes.get(paneId);
+          if (binding === undefined) {
+            send({
+              type: "error",
+              code: "forbidden",
+              status: 403,
+              pane: paneId,
+              message: "pane is not owned by this socket",
+            });
+            return null;
           }
+          const session = manager.resolve(binding.sessionId);
+          if (
+            session.ownerSocketId !== socket.id ||
+            session.paneId !== paneId ||
+            session.attachGeneration !== binding.generation
+          ) {
+            send({
+              type: "error",
+              code: "forbidden",
+              status: 403,
+              pane: paneId,
+              message: "pane is not owned by this socket",
+            });
+            return null;
+          }
+          return { paneId, session };
+        };
+
+        if (message.type === "write") {
+          const bound = bindingFor(message.pane);
+          if (bound === null) return;
           let bytes: Buffer;
           try {
             bytes = decodeBase64(message.b64, "b64");
@@ -1503,19 +1467,15 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
             send({ type: "error", code: "invalid", status: 400, message: "b64 must be base64" });
             return;
           }
-          if (pane.closed) {
-            send({ type: "error", code: "E_PTY_CLOSED", status: 409, message: "the pane is closed" });
-            return;
-          }
           try {
-            fence.accept(pane.id, message.seq as number);
+            socket.fence.accept(bound.paneId, message.seq as number);
           } catch (error) {
             if (error instanceof TermError && error.code === "E_STALE_WRITE") {
               send({
                 type: "error",
                 code: "stale",
                 status: 409,
-                pane: pane.id,
+                pane: bound.paneId,
                 expected: error.expected,
                 got: error.got,
               });
@@ -1523,47 +1483,42 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
             }
             throw error;
           }
-          bindPane(pane, socket);
           try {
-            if (pane.pty) pane.pty.write(bytes);
-            else if (pane.ssh) pane.ssh.write(bytes);
+            manager.write(bound.session.id, bytes, { host: false });
           } catch (error) {
             const code = error instanceof TermError ? error.code : "E_PTY_CLOSED";
-            send({ type: "error", code, status: 409, message: "the pane is closed" });
+            send({ type: "error", code, status: 409, message: "the session is closed" });
           }
           return;
         }
 
         if (message.type === "resize") {
-          let pane: PaneRecord;
+          const bound = bindingFor(message.pane);
+          if (bound === null) return;
           try {
-            pane = paneById(message.pane);
-            const cols = integer(message.cols, "cols", 1, 65535);
-            const rows = integer(message.rows, "rows", 1, 65535);
-            const bridge = await codecBridge();
-            const decoded = bridge.decodeFrame(bridge.encodeResize(pane.id, cols, rows));
-            if (decoded.kind !== "resize" || decoded.cols !== cols || decoded.rows !== rows) {
-              throw new TermError("E_FRAME_INVALID", "resize did not round-trip", { status: 400 });
-            }
-            bindPane(pane, socket);
-            if (pane.pty) pane.pty.resize(cols, rows);
-            else if (pane.ssh) pane.ssh.resize(cols, rows);
-            pane.cols = cols;
-            pane.rows = rows;
-            send({ type: "status", pane: pane.id, state: "resized", cols, rows });
+            manager.resize(
+              bound.session.id,
+              integer(message.cols, "cols", 1, 65535),
+              integer(message.rows, "rows", 1, 65535),
+            );
           } catch (error) {
             const code = error instanceof TermError ? error.code : "E_HOST_INTERNAL";
-            send({ type: "error", code, status: error instanceof TermError ? statusOf(error) : 500, message: "resize failed" });
+            send({
+              type: "error",
+              code,
+              status: error instanceof TermError ? statusOf(error) : 500,
+              message: "resize failed",
+            });
           }
           return;
         }
 
         if (message.type === "close") {
+          const bound = bindingFor(message.pane);
+          if (bound === null) return;
           try {
-            const pane = paneById(message.pane);
-            bindPane(pane, socket);
-            await closePane(pane);
-            send({ type: "status", pane: pane.id, state: "closed" });
+            await manager.kill(bound.session.id);
+            send({ type: "status", pane: bound.paneId, state: "closed" });
           } catch {
             send({ type: "error", code: "invalid", status: 404, message: "unknown pane" });
           }
@@ -1572,6 +1527,10 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
 
         if (message.type === "group") {
           try {
+            if (socket.panes.size === 0) {
+              send({ type: "error", code: "forbidden", status: 403, message: "no owned sessions in group" });
+              return;
+            }
             const group = integer(message.group, "group", 0, 255);
             const payload = decodeBase64(message.b64, "b64");
             const bridge = await codecBridge();
@@ -1580,7 +1539,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
             if (decoded.kind !== "group" || decoded.pane !== group) {
               throw new TermError("E_FRAME_INVALID", "group did not round-trip", { status: 400 });
             }
-            for (const target of sockets.values()) target.send?.(frame);
+            send(frame);
           } catch {
             send({ type: "error", code: "invalid", status: 400, message: "group failed" });
           }
@@ -1593,16 +1552,11 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         const socket = info.context as SocketState | undefined;
         if (socket === undefined) return;
         sockets.delete(socket.id);
-        const owned = [...socket.panes]
-          .map((id) => panes.get(id))
-          .filter((pane): pane is PaneRecord => pane !== undefined);
-        for (const pane of owned) {
-          pane.sends.delete(socket.id);
-          if (pane.sends.size === 0 || pane.createdBy === socket.id) await closePane(pane);
-        }
+        await manager.detachSocket(socket.id);
       },
     });
   } catch (error) {
+    hostLock?.release();
     if (ownsStore) store.close();
     if (error instanceof TermError) throw error;
     throw new TermError("E_HOST_BIND", "the loopback host could not start", {
@@ -1615,18 +1569,36 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   // the request handlers above never observe the pre-bind placeholder values.
   uiPort = host.uiPort;
   relayPort = host.relayPort;
+  try {
+    writeRuntimeFile(store.home, {
+      pid: process.pid,
+      uiUrl: host.uiUrl,
+      token: controlToken,
+      startedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    await host.close();
+    hostLock?.release();
+    if (ownsStore) store.close();
+    throw error;
+  }
 
   let closed = false;
   const closeAll = async (): Promise<void> => {
     if (closed) return;
     closed = true;
-    for (const pane of [...panes.values()]) await closePane(pane);
-    if (codec !== null) {
-      codec.close();
-      codec = null;
+    try {
+      await manager.closeAll();
+    } finally {
+      clearRuntimeFile(store.home, process.pid, controlToken);
+      hostLock?.release();
+      if (codec !== null) {
+        codec.close();
+        codec = null;
+      }
+      await host.close();
+      if (ownsStore) store.close();
     }
-    await host.close();
-    if (ownsStore) store.close();
   };
   shutdown = closeAll;
   return {

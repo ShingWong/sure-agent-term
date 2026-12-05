@@ -13,7 +13,7 @@ import { join } from "node:path";
 
 import { WebSocket } from "ws";
 
-import { startHostServer, ApprovalStore, TermAuth, TermStore, Vault } from "../dist/index.js";
+import { startHostServer, ApprovalStore, TermAuth, TermStore, Vault, readRuntimeFile } from "../dist/index.js";
 
 const EMAIL = "admin@example.com";
 const PASSWORD = ["Local", "Admin", "1"].join("");
@@ -984,6 +984,8 @@ test("authenticated writes are fenced, resize/group round-trip and output is bin
   const resized = await client.json((message) => message.state === "resized");
   assert.equal(resized.cols, 100);
   assert.deepEqual(handle.resizes.at(-1), [100, 40]);
+  const resizeFrame = await client.binary((frame) => frame[0] === 0x01);
+  assert.deepEqual(resizeFrame, Buffer.from([0x01, paneId, 0, 100, 0, 40]));
 
   client.ws.send(JSON.stringify({ type: "group", group: 5, b64: Buffer.from("grp").toString("base64") }));
   const groupFrame = await client.binary((frame) => frame[0] === 0x02);
@@ -1016,15 +1018,17 @@ test("authenticated writes are fenced, resize/group round-trip and output is bin
 
   client.ws.close();
   const started = Date.now();
-  while (!handle.kills.includes("SIGTERM")) {
-    if (Date.now() - started > 2000) throw new Error("onWsClose did not kill the pane");
+  while ((await api(server, "/api/panes", { cookie })).json.panes.length !== 0) {
+    if (Date.now() - started > 2000) throw new Error("onWsClose did not detach the pane");
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  const panes = await api(server, "/api/panes", { cookie });
-  assert.deepEqual(panes.json.panes, []);
+  assert.equal(handle.kills.length, 0, "socket close detaches; it must not kill the child");
+  const detached = await api(server, "/api/sessions", { cookie });
+  assert.equal(detached.json.sessions.length, 1);
+  assert.equal(detached.json.sessions[0].state, "detached");
 });
 
-test("buffer stops at 2000 lines, reports 507 and clears", async (t) => {
+test("rolling emulator buffer keeps 2000 lines and clears", async (t) => {
   const parts = fixture(t);
   const server = await start(t, parts);
   const cookie = await login(server);
@@ -1046,14 +1050,15 @@ test("buffer stops at 2000 lines, reports 507 and clears", async (t) => {
 
   const many = Array.from({ length: 2001 }, (_, index) => `line ${index}`).join("\r\n") + "\r\n";
   handle.emitData(many);
-  const limited = await client.json((message) => message.code === "buffer_limit");
-  assert.equal(limited.status, 507);
+  await new Promise((resolve) => setTimeout(resolve, 100));
 
   const buffer = await api(server, `/api/buffer?pane=${paneId}&limit=2000`, { cookie });
+  assert.equal(buffer.status, 200);
   assert.equal(buffer.json.lines.length, 2000);
   assert.equal(buffer.json.total, 2000);
   assert.equal(buffer.json.truncated, false);
-  assert.equal(buffer.json.lines[1999], "line 1999");
+  assert.equal(buffer.json.lines[0], "line 1");
+  assert.equal(buffer.json.lines[1999], "line 2000");
 
   const cleared = await api(server, "/api/buffer/clear", {
     method: "POST",
@@ -1150,7 +1155,7 @@ test("live-buffer windows are bounded, truncated honestly and export three forma
   );
   assert.equal(json.status, 200);
   assert.match(json.headers.get("content-type"), /^application\/json/);
-  assert.deepEqual(Object.keys(json.json).sort(), ["lines", "pane", "total", "truncated"]);
+  assert.deepEqual(Object.keys(json.json).sort(), ["lines", "pane", "sessionId", "total", "truncated"]);
   assert.equal(json.json.pane, paneId);
   assert.equal(json.json.total, 600);
   assert.equal(json.json.lines.length, 5);
@@ -1263,6 +1268,7 @@ test("auto scriptlets write once; semi-auto waits for an explicit approval", asy
     "name",
     "pane",
     "scriptletId",
+    "sessionId",
   ]);
   assert.equal(list.json.approvals[0].name, "Deploy check");
   assert.equal(list.json.approvals[0].pane, paneId);
@@ -1382,4 +1388,164 @@ test("expired approvals are rejected with E_APPROVAL_NOT_FOUND", async (t) => {
   assert.equal(expired.status, 409);
   assert.equal(expired.json.code, "E_APPROVAL_NOT_FOUND");
   assert.equal(parts.pty.handles[0].writes.length, 0);
+});
+
+test("persistent sessions serve screen, send and wait while detached", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+
+  const created = await api(server, "/api/sessions", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", cols: 80, rows: 24 },
+  });
+  assert.equal(created.status, 201);
+  const id = created.json.session.id;
+  assert.equal(created.json.session.state, "detached");
+  assert.equal(created.json.session.paneId, null);
+  const handle = parts.pty.handles[0];
+  handle.emitData("HELLO\r\nREADY\r\n");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  const screen = await api(server, `/api/sessions/${id}/screen?view=screen`, { cookie });
+  assert.equal(screen.status, 200);
+  assert.equal(screen.json.lines.includes("READY"), true);
+  const scrollback = await api(server, `/api/sessions/${id}/screen?view=scrollback`, { cookie });
+  assert.deepEqual(scrollback.json.lines, ["HELLO", "READY"]);
+  const ansi = await api(server, `/api/sessions/${id}/screen?view=scrollback&ansi=1`, { cookie });
+  assert.equal(ansi.status, 200);
+  assert.match(ansi.json.ansi, /HELLO/);
+  assert.equal("lines" in ansi.json, false);
+
+  const sent = await api(server, `/api/sessions/${id}/send`, {
+    method: "POST",
+    cookie,
+    body: { text: "echo hi", enter: true },
+  });
+  assert.equal(sent.status, 200);
+  assert.equal(handle.writes.at(-1).toString(), "echo hi\r");
+
+  const waiting = api(server, `/api/sessions/${id}/wait`, {
+    method: "POST",
+    cookie,
+    body: { match: "DONE", timeoutMs: 1000 },
+  });
+  setTimeout(() => handle.emitData("\r\nDONE\r\n"), 30);
+  const waited = await waiting;
+  assert.equal(waited.status, 200);
+  assert.equal(waited.json.matched, true);
+  assert.equal(waited.json.line, "DONE");
+
+  const detached = await api(server, `/api/sessions/${id}/detach`, {
+    method: "POST",
+    cookie,
+    body: {},
+  });
+  assert.equal(detached.status, 200);
+});
+
+test("reattach invalidates a stale pane binding", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const origin = `http://127.0.0.1:${server.uiPort}`;
+  const clientA = await openClient(server, cookie, origin);
+  clientA.ws.send(JSON.stringify({ type: "hello" }));
+  const greetA = await clientA.json((message) => message.type === "status" && typeof message.socket === "string");
+  const created = await api(server, "/api/sessions", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", socketId: greetA.socket },
+  });
+  assert.equal(created.status, 201);
+  const id = created.json.session.id;
+  const paneA = created.json.session.paneId;
+  assert.equal(Number.isInteger(paneA), true);
+
+  const clientB = await openClient(server, cookie, origin);
+  clientB.ws.send(JSON.stringify({ type: "hello" }));
+  const greetB = await clientB.json((message) => message.type === "status" && typeof message.socket === "string");
+  const attached = await api(server, `/api/sessions/${id}/attach`, {
+    method: "POST",
+    cookie,
+    body: { socketId: greetB.socket },
+  });
+  assert.equal(attached.status, 200);
+  assert.notEqual(attached.json.paneId, paneA);
+
+  clientA.ws.send(JSON.stringify({ type: "write", pane: paneA, seq: 1, b64: "" }));
+  const forbidden = await clientA.json((message) => message.code === "forbidden");
+  assert.equal(forbidden.status, 403);
+
+  const list = await api(server, "/api/sessions", { cookie });
+  assert.equal(list.json.sessions[0].state, "attached");
+  assert.equal(list.json.sessions[0].attachedSocketId, greetB.socket);
+});
+
+test("settings are live, health reports the bearer pid and a second host is refused", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+
+  const put = await api(server, "/api/settings", {
+    method: "PUT",
+    cookie,
+    body: { "session.maxDetachedSessions": 3, "terminal.geometry.mode": "fixed" },
+  });
+  assert.equal(put.status, 200);
+  assert.equal(put.json.settings.maxDetachedSessions, 3);
+  assert.equal(put.json.settings.geometryMode, "fixed");
+  const read = await api(server, "/api/settings", { cookie });
+  assert.equal(read.json.settings.maxDetachedSessions, 3);
+  const invalid = await api(server, "/api/settings", {
+    method: "PUT",
+    cookie,
+    body: { "session.maxDetachedSessions": 0 },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.json.code, "E_SETTING_INVALID");
+
+  const runtime = readRuntimeFile(parts.home);
+  assert.notEqual(runtime, null);
+  const health = await fetch(`${server.uiUrl}api/health`, {
+    headers: { authorization: `Bearer ${runtime.token}` },
+  });
+  const healthBody = await health.json();
+  assert.equal(healthBody.ok, true);
+  assert.equal(healthBody.pid, process.pid);
+  const publicHealth = await fetch(`${server.uiUrl}api/health`);
+  assert.equal((await publicHealth.json()).pid, undefined);
+
+  await assert.rejects(
+    start(t, parts),
+    (error) => error.code === "E_HOST_ALREADY_RUNNING" && error.status === 409,
+  );
+});
+
+test("a detached session sends zero frames to other sockets", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+  const origin = `http://127.0.0.1:${server.uiPort}`;
+  const owner = await openClient(server, cookie, origin);
+  owner.ws.send(JSON.stringify({ type: "hello" }));
+  const greeting = await owner.json((message) => message.type === "status" && typeof message.socket === "string");
+  const created = await api(server, "/api/sessions", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", socketId: greeting.socket },
+  });
+  const id = created.json.session.id;
+  const handle = parts.pty.handles[0];
+  await api(server, `/api/sessions/${id}/detach`, { method: "POST", cookie, body: {} });
+
+  const observer = await openClient(server, cookie, origin);
+  handle.emitData("SECRET_OUTPUT\r\n");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(observer.messages.length, 0);
+  const buffer = await api(server, `/api/sessions/${id}/screen?view=scrollback`, { cookie });
+  assert.deepEqual(buffer.json.lines, ["SECRET_OUTPUT"]);
+  observer.ws.close();
+  owner.ws.close();
 });
