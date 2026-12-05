@@ -449,11 +449,20 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     step("same-session Detach -> Settings -> Sessions -> Attach", detach_attach)
 
     def host_defaults_roundtrip():
+        def generation() -> int:
+            return int(
+                _ev(
+                    mgr,
+                    "document.querySelector('#terminal-host-settings-host')?.dataset.generation ?? '0'",
+                )
+            )
+
         page.locator('[data-action="settings"]').click()
+        generation_before = generation()
         page.locator("#settings-tab-terminal").click()
         _poll(
-            lambda: page.locator("#host-max-detached").count(),
-            lambda count: count == 1,
+            generation,
+            lambda value: value > generation_before,
             timeout=10,
             message="host defaults form did not render",
         )
@@ -466,22 +475,19 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=10,
             message="host maxDetachedSessions did not reach the API",
         )
-        _poll(
-            lambda: page.locator("#host-max-detached").input_value(),
-            lambda value: value == "12",
-            timeout=10,
-            message="host maxDetachedSessions did not save",
-        )
+        assert page.locator("#host-max-detached").input_value() == "12"
         page.locator("#settings-close").click()
 
         page.locator('[data-action="settings"]').click()
+        reopened_from = generation()
         page.locator("#settings-tab-terminal").click()
         _poll(
-            lambda: page.locator("#host-max-detached").input_value(),
-            lambda value: value == "12",
+            generation,
+            lambda value: value > reopened_from,
             timeout=10,
-            message="host maxDetachedSessions did not persist across reopen",
+            message="host defaults form did not refresh after reopen",
         )
+        assert page.locator("#host-max-detached").input_value() == "12"
         page.fill("#host-max-detached", "16")
         page.click("#host-settings-save")
         _poll(
@@ -490,12 +496,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=10,
             message="host maxDetachedSessions did not restore via the API",
         )
-        _poll(
-            lambda: page.locator("#host-max-detached").input_value(),
-            lambda value: value == "16",
-            timeout=10,
-            message="host maxDetachedSessions did not restore",
-        )
+        assert page.locator("#host-max-detached").input_value() == "16"
         page.locator("#settings-close").click()
         return "host defaults Save persisted 12 and restored 16"
 

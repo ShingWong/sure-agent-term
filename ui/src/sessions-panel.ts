@@ -42,6 +42,7 @@ const hostSettingsHost = byId<HTMLElement>("terminal-host-settings-host");
 export function createSessionsPanel(deps: SessionsPanelDeps): SessionsPanel {
   let sessions: SessionSummary[] = [];
   let hostSettings: HostSettings = DEFAULT_HOST_SETTINGS;
+  let hostSettingsGeneration = 0;
 
   function renderSessions(): void {
     sessionsList.replaceChildren();
@@ -257,6 +258,7 @@ export function createSessionsPanel(deps: SessionsPanelDeps): SessionsPanel {
   }
 
   function renderHostSettings(): void {
+    hostSettingsHost.dataset.generation = String(++hostSettingsGeneration);
     hostSettingsHost.replaceChildren();
     const title = element("h4", "sure-form__title", "Host defaults");
     const ttl = numberInput(hostSettings.detachedIdleTtlSeconds, 0, 604800);
@@ -325,7 +327,8 @@ export function createSessionsPanel(deps: SessionsPanelDeps): SessionsPanel {
         body: toHostSettingsPayload(next),
       });
       hostSettings = parseHostSettings(result);
-      renderHostSettings();
+      // Keep the user's form in place; re-rendering mid-flight can race a
+      // second edit. The server already validated and stored these values.
       notify("success", "Host settings saved.");
     } catch (error) {
       const code = (error as HttpError).body?.code;
