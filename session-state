@@ -962,5 +962,9 @@ one-host lock. Final v0.4.0 banners/tag/release stay in Order 3A.
   across desktop and five mobile viewports. The mobile checks include the tab
   bar, overflow sheet and horizontal-split stacking.
 - Version banners, README/plan/design/keybindings/UI README and `TERM_VERSION`
-  are 0.4.0. Remaining release work: tag `v0.4.0`, publish assets/latest.json,
-  run the live installer smoke and record the release IDs here.
+  are 0.4.0. Tag `v0.4.0` points at `d62a341`; Release **47560183871**
+  published Linux/Windows assets, installers and `latest.json`; the live
+  installer reported `0.4.0 (build 24756cb0414093f8)`. The first tag run hit
+  the known intermittent `cli.test.mjs` teardown timeout and passed on a
+  failed-job rerun. CI **47560183821** and Security gate **47560185079** are
+  green.

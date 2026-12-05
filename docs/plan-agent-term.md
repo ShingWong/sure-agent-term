@@ -536,5 +536,12 @@ the Windows ConPTY gate. Order 3A adds the release surface:
   alternate-screen clear, reload reattach, stale-tab restart and the updater's
   live-session warning.
 
-Released 2026-12-05 as `v0.4.0`; the release record is filled in once the tag
-workflow publishes the Linux/Windows assets and `latest.json`.
+Released 2026-12-05 as `v0.4.0` (tag `d62a341`, Release **47560183871**,
+CI **47560183821**, Security gate **47560185079**). The Release published
+`sure-agent-term-linux-x64`, `sure-agent-term-win32-x64.exe`, `install.sh`,
+`install.ps1` and `latest.json`; the live installer reported
+`0.4.0 (build 24756cb0414093f8)` and the UI and relay share one port. The
+first tag run's Linux job hit the known intermittent `cli.test.mjs` teardown
+timeout; the failed job was rerun and the release completed with no source
+change. The tag was moved once to include the security-scan docs fix for a
+path-shaped keybinding row.
