@@ -6,8 +6,8 @@
 
 export const TERM_APP_NAME = "sure-agent-term";
 
-/** Product version; v0.4.0 adds multi-tab persistent sessions and per-tab splits. */
-export const TERM_VERSION = "0.4.0";
+/** Product version; v0.4.1 adds multi-tab persistent sessions and per-tab splits. */
+export const TERM_VERSION = "0.4.1";
 
 /** The build stamp written by `sure-pack`; empty for a source checkout. */
 export function currentBuild(env: NodeJS.ProcessEnv = process.env): string {
@@ -15,7 +15,7 @@ export function currentBuild(env: NodeJS.ProcessEnv = process.env): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-/** `0.4.0` or `0.4.0 (build <stamp>)`. Never includes a path or secret. */
+/** `0.4.1` or `0.4.1 (build <stamp>)`. Never includes a path or secret. */
 export function versionLine(env: NodeJS.ProcessEnv = process.env): string {
   const build = currentBuild(env);
   return build.length > 0 ? `${TERM_VERSION} (build ${build})` : TERM_VERSION;

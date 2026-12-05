@@ -1446,3 +1446,13 @@ text field or modal. Arrow keys inside `.xterm` always belong to the PTY; the
 `Alt+Arrow` split-focus binding fires only when focus is on the tab strip, a
 pane header or a split divider. The tab strip owns WAI-ARIA roving tabindex and
 `tablistKeyAction`.
+
+**v0.4.1 fix.** A tab close must dispose its panes from a record captured
+before `tabStore.close()` removes it; relying on `tabStore.get()` afterwards
+leaked every xterm/addon and left a zombie pane that made
+Settings → Sessions → Attach a no-op. `disposeTab` now accepts the closing
+record (with the rendered tree as fallback), `openDetachedSession` drops an
+orphan pane before attaching a fresh one, and the detach-cap pre-flight uses
+`parseHostSettings`. The browser matrix now proves Detach→Attach without a
+reload, host-defaults Save, and the alternate-screen ANSI 409 on the
+authoritative `/api/sessions/:id/screen` route.

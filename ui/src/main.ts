@@ -40,9 +40,9 @@ import {
   type ResourceKind,
 } from "./forms";
 import {
-  DEFAULT_HOST_SETTINGS,
   EMPTY_UPDATE_VIEW,
   SETTINGS_SECTIONS,
+  parseHostSettings,
   parseSessions,
   terminalErrorMessage,
   type ApprovalSummary,
@@ -1041,8 +1041,14 @@ async function refreshSessions(): Promise<void> {
 async function openDetachedSession(sessionId: string): Promise<void> {
   const existing = sessionClient.findBySessionId(sessionId);
   if (existing !== undefined) {
-    focusPane(existing);
-    return;
+    if (findTabForPane(existing.paneKey) !== null) {
+      focusPane(existing);
+      closeSettings();
+      return;
+    }
+    // A zombie pane from a tab that was already closed cannot be focused;
+    // drop it and attach the session into a fresh tab instead.
+    sessionClient.disposePane(existing);
   }
   const paneKey = paneKeyGenerator();
   const pane = sessionClient.createPane(paneKey, {
@@ -1066,6 +1072,7 @@ async function openDetachedSession(sessionId: string): Promise<void> {
   syncLeafSession(pane);
   const tab = tabStore.get(opened.tab.id);
   if (tab !== undefined) tabStore.update(opened.tab.id, { title: tabTitle(tab) });
+  closeSettings();
 }
 
 function focusSession(sessionId: string): boolean {
@@ -1153,11 +1160,7 @@ async function detachCap(): Promise<number | null> {
       api("/api/settings"),
     ]);
     const sessions = parseSessions(sessionsBody);
-    const settings = settingsBody.settings as Record<string, unknown> | undefined;
-    const maxDetached =
-      typeof settings?.maxDetachedSessions === "number"
-        ? settings.maxDetachedSessions
-        : DEFAULT_HOST_SETTINGS.maxDetachedSessions;
+    const maxDetached = parseHostSettings(settingsBody).maxDetachedSessions;
     const detached = sessions.filter((session) => session.state === "detached").length;
     return maxDetached - detached;
   } catch {
@@ -1196,24 +1199,36 @@ async function canCloseTab(tab: TabRecord<TermTabMeta>): Promise<boolean> {
 }
 
 async function requestCloseTab(tabId: string): Promise<void> {
+  const closing = tabStore.get(tabId);
   const result = await tabStore.close(tabId);
   if (!result.ok) return;
-  disposeTab(tabId);
+  disposeTab(tabId, closing);
   if (tabStore.snapshot().tabs.length === 0) {
     await openSessionTab(LOCAL_TARGET);
   }
 }
 
-function disposeTab(tabId: string): void {
-  const tab = tabStore.get(tabId);
-  if (tab !== undefined) {
-    const meta = normalizeMeta(tab.meta);
-    if (meta !== null) {
-      for (const leaf of listLeaves(meta.tree)) {
-        if (leaf.type !== "leaf") continue;
-        const pane = sessionClient.pane(leaf.paneKey);
-        if (pane !== undefined) sessionClient.disposePane(pane);
-      }
+/** Recover a tree from the rendered JSON when the tab record already left. */
+function metaFromRenderedTree(tabId: string): TermTabMeta | null {
+  const raw = renderedTree.get(tabId);
+  if (raw === undefined) return null;
+  try {
+    const tree = deserializeSplitTree(JSON.parse(raw));
+    if (tree === null) return null;
+    return { tree, activePaneKey: firstPaneKey(tree) };
+  } catch {
+    return null;
+  }
+}
+
+function disposeTab(tabId: string, closedTab?: TabRecord<TermTabMeta>): void {
+  const tab = closedTab ?? tabStore.get(tabId);
+  const meta = (tab === undefined ? null : normalizeMeta(tab.meta)) ?? metaFromRenderedTree(tabId);
+  if (meta !== null) {
+    for (const leaf of listLeaves(meta.tree)) {
+      if (leaf.type !== "leaf") continue;
+      const pane = sessionClient.pane(leaf.paneKey);
+      if (pane !== undefined) sessionClient.disposePane(pane);
     }
   }
   panelByTab.get(tabId)?.remove();
@@ -1246,9 +1261,9 @@ async function requestClosePane(pane: PaneState): Promise<void> {
   }
   const tree = removeLeaf(meta.tree, pane.paneKey);
   if (tree === null) {
+    const closing = tabStore.get(tabId);
     await tabStore.close(tabId, { force: true });
-    disposeTab(tabId);
-    sessionClient.disposePane(pane);
+    disposeTab(tabId, closing);
     if (tabStore.snapshot().tabs.length === 0) await openSessionTab(LOCAL_TARGET);
     return;
   }

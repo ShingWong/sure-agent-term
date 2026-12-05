@@ -4,7 +4,7 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 + M3 + M4 (version 0.4.0).**
+**Status: M0 + M1 + M2 + M3 + M4 (version 0.4.1).**
 The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
 host-side security/port foundation (SQLite store, encrypted vault, local auth,
 write fencing, PTY, SSH and a deterministic fake brain), the loopback host
@@ -27,8 +27,10 @@ OSC 52, forms, SEA/SSH, sessions, vault, core and CLI hardening). v0.4.0 adds
 the multi-tab workspace built on `@shing.wong/sure-ui@0.4.0`, persistent
 detached sessions with snapshot reattach, per-tab splits (up to four panes),
 live and saved-host geometry/font scaling, the Sessions settings panel and the
-3-way Kill/Detach/Cancel close prompt. Real federation and the explicit SSH
-host-key trust UX are M5.
+3-way Kill/Detach/Cancel close prompt. v0.4.1 fixes a closed-tab pane leak that
+broke Detach -> Settings -> Sessions -> Attach, and adds the regression
+assertions for that flow, host-defaults Save and the alternate-screen ANSI
+409. Real federation and the explicit SSH host-key trust UX are M5.
 
 ## Install
 
@@ -54,8 +56,8 @@ less install.sh
 sh install.sh
 ```
 
-Flags: `sh install.sh --version v0.4.0` (or `--uninstall`); on Windows save
-`install.ps1` and run `.\install.ps1 -Version v0.4.0` / `-Uninstall`.
+Flags: `sh install.sh --version v0.4.1` (or `--uninstall`); on Windows save
+`install.ps1` and run `.\install.ps1 -Version v0.4.1` / `-Uninstall`.
 Supported assets are `linux-x64` and `win32-x64`; macOS is not built in this
 milestone.
 

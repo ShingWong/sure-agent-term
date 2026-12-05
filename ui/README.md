@@ -2,7 +2,7 @@
 
 # UI
 
-`ui/` is the M3/M4 browser shell (version 0.4.0). It is a real terminal
+`ui/` is the M3/M4 browser shell (version 0.4.1). It is a real terminal
 surface, not the old M2 status page: login, authenticated config, a single relay
 socket, a multi-tab workspace with per-tab splits, persistent-session reattach,
 the live buffer/clipboard/print work, the settings/CRUD drawer, the Sessions/

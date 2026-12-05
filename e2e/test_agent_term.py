@@ -140,6 +140,18 @@ def _active_pane_count(mgr) -> int:
     )
 
 
+def _wait_active_running(mgr, timeout: float = 20.0) -> str:
+    return _poll(
+        lambda: _ev(
+            mgr,
+            "document.querySelector('.sure-pane.is-active .sure-pane__status')?.textContent ?? ''",
+        ),
+        lambda text: text.startswith("running"),
+        timeout=timeout,
+        message="active pane did not attach",
+    )
+
+
 def _type(mgr, page, command: str) -> None:
     page.locator(".sure-pane.is-active .sure-pane__terminal").click()
     page.keyboard.type(command + "\n")
@@ -246,6 +258,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=15,
             message="second tab did not open",
         )
+        _wait_active_running(mgr)
         _type(mgr, page, "printf 'TAB_TWO\\n'")
         _poll(
             lambda: "TAB_TWO" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(),
@@ -291,6 +304,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=12,
             message="split did not create a second pane",
         )
+        _wait_active_running(mgr)
         flex = _ev(
             mgr,
             "getComputedStyle(document.querySelector('.sure-tabs__panel:not([hidden]) .sure-split--horizontal')).flexDirection",
@@ -367,6 +381,108 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("multi-tab create, split, hidden-tab refit and close prompt", pane_matrix)
 
+    def detach_attach():
+        _ok(mgr.click('[data-action="new-tab"]'), "new tab for detach")
+        _poll(
+            lambda: _tab_count(mgr) == 2,
+            timeout=10,
+            message="detach tab did not open",
+        )
+        _wait_active_running(mgr)
+        _type(mgr, page, "printf 'DETACH_ATTACH_MARKER\\n'")
+        _poll(
+            lambda: "DETACH_ATTACH_MARKER"
+            in page.locator(".sure-pane.is-active .xterm-rows").inner_text(),
+            timeout=8,
+            message="detach marker did not render",
+        )
+
+        page.locator(".sure-tab").nth(1).locator(".sure-tab__close").click()
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#close-session-dialog').open"),
+            timeout=8,
+            message="detach close dialog did not open",
+        )
+        page.locator("#close-session-detach").click()
+        _poll(lambda: _tab_count(mgr) == 1, timeout=15, message="detached tab did not close")
+
+        page.locator('[data-action="settings"]').click()
+        page.locator("#settings-tab-sessions").click()
+        detached_row = page.locator("#sessions-list tr").filter(has_text="detached").first
+        _poll(
+            lambda: detached_row.count(),
+            lambda count: count == 1,
+            timeout=10,
+            message="detached session did not appear in Settings -> Sessions",
+        )
+        detached_row.get_by_role("button", name="Attach").click()
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#settings-overlay').hidden"),
+            lambda hidden: hidden is True,
+            timeout=10,
+            message="Settings stayed open after Attach",
+        )
+        _poll(lambda: _tab_count(mgr) == 2, timeout=15, message="Attach did not open a tab")
+        _poll(
+            lambda: "DETACH_ATTACH_MARKER"
+            in page.locator(".sure-pane.is-active .xterm-rows").inner_text(),
+            timeout=20,
+            message="Attach did not restore the detached snapshot",
+        )
+
+        page.locator(".sure-tab").nth(1).locator(".sure-tab__close").click()
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#close-session-dialog').open"),
+            timeout=8,
+            message="reattached close dialog did not open",
+        )
+        page.locator("#close-session-kill").click()
+        _poll(lambda: _tab_count(mgr) == 1, timeout=15, message="reattached tab did not close")
+        return "Detach -> Sessions -> Attach restored the marker without a reload"
+
+    step("same-session Detach -> Settings -> Sessions -> Attach", detach_attach)
+
+    def host_defaults_roundtrip():
+        page.locator('[data-action="settings"]').click()
+        page.locator("#settings-tab-terminal").click()
+        _poll(
+            lambda: page.locator("#host-max-detached").count(),
+            lambda count: count == 1,
+            timeout=10,
+            message="host defaults form did not render",
+        )
+        assert page.locator("#host-max-detached").input_value() == "16"
+        page.fill("#host-max-detached", "12")
+        page.click("#host-settings-save")
+        _poll(
+            lambda: page.locator("#host-max-detached").input_value(),
+            lambda value: value == "12",
+            timeout=10,
+            message="host maxDetachedSessions did not save",
+        )
+        page.locator("#settings-close").click()
+
+        page.locator('[data-action="settings"]').click()
+        page.locator("#settings-tab-terminal").click()
+        _poll(
+            lambda: page.locator("#host-max-detached").input_value(),
+            lambda value: value == "12",
+            timeout=10,
+            message="host maxDetachedSessions did not persist across reopen",
+        )
+        page.fill("#host-max-detached", "16")
+        page.click("#host-settings-save")
+        _poll(
+            lambda: page.locator("#host-max-detached").input_value(),
+            lambda value: value == "16",
+            timeout=10,
+            message="host maxDetachedSessions did not restore",
+        )
+        page.locator("#settings-close").click()
+        return "host defaults Save persisted 12 and restored 16"
+
+    step("Settings -> Terminal host-defaults Save round-trip", host_defaults_roundtrip)
+
     def baseline_output():
         _type(mgr, page, "printf 'EXPORT_ALPHA\\nEXPORT_BETA\\n'")
         _poll(lambda: "EXPORT_BETA" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(), timeout=8)
@@ -434,6 +550,20 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
         _type(mgr, page, "printf '\\033[?1049h'")
         time.sleep(0.4)
+        session_id = next(
+            (session["id"] for session in _sessions(mgr) if session["state"] == "attached"),
+            None,
+        )
+        assert session_id is not None, "no attached session for the ANSI check"
+        ansi = _ev(
+            mgr,
+            "fetch('/api/sessions/"
+            + session_id
+            + "/screen?view=screen&ansi=1', {credentials: 'same-origin'})"
+            ".then(async r => ({status: r.status, body: await r.json()}))",
+        )
+        assert ansi["status"] == 409, ansi
+        assert ansi["body"]["code"] == "E_BUFFER_ALT_SCREEN", ansi
         page.locator('[data-action="clear"]').click()
         _poll(
             lambda: _body_text(mgr),
@@ -442,7 +572,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="alternate-screen clear toast did not appear",
         )
         _type(mgr, page, "printf '\\033[?1049l'")
-        return f"fixed {geometry['cols']}x{geometry['rows']}, fit-floor, alt-screen clear toast"
+        return f"fixed {geometry['cols']}x{geometry['rows']}, fit-floor, alt-screen 409 + clear toast"
 
     step("geometry lock, fit-floor and alternate-screen clear toast", geometry_and_alt_screen)
 

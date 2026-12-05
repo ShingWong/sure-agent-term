@@ -1,6 +1,6 @@
 # Plan: M0–M4
 
-**Delivery status (v0.4.0).** M0, M1, M2, M3 and M4 are implemented and green.
+**Delivery status (v0.4.1).** M0, M1, M2, M3 and M4 are implemented and green.
 M2 is complete: security/port foundation, loopback server and relay, the CLI,
 the update boundary and the SEA package all ship in v0.2.0. M3a adds the browser
 shell; M3b-1 adds the live buffer, clipboard and print/export; M3b-2 adds the
@@ -545,3 +545,19 @@ first tag run's Linux job hit the known intermittent `cli.test.mjs` teardown
 timeout; the failed job was rerun and the release completed with no source
 change. The tag was moved once to include the security-scan docs fix for a
 path-shaped keybinding row.
+
+### Closed-tab pane leak and Detach→Attach fix 2026-12-05 (v0.4.1)
+
+Independent post-release review found that `requestCloseTab` called
+`tabStore.close(tabId)` before `disposeTab(tabId)`. `disposeTab` then read the
+already-deleted record and skipped every `sessionClient.disposePane(pane)`,
+leaking the xterm/terminal/addon/pane maps and leaving a zombie pane that made
+**Settings → Sessions → Attach** focus a non-existent tab instead of
+reattaching. `v0.4.1` captures the closing record before the store mutation
+(and falls back to the rendered tree), disposes the orphan pane before a fresh
+attach, closes Settings after attach, and uses `parseHostSettings` for the
+detach-cap pre-flight. Three browser assertions were added: same-session
+Detach→Attach without reload, host-defaults Save round-trip, and the
+alternate-screen ANSI 409 (on the authoritative
+`/api/sessions/:id/screen?view=screen&ansi=1` route; the patch order named
+`/api/buffer`, which does not carry `view`/`ansi`).
