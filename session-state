@@ -894,3 +894,19 @@ status banners match `package.json`, after this release initially shipped with
 stale 0.3.13 banners. `npm test` now uses
 `--test-timeout=120000 --test-force-exit` so the known intermittent Linux
 teardown hang fails fast instead of stalling a 20–45 minute CI job.
+
+## v0.3.15 released (2026-12-05)
+
+`main` is `cfd54aa`; tag **`v0.3.15`**; Release **47463336913**. Assets:
+`install.sh`, `install.ps1`, `latest.json`, Linux payload 127,012,032 B build
+`ea5d8a1f0bbf9de0` and Windows payload 93,045,248 B build
+`18e025e89c0750a9`. CI **47463336889**, Security gate **47463338146**.
+Local: **192/192** tests, package **121.1 MB**, cold median **207.5 ms**, E2E
+**19/19**. Live `curl | sh` installed `0.3.15 (build ea5d8a1f0bbf9de0)`, and a
+live run showed the UI and relay on the same port with `/api/health` 200.
+
+The first tag attempt's Release build hit the intermittent Linux teardown hang
+after `TAP version 13` (44 minutes). The test script now uses
+`--test-timeout=120000 --test-force-exit`; the tag was moved to `cfd54aa` and
+the rebuilt Release succeeded. `scripts/verify-docs.mjs` now pins the README
+and plan status banners to `package.json`.

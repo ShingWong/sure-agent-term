@@ -486,3 +486,12 @@ paths, the reverse-proxy and forwarded-port flows, explicit dual-port mode and
 the CLI collision error. The test script now passes
 `--test-timeout=120000 --test-force-exit` so the intermittent Linux teardown
 hang fails fast instead of consuming a release build's whole timeout.
+
+Released 2026-12-05 as `v0.3.15` (Release **47463336913**). The publish job
+loopback-installed the Linux payload and the live `curl | sh` installed
+`0.3.15 (build ea5d8a1f0bbf9de0)`; a live run reported the UI and relay on the
+same port. The first Release attempt timed out in the known intermittent Linux
+test-teardown hang, so the test script now uses
+`--test-timeout=120000 --test-force-exit` and the tag was moved to the hardened
+commit (`cfd54aa`). The docs gate now also fails on stale status-banner
+versions.
