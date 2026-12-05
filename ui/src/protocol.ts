@@ -132,48 +132,222 @@ export function menuLabel(description: string, shortcut?: string | null, badge?:
   return label;
 }
 
-/** Layout names are the `data-layout` values on `.sure-pane-grid`. */
-export type PaneLayout = "1x1" | "2x1" | "2x2";
+/* Snapshot reassembly ------------------------------------------------------ */
 
-export const PANE_LAYOUT_CAPACITY: Readonly<Record<PaneLayout, number>> = {
-  "1x1": 1,
-  "2x1": 2,
-  "2x2": 4,
-};
-
-/** M3a supports exactly one, two or four panes. Other values round up. */
-export function normalisePaneCount(count: number): 1 | 2 | 4 {
-  if (!Number.isFinite(count) || count <= 1) return 1;
-  if (count <= 2) return 2;
-  return 4;
+export interface SnapshotGeometry {
+  readonly mode: "adaptive" | "fixed";
+  readonly cols: number;
+  readonly rows: number;
+  readonly fontScale: "none" | "fit-floor";
+  readonly minFontPx: number;
+  readonly resizable: boolean;
 }
 
-export function layoutForPaneCount(count: number): PaneLayout {
-  const normalised = normalisePaneCount(count);
-  if (normalised === 1) return "1x1";
-  if (normalised === 2) return "2x1";
-  return "2x2";
+export interface SnapshotStart {
+  readonly pane: number;
+  readonly sessionId: string;
+  readonly snapshotId: string;
+  readonly seq: number;
+  readonly totalChunks: number;
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+  readonly geometry: SnapshotGeometry | null;
+  readonly activeBuffer: "normal" | "alternate";
 }
 
-export interface PaneChange {
-  readonly from: 1 | 2 | 4;
-  readonly to: 1 | 2 | 4;
-  readonly layout: PaneLayout;
-  readonly create: number;
-  readonly close: number;
+export interface SnapshotMeta extends SnapshotStart {}
+
+export interface SnapshotChunk {
+  readonly snapshotId: string;
+  readonly index: number;
+  readonly b64: string;
 }
 
-/** Pure plan for a 1/2/4 toggle; the shell performs the DOM and HTTP work. */
-export function planPaneChange(currentCount: number, targetCount: number): PaneChange {
-  const from = normalisePaneCount(currentCount);
-  const to = normalisePaneCount(targetCount);
+export interface SnapshotEnd {
+  readonly snapshotId: string;
+}
+
+export interface SnapshotResult {
+  readonly snapshotBytes: Uint8Array;
+  readonly pendingBinary: readonly Uint8Array[];
+  readonly meta: SnapshotMeta;
+}
+
+interface AssembleState {
+  readonly meta: SnapshotMeta;
+  readonly chunks: Array<Uint8Array | null>;
+  received: number;
+}
+
+export const DEFAULT_EARLY_BINARY_CAP_BYTES = 64 * 1024;
+const MAX_SNAPSHOT_CHUNKS = 1024;
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function parseGeometry(value: unknown): SnapshotGeometry | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const mode = record.mode;
+  const fontScale = record.fontScale;
+  if (mode !== "adaptive" && mode !== "fixed") return null;
+  if (fontScale !== "none" && fontScale !== "fit-floor") return null;
+  if (!Number.isInteger(record.cols) || !Number.isInteger(record.rows)) return null;
+  if (!Number.isInteger(record.minFontPx)) return null;
   return {
-    from,
-    to,
-    layout: layoutForPaneCount(to),
-    create: Math.max(0, to - from),
-    close: Math.max(0, from - to),
+    mode,
+    cols: record.cols as number,
+    rows: record.rows as number,
+    fontScale,
+    minFontPx: record.minFontPx as number,
+    resizable: record.resizable !== false,
   };
+}
+
+/**
+ * Reassembles the chunked `snapshot-start` / `snapshot-chunk` / `snapshot-end`
+ * stream Order 2 sends before the attach response, and buffers any binary
+ * output that arrives while the snapshot is being assembled. Chunks are keyed
+ * by `snapshotId`, so two panes attaching at once cannot mix bytes.
+ */
+export class SnapshotAssembler {
+  readonly #states = new Map<string, AssembleState>();
+  readonly #pending = new Map<number, Uint8Array[]>();
+  readonly #pendingBytes = new Map<number, number>();
+  readonly #maxPendingBytes: number;
+
+  constructor(options: { readonly maxPendingBytes?: number } = {}) {
+    this.#maxPendingBytes =
+      typeof options.maxPendingBytes === "number" &&
+      Number.isFinite(options.maxPendingBytes) &&
+      options.maxPendingBytes >= 0
+        ? options.maxPendingBytes
+        : DEFAULT_EARLY_BINARY_CAP_BYTES;
+  }
+
+  start(input: SnapshotStart): boolean {
+    const geometry = parseGeometry(input.geometry);
+    if (
+      !isNonNegativeInteger(input.pane) ||
+      typeof input.sessionId !== "string" ||
+      input.sessionId.length === 0 ||
+      typeof input.snapshotId !== "string" ||
+      input.snapshotId.length === 0 ||
+      !isNonNegativeInteger(input.seq) ||
+      !isNonNegativeInteger(input.totalChunks) ||
+      input.totalChunks > MAX_SNAPSHOT_CHUNKS ||
+      !isNonNegativeInteger(input.totalBytes) ||
+      (input.activeBuffer !== "normal" && input.activeBuffer !== "alternate")
+    ) {
+      return false;
+    }
+    this.#states.set(input.snapshotId, {
+      meta: {
+        pane: input.pane,
+        sessionId: input.sessionId,
+        snapshotId: input.snapshotId,
+        seq: input.seq,
+        totalChunks: input.totalChunks,
+        totalBytes: input.totalBytes,
+        truncated: input.truncated === true,
+        geometry,
+        activeBuffer: input.activeBuffer,
+      },
+      chunks: new Array<Uint8Array | null>(input.totalChunks).fill(null),
+      received: 0,
+    });
+    return true;
+  }
+
+  pushChunk(input: SnapshotChunk): boolean {
+    const state = this.#states.get(input.snapshotId);
+    if (state === undefined) return false;
+    if (
+      !Number.isInteger(input.index) ||
+      input.index < 0 ||
+      input.index >= state.meta.totalChunks ||
+      typeof input.b64 !== "string" ||
+      state.chunks[input.index] !== null
+    ) {
+      return false;
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = base64ToBytes(input.b64);
+    } catch {
+      return false;
+    }
+    state.chunks[input.index] = bytes;
+    state.received += 1;
+    return true;
+  }
+
+  finish(input: SnapshotEnd): SnapshotResult | null {
+    const state = this.#states.get(input.snapshotId);
+    if (state === undefined) return null;
+    this.#states.delete(input.snapshotId);
+    if (state.received !== state.meta.totalChunks) return null;
+    let total = 0;
+    for (const chunk of state.chunks) total += chunk?.length ?? 0;
+    const snapshotBytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of state.chunks) {
+      if (chunk === null) continue;
+      snapshotBytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return {
+      snapshotBytes,
+      pendingBinary: this.takePending(state.meta.pane),
+      meta: state.meta,
+    };
+  }
+
+  discard(snapshotId: string): void {
+    this.#states.delete(snapshotId);
+  }
+
+  has(snapshotId: string): boolean {
+    return this.#states.has(snapshotId);
+  }
+
+  /** Queue output that arrived before the snapshot barrier was released. */
+  bufferBinary(pane: number, bytes: Uint8Array): void {
+    if (!isNonNegativeInteger(pane) || !(bytes instanceof Uint8Array) || bytes.length === 0) {
+      return;
+    }
+    const queue = this.#pending.get(pane) ?? [];
+    let chunk = Uint8Array.from(bytes);
+    if (chunk.length > this.#maxPendingBytes) {
+      chunk = chunk.subarray(chunk.length - this.#maxPendingBytes);
+    }
+    queue.push(Uint8Array.from(chunk));
+    let total = (this.#pendingBytes.get(pane) ?? 0) + chunk.length;
+    while (total > this.#maxPendingBytes && queue.length > 1) {
+      const dropped = queue.shift();
+      total -= dropped?.length ?? 0;
+    }
+    this.#pending.set(pane, queue);
+    this.#pendingBytes.set(pane, total);
+  }
+
+  pendingBytes(pane: number): number {
+    return this.#pendingBytes.get(pane) ?? 0;
+  }
+
+  takePending(pane: number): Uint8Array[] {
+    const queue = this.#pending.get(pane) ?? [];
+    this.#pending.delete(pane);
+    this.#pendingBytes.delete(pane);
+    return queue;
+  }
+
+  reset(): void {
+    this.#states.clear();
+    this.#pending.clear();
+    this.#pendingBytes.clear();
+  }
 }
 
 /**

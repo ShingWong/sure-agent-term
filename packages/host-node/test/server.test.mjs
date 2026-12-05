@@ -399,7 +399,7 @@ test("config is authenticated and reports the relay, version and core ABI", asyn
   assert.equal(config.status, 200);
   assert.equal(config.json.uiUrl, server.uiUrl);
   assert.equal(config.json.relayUrl, server.relayUrl);
-  assert.equal(config.json.version, "0.3.15");
+  assert.equal(config.json.version, "0.4.0");
   assert.equal(typeof config.json.build, "string");
   assert.equal(config.json.coreAbi, 1);
   assert.equal(config.text.includes("token"), false);
@@ -516,6 +516,68 @@ test("hosts, groups and scriptlets validate input and never interpolate SQL", as
   assert.equal(gone.status, 200);
   const missing = await api(server, `/api/hosts/${hostId}`, { method: "DELETE", cookie });
   assert.equal(missing.status, 404);
+});
+
+test("saved host geometry is stored, listed and inherited by new sessions", async (t) => {
+  const parts = fixture(t);
+  const server = await start(t, parts);
+  const cookie = await login(server);
+
+  const geometry = {
+    mode: "fixed",
+    cols: 132,
+    rows: 43,
+    fontScale: "fit-floor",
+    minFontPx: 12,
+  };
+  const created = await api(server, "/api/hosts", {
+    method: "POST",
+    cookie,
+    body: {
+      name: "geometry-host",
+      kind: "local",
+      address: "127.0.0.1",
+      port: 22,
+      username: "dev",
+      geometry,
+    },
+  });
+  assert.equal(created.status, 201);
+  assert.deepEqual(created.json.host.geometry, geometry);
+
+  const listed = await api(server, "/api/hosts", { cookie });
+  assert.deepEqual(listed.json.hosts[0].geometry, geometry);
+
+  const session = await api(server, "/api/sessions", {
+    method: "POST",
+    cookie,
+    body: { kind: "local", hostId: created.json.host.id },
+  });
+  assert.equal(session.status, 201);
+  assert.deepEqual(
+    {
+      mode: session.json.session.geometry.mode,
+      cols: session.json.session.geometry.cols,
+      rows: session.json.session.geometry.rows,
+      fontScale: session.json.session.geometry.fontScale,
+      minFontPx: session.json.session.geometry.minFontPx,
+    },
+    geometry,
+  );
+
+  const invalid = await api(server, "/api/hosts", {
+    method: "POST",
+    cookie,
+    body: {
+      name: "bad-geometry",
+      kind: "local",
+      address: "127.0.0.1",
+      port: 22,
+      username: "dev",
+      geometry: { ...geometry, cols: 1 },
+    },
+  });
+  assert.equal(invalid.status, 400);
 });
 
 test("pane ids recycle within 1..255 and a huge chunk does not crash the host", async (t) => {

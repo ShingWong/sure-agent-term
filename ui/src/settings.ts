@@ -7,6 +7,7 @@
 export const SETTINGS_SECTIONS = [
   { id: "theme", label: "Theme" },
   { id: "terminal", label: "Terminal" },
+  { id: "sessions", label: "Sessions" },
   { id: "clipboard", label: "Clipboard" },
   { id: "scriptlets", label: "Scriptlets" },
   { id: "hosts", label: "Connections" },
@@ -23,7 +24,8 @@ export function isSettingsSection(value: string): value is SettingsSection {
 export interface ApprovalSummary {
   readonly id: string;
   readonly scriptletId: number;
-  readonly pane: number;
+  readonly sessionId: string;
+  readonly pane: number | null;
   readonly name: string;
   readonly createdAt: string;
 }
@@ -41,6 +43,15 @@ export interface HostSummary {
   readonly address: string;
   readonly port: number;
   readonly username: string;
+  readonly geometry?: HostGeometry | null;
+}
+
+export interface HostGeometry {
+  readonly mode: "adaptive" | "fixed";
+  readonly cols: number;
+  readonly rows: number;
+  readonly fontScale: "none" | "fit-floor";
+  readonly minFontPx: number;
 }
 
 export interface GroupSummary {
@@ -57,6 +68,22 @@ function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+/** Parse an optional saved-host geometry profile; invalid input is omitted. */
+export function parseHostGeometry(value: unknown): HostGeometry | null {
+  const item = record(value);
+  if (item === null) return null;
+  const mode = item.mode === "adaptive" ? "adaptive" : item.mode === "fixed" ? "fixed" : null;
+  const fontScale =
+    item.fontScale === "none" ? "none" : item.fontScale === "fit-floor" ? "fit-floor" : null;
+  const cols = integer(item.cols);
+  const rows = integer(item.rows);
+  const minFontPx = integer(item.minFontPx);
+  if (mode === null || fontScale === null || cols === null || rows === null || minFontPx === null) {
+    return null;
+  }
+  return { mode, cols, rows, fontScale, minFontPx };
 }
 
 function text(value: unknown): string | null {
@@ -82,12 +109,19 @@ export function parseApprovals(body: unknown): ApprovalSummary[] {
     const id = text(item.id);
     const scriptletId = integer(item.scriptletId);
     const pane = integer(item.pane);
+    const sessionId = text(item.sessionId);
     const name = text(item.name);
     const createdAt = text(item.createdAt);
-    if (id === null || scriptletId === null || pane === null || name === null || createdAt === null) {
+    if (
+      id === null ||
+      scriptletId === null ||
+      sessionId === null ||
+      name === null ||
+      createdAt === null
+    ) {
       continue;
     }
-    approvals.push({ id, scriptletId, pane, name, createdAt });
+    approvals.push({ id, scriptletId, sessionId, pane, name, createdAt });
   }
   return approvals;
 }
@@ -98,7 +132,8 @@ export function approvalBadge(approvals: readonly ApprovalSummary[]): number {
 
 /** The accessible label of the approval item; no command text is involved. */
 export function approvalLabel(approval: ApprovalSummary): string {
-  return `${approval.name} — pane ${approval.pane}`;
+  const location = approval.pane === null ? approval.sessionId : `pane ${approval.pane}`;
+  return `${approval.name} — ${location}`;
 }
 
 /** Parse scriptlets without retaining their bodies. */
@@ -137,7 +172,7 @@ export function parseHosts(body: unknown): HostSummary[] {
     ) {
       continue;
     }
-    hosts.push({ id, name, kind, address, port, username });
+    hosts.push({ id, name, kind, address, port, username, geometry: parseHostGeometry(item.geometry) });
   }
   return hosts;
 }
@@ -176,6 +211,186 @@ export function parsePanes(body: unknown): PaneSummary[] {
     });
   }
   return panes;
+}
+
+export interface SessionGeometry {
+  readonly mode: "adaptive" | "fixed";
+  readonly cols: number;
+  readonly rows: number;
+  readonly fontScale: "none" | "fit-floor";
+  readonly minFontPx: number;
+  readonly resizable: boolean;
+}
+
+export type SessionState = "attached" | "detached" | "exited";
+
+export interface SessionSummary {
+  readonly id: string;
+  readonly kind: "local" | "ssh";
+  readonly hostId: number | null;
+  readonly hostName: string;
+  readonly title: string;
+  readonly state: SessionState;
+  readonly exitCode: number | null;
+  readonly paneId: number | null;
+  readonly geometry: SessionGeometry;
+  readonly activeBuffer: "normal" | "alternate";
+  readonly createdAt: string;
+  readonly lastActivityAt: string;
+  readonly detachedAt: string | null;
+}
+
+function parseSessionGeometry(value: unknown): SessionGeometry | null {
+  const item = record(value);
+  if (item === null) return null;
+  const mode = item.mode === "adaptive" ? "adaptive" : item.mode === "fixed" ? "fixed" : null;
+  const fontScale =
+    item.fontScale === "none" ? "none" : item.fontScale === "fit-floor" ? "fit-floor" : null;
+  const cols = integer(item.cols);
+  const rows = integer(item.rows);
+  const minFontPx = integer(item.minFontPx);
+  if (mode === null || fontScale === null || cols === null || rows === null || minFontPx === null) {
+    return null;
+  }
+  return { mode, cols, rows, fontScale, minFontPx, resizable: item.resizable !== false };
+}
+
+/** Parse GET /api/sessions into the sessions panel shape. */
+export function parseSessions(body: unknown): SessionSummary[] {
+  const sessions: SessionSummary[] = [];
+  for (const entry of array(body, "sessions")) {
+    const item = record(entry);
+    if (item === null) continue;
+    const id = text(item.id);
+    const kind = item.kind === "local" ? "local" : item.kind === "ssh" ? "ssh" : null;
+    const state =
+      item.state === "attached" || item.state === "detached" || item.state === "exited"
+        ? item.state
+        : null;
+    const geometry = parseSessionGeometry(item.geometry);
+    const title = text(item.title);
+    const createdAt = text(item.createdAt);
+    if (id === null || kind === null || state === null || geometry === null || title === null) {
+      continue;
+    }
+    sessions.push({
+      id,
+      kind,
+      hostId: integer(item.hostId),
+      hostName: text(item.hostName) ?? (kind === "ssh" ? "SSH" : "Local shell"),
+      title,
+      state,
+      exitCode: integer(item.exitCode),
+      paneId: integer(item.paneId),
+      geometry,
+      activeBuffer: item.activeBuffer === "alternate" ? "alternate" : "normal",
+      createdAt: createdAt ?? "",
+      lastActivityAt: text(item.lastActivityAt) ?? "",
+      detachedAt: text(item.detachedAt),
+    });
+  }
+  return sessions;
+}
+
+export interface HostSettings {
+  readonly detachedIdleTtlSeconds: number;
+  readonly maxDetachedSessions: number;
+  readonly approvalOnDetach: "keep" | "cancel";
+  readonly geometryMode: "adaptive" | "fixed";
+  readonly geometryCols: number;
+  readonly geometryRows: number;
+  readonly geometryFontScale: "none" | "fit-floor";
+  readonly geometryMinFontPx: number;
+}
+
+export const DEFAULT_HOST_SETTINGS: HostSettings = {
+  detachedIdleTtlSeconds: 86400,
+  maxDetachedSessions: 16,
+  approvalOnDetach: "keep",
+  geometryMode: "adaptive",
+  geometryCols: 80,
+  geometryRows: 24,
+  geometryFontScale: "none",
+  geometryMinFontPx: 10,
+};
+
+/** Parse GET /api/settings; missing or invalid fields fall back to defaults. */
+export function parseHostSettings(body: unknown): HostSettings {
+  const root = record(body);
+  const item = record(root?.settings) ?? root ?? {};
+  const number = (value: unknown, fallback: number): number =>
+    integer(value) ?? fallback;
+  return {
+    detachedIdleTtlSeconds: number(
+      item.detachedIdleTtlSeconds,
+      DEFAULT_HOST_SETTINGS.detachedIdleTtlSeconds,
+    ),
+    maxDetachedSessions: number(
+      item.maxDetachedSessions,
+      DEFAULT_HOST_SETTINGS.maxDetachedSessions,
+    ),
+    approvalOnDetach: item.approvalOnDetach === "cancel" ? "cancel" : "keep",
+    geometryMode: item.geometryMode === "fixed" ? "fixed" : "adaptive",
+    geometryCols: number(item.geometryCols, DEFAULT_HOST_SETTINGS.geometryCols),
+    geometryRows: number(item.geometryRows, DEFAULT_HOST_SETTINGS.geometryRows),
+    geometryFontScale: item.geometryFontScale === "fit-floor" ? "fit-floor" : "none",
+    geometryMinFontPx: number(item.geometryMinFontPx, DEFAULT_HOST_SETTINGS.geometryMinFontPx),
+  };
+}
+
+/** camelCase HostSettings back to the canonical dot-keys `PUT /api/settings` accepts. */
+export function toHostSettingsPayload(
+  settings: Partial<HostSettings>,
+): Record<string, string | number> {
+  const payload: Record<string, string | number> = {};
+  if (settings.detachedIdleTtlSeconds !== undefined) {
+    payload["session.detachedIdleTtlSeconds"] = settings.detachedIdleTtlSeconds;
+  }
+  if (settings.maxDetachedSessions !== undefined) {
+    payload["session.maxDetachedSessions"] = settings.maxDetachedSessions;
+  }
+  if (settings.approvalOnDetach !== undefined) {
+    payload["session.approvalOnDetach"] = settings.approvalOnDetach;
+  }
+  if (settings.geometryMode !== undefined) {
+    payload["terminal.geometry.mode"] = settings.geometryMode;
+  }
+  if (settings.geometryCols !== undefined) {
+    payload["terminal.geometry.cols"] = settings.geometryCols;
+  }
+  if (settings.geometryRows !== undefined) {
+    payload["terminal.geometry.rows"] = settings.geometryRows;
+  }
+  if (settings.geometryFontScale !== undefined) {
+    payload["terminal.geometry.fontScale"] = settings.geometryFontScale;
+  }
+  if (settings.geometryMinFontPx !== undefined) {
+    payload["terminal.geometry.minFontPx"] = settings.geometryMinFontPx;
+  }
+  return payload;
+}
+
+/**
+ * Map a geometry/session error code to an actionable message. The buffer clear
+ * and alternate-screen cases are intentionally distinct from generic failures.
+ */
+export function terminalErrorMessage(code: string | null, fallback: string): string {
+  if (code === "E_PTY_NOT_RESIZABLE") {
+    return "This PTY cannot be resized; detach or start a new session to change its geometry.";
+  }
+  if (code === "E_BUFFER_ALT_SCREEN") {
+    return "Exit the full-screen app before clearing scrollback.";
+  }
+  if (code === "E_SESSION_LIMIT") {
+    return "The detached-session limit was reached. Kill an old detached session or raise maxDetachedSessions.";
+  }
+  if (code === "E_SESSION_NOT_FOUND") {
+    return "That session is no longer available on the host.";
+  }
+  if (code === "E_SESSION_EXITED") {
+    return "That session has already exited.";
+  }
+  return fallback;
 }
 
 export interface ConnectionTarget {
@@ -277,6 +492,7 @@ export interface UpdateView {
   readonly latest: string;
   readonly available: boolean;
   readonly selfUpdate: boolean | null;
+  readonly liveSessions: { readonly total: number; readonly attached: number; readonly detached: number } | null;
   readonly code: string | null;
   readonly message: string | null;
 }
@@ -289,9 +505,20 @@ export const EMPTY_UPDATE_VIEW: UpdateView = {
   latest: "",
   available: false,
   selfUpdate: null,
+  liveSessions: null,
   code: null,
   message: null,
 };
+
+function parseLiveSessions(value: unknown): UpdateView["liveSessions"] {
+  const item = record(value);
+  if (item === null) return null;
+  const total = integer(item.total);
+  const attached = integer(item.attached);
+  const detached = integer(item.detached);
+  if (total === null || attached === null || detached === null) return null;
+  return { total, attached, detached };
+}
 
 /**
  * Normalise GET /__update. A missing URL is an explanatory state, and a
@@ -312,6 +539,7 @@ export function updateView(body: unknown): UpdateView {
   const currentVersion = text(root.currentVersion) ?? "";
   const latest = text(root.latest) ?? "";
   const selfUpdate = typeof root.selfUpdate === "boolean" ? root.selfUpdate : null;
+  const liveSessions = parseLiveSessions(root.liveSessions);
   const message = text(root.error) ?? text(root.reason);
   if (code === "E_UPDATE_CONFIG") {
     return {
@@ -322,6 +550,7 @@ export function updateView(body: unknown): UpdateView {
       latest,
       available: false,
       selfUpdate,
+      liveSessions,
       code,
       message:
         message ??
@@ -337,6 +566,7 @@ export function updateView(body: unknown): UpdateView {
       latest,
       available: false,
       selfUpdate,
+      liveSessions,
       code,
       message:
         message ??
@@ -352,6 +582,7 @@ export function updateView(body: unknown): UpdateView {
       latest,
       available: root.updateAvailable === true,
       selfUpdate,
+      liveSessions,
       code,
       message,
     };
@@ -364,6 +595,7 @@ export function updateView(body: unknown): UpdateView {
     latest,
     available: false,
     selfUpdate,
+    liveSessions,
     code,
     message: message ?? "The update check failed.",
   };

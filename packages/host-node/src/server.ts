@@ -29,9 +29,9 @@ import { WriteFence } from "./fencing.js";
 import type { BrainPort, PtyPort, SshPort, VaultPort } from "./ports.js";
 import { createPtyPort } from "./pty.js";
 import { SessionManager, type SessionRecord } from "./sessions.js";
-import { getHostSettings, updateHostSettings, describeSettings } from "./settings-policy.js";
+import { getHostSettings, updateHostSettings, describeSettings, validateSetting, SETTING_KEYS } from "./settings-policy.js";
 import { StoreHostKeyStore, createSshPort } from "./ssh.js";
-import { TermStore } from "./store.js";
+import { TermStore, type HostGeometry } from "./store.js";
 import {
   applyTermUpdate,
   checkTermUpdate,
@@ -327,6 +327,30 @@ function nonEmpty(value: unknown, field: string): string {
     throw new TermError("E_HTTP_BODY", `${field} must be a non-empty string`, { status: 400 });
   }
   return value;
+}
+
+/**
+ * Validate an optional saved-host geometry profile with the same policy the
+ * host settings use. Missing fields inherit the adaptive factory defaults so a
+ * client may send a partial profile; explicit invalid values are rejected.
+ */
+function hostGeometryInput(value: unknown): HostGeometry | null {
+  if (value === undefined || value === null) return null;
+  if (!isRecord(value)) {
+    throw new TermError("E_HTTP_BODY", "geometry must be an object", { status: 400 });
+  }
+  const mode = validateSetting(SETTING_KEYS.geometryMode, value.mode ?? "adaptive");
+  const cols = Number(validateSetting(SETTING_KEYS.geometryCols, value.cols ?? 80));
+  const rows = Number(validateSetting(SETTING_KEYS.geometryRows, value.rows ?? 24));
+  const fontScale = validateSetting(SETTING_KEYS.geometryFontScale, value.fontScale ?? "none");
+  const minFontPx = Number(validateSetting(SETTING_KEYS.geometryMinFontPx, value.minFontPx ?? 10));
+  return {
+    mode: mode as HostGeometry["mode"],
+    cols,
+    rows,
+    fontScale: fontScale as HostGeometry["fontScale"],
+    minFontPx,
+  };
 }
 
 function decodeBase64(value: unknown, field: string): Buffer {
@@ -861,6 +885,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
         address: nonEmpty(body.address, "address"),
         port: integer(body.port, "port", 1, 65535),
         username: nonEmpty(body.username, "username"),
+        geometry: hostGeometryInput(body.geometry),
       });
       json(res, 201, { host });
       return true;

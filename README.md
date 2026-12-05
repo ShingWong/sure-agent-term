@@ -4,7 +4,7 @@ A headless WASM terminal core, Node host, CLI and CRT console UI, built as part
 of Project Sure. The terminal core is deterministic, zero-I/O AssemblyScript;
 the host owns every side effect.
 
-**Status: M0 + M1 + M2 + M3 (version 0.3.15).**
+**Status: M0 + M1 + M2 + M3 + M4 (version 0.4.0).**
 The repository foundation, gates, docs, the zero-I/O core with A1 tests, the
 host-side security/port foundation (SQLite store, encrypted vault, local auth,
 write fencing, PTY, SSH and a deterministic fake brain), the loopback host
@@ -23,8 +23,12 @@ shutdown against the real host. v0.3.1 adds the GUI Connections panel
 (Connect/Disconnect, active panes, credentials), `host connect`/`host test`,
 a host-key `mouse` badge and the single-write middle-click fix. v0.3.2 closes
 the independent security/correctness review (CSRF/Host, child env, crash paths,
-OSC 52, forms, SEA/SSH, sessions, vault, core and CLI hardening). Real
-federation and the explicit SSH host-key trust UX are M4.
+OSC 52, forms, SEA/SSH, sessions, vault, core and CLI hardening). v0.4.0 adds
+the multi-tab workspace built on `@shing.wong/sure-ui@0.4.0`, persistent
+detached sessions with snapshot reattach, per-tab splits (up to four panes),
+live and saved-host geometry/font scaling, the Sessions settings panel and the
+3-way Kill/Detach/Cancel close prompt. Real federation and the explicit SSH
+host-key trust UX are M5.
 
 ## Install
 
@@ -50,8 +54,8 @@ less install.sh
 sh install.sh
 ```
 
-Flags: `sh install.sh --version v0.3.15` (or `--uninstall`); on Windows save
-`install.ps1` and run `.\install.ps1 -Version v0.3.15` / `-Uninstall`.
+Flags: `sh install.sh --version v0.4.0` (or `--uninstall`); on Windows save
+`install.ps1` and run `.\install.ps1 -Version v0.4.0` / `-Uninstall`.
 Supported assets are `linux-x64` and `win32-x64`; macOS is not built in this
 milestone.
 

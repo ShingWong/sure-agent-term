@@ -40,6 +40,46 @@ export const RESOURCE_FIELDS: Readonly<Record<ResourceKind, readonly FormField[]
       help: "1 to 65535.",
     },
     { name: "username", label: "Username", control: "text", required: true },
+    {
+      name: "geometry_mode",
+      label: "Geometry mode",
+      control: "select",
+      required: false,
+      options: ["", "adaptive", "fixed"],
+      help: "Optional per-host default. Empty inherits the host settings.",
+    },
+    {
+      name: "geometry_cols",
+      label: "Geometry columns",
+      control: "text",
+      inputType: "number",
+      required: false,
+      help: "20 to 500; leave empty for the host default.",
+    },
+    {
+      name: "geometry_rows",
+      label: "Geometry rows",
+      control: "text",
+      inputType: "number",
+      required: false,
+      help: "5 to 200; leave empty for the host default.",
+    },
+    {
+      name: "geometry_font_scale",
+      label: "Font scaling",
+      control: "select",
+      required: false,
+      options: ["", "none", "fit-floor"],
+      help: "Optional per-host default.",
+    },
+    {
+      name: "geometry_min_font_px",
+      label: "Min font (px)",
+      control: "text",
+      inputType: "number",
+      required: false,
+      help: "6 to 18; leave empty for the host default.",
+    },
   ],
   group: [{ name: "name", label: "Group name", control: "text", required: true }],
   key: [
@@ -124,6 +164,32 @@ export function validateResource(
       errors.kind = "Kind must be ssh or local";
     }
   }
+  if (kind === "host") {
+    const mode = (values.geometry_mode ?? "").trim();
+    if (mode.length > 0 && !["adaptive", "fixed"].includes(mode)) {
+      errors.geometry_mode = "Geometry mode must be adaptive or fixed";
+    }
+    const fontScale = (values.geometry_font_scale ?? "").trim();
+    if (fontScale.length > 0 && !["none", "fit-floor"].includes(fontScale)) {
+      errors.geometry_font_scale = "Font scaling must be none or fit-floor";
+    }
+    const integerField = (
+      name: "geometry_cols" | "geometry_rows" | "geometry_min_font_px",
+      min: number,
+      max: number,
+      label: string,
+    ): void => {
+      const raw = (values[name] ?? "").trim();
+      if (raw.length === 0) return;
+      const parsed = Number(raw);
+      if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+        errors[name] = `${label} must be an integer in ${min}..${max}`;
+      }
+    };
+    integerField("geometry_cols", 20, 500, "Geometry columns");
+    integerField("geometry_rows", 5, 200, "Geometry rows");
+    integerField("geometry_min_font_px", 6, 18, "Min font");
+  }
   if (kind === "scriptlet" && errors.mode === undefined) {
     if (!["semi-auto", "auto"].includes((values.mode ?? "").trim())) {
       errors.mode = "Mode must be semi-auto or auto";
@@ -146,12 +212,29 @@ export function createPayload(
 ): Record<string, unknown> {
   const clean = sanitiseValues(values);
   if (kind === "host") {
+    const geometrySet =
+      (clean.geometry_mode ?? "").length > 0 ||
+      (clean.geometry_cols ?? "").length > 0 ||
+      (clean.geometry_rows ?? "").length > 0 ||
+      (clean.geometry_font_scale ?? "").length > 0 ||
+      (clean.geometry_min_font_px ?? "").length > 0;
     return {
       name: clean.name,
       kind: clean.kind,
       address: clean.address,
       port: Number(clean.port),
       username: clean.username,
+      ...(geometrySet
+        ? {
+            geometry: {
+              mode: clean.geometry_mode === "fixed" ? "fixed" : "adaptive",
+              cols: clean.geometry_cols === "" ? 80 : Number(clean.geometry_cols),
+              rows: clean.geometry_rows === "" ? 24 : Number(clean.geometry_rows),
+              fontScale: clean.geometry_font_scale === "fit-floor" ? "fit-floor" : "none",
+              minFontPx: clean.geometry_min_font_px === "" ? 10 : Number(clean.geometry_min_font_px),
+            },
+          }
+        : {}),
     };
   }
   if (kind === "group") return { name: clean.name };

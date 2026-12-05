@@ -1,12 +1,12 @@
 # Session state
 
-Phase: v0.3.2 independent-review remediation on `fix/review-remediation`,
-branched from `main` `540035c` (v0.3.1). It closes the P0/P1/P2 findings in
-`/tmp/sure-agent-term-work-order.md` and keeps the v0.3.1 connection manager
-and mouse fixes. The version is 0.3.2 in the root, core, host-node and CLI
-manifests, the lockfile and `TERM_VERSION`. Nothing is merged or published.
-M4 (real Positronic adapter, explicit SSH host-key trust, persistent
-sessions and federation) remains next.
+Phase: v0.4.0 multi-tab workspace and persistent sessions on
+`feature/v0.4.0-multitab`, branched from `main` `7b07b95` (Order 2 backend).
+Order 3A adds the `@shing.wong/sure-ui@0.4.0` tab workspace, per-tab splits,
+geometry/font scaling, the Sessions panel, the 3-way close prompt and the
+release tag. The version is 0.4.0 in the root, core, host-node and CLI
+manifests, the lockfile and `TERM_VERSION`. Orders 1 and 2 are merged; the M4
+tag and GitHub Release are cut by this order.
 
 M3c is **browser proof and release only**: `e2e/run_tests.py` starts the real
 CLI host with a temporary home and a loopback mock release manifest, drives
@@ -38,8 +38,11 @@ federation work.
       API/UI and updater UI at 0.2.0.
 - [x] M3c committed real-host browser matrix, Print Screen viewport fix and
       v0.3.0 release candidate.
-- [ ] M4 federation, real brain adapter, SSH UX and post-M3 follow-ups
-      (scrollback search, fully keyboard-only management). Plan only.
+- [x] M4 persistent sessions and multi-tab: tier-1 `SessionManager` snapshot
+      barrier/ownership/geometry/settings/control channel (Order 2) and the
+      Order 3A multi-tab workspace, per-tab splits, Sessions/Geometry settings
+      and 3-way close prompt (`v0.4.0`).
+- [ ] M5 federation, real brain adapter and explicit SSH host-key trust UX.
 
 ## M3b-1 deliverables
 
@@ -925,3 +928,39 @@ Added `host.lock` / `host.runtime.json`, `session`/`vault`/`config` CLI verbs,
 cover persistent detached output, snapshot chunking/fallback, cursor
 visibility, reattach invalidation, zero-frame detached output, settings and the
 one-host lock. Final v0.4.0 banners/tag/release stay in Order 3A.
+
+## M4 multi-tab UI (Order 3A, 2026-12-05)
+
+- Dependencies: `@shing.wong/sure-ui` bumped to `^0.4.0` and locked from npm;
+  `compose({ theme, console: true, tabs: true })` emits the tabs family for all
+  seven themes. `ui/test/build.test.mjs` pins the new semver range and the
+  `.sure-tabs`/`.sure-tab`/coarse-pointer/console-override rules.
+- New pure modules: `ui/src/splits.ts` (four-leaf tree, ratio clamp, geometric
+  focus, corrupt-persistence repair), `ui/src/geometry.ts` (presets and
+  `computeFixedFontScale`), `SnapshotAssembler` in `ui/src/protocol.ts`
+  (out-of-order chunks, empty snapshots, early binary buffering) and the
+  session/host-settings parsers in `ui/src/settings.ts`.
+- New UI modules: `workspace-ui.ts` (tab strip + split DOM), `session-client.ts`
+  (xterm lifecycle, snapshot/OSC/status handling, create/attach/detach/kill),
+  `close-dialog.ts` (3-way prompt), `sessions-panel.ts` (Sessions list, live
+  geometry, host defaults). `connection-manager.ts` now talks to a
+  `WorkspaceConnectionHost`; `main.ts` is a thin shell.
+- Hidden tabs stay mounted; activation refits adaptive panes and applies fixed
+  font/geometry. `.sure-pane.is-active` is unique across the workspace.
+  Background activity uses the tab `badge`/`status`; `dirty` is reserved for
+  unsaved form state so `beforeunload` never fires for terminal output.
+- Tab persistence and reconnect reattach use
+  `localStorage["sure-agent-term.tabs.v1"]`; missing session ids stay visible
+  with **Restart shell**. Split-tree leaf session ids are written back when a
+  session starts, so a reload can reattach.
+- Backend wiring: `POST /api/hosts` validates and stores an optional `geometry`
+  profile through `settings-policy`, `GET /api/hosts` returns it and
+  `POST /api/sessions` inherits it. `PUT /api/settings` stays dot-key canonical;
+  `toHostSettingsPayload` maps the camelCase GET shape back.
+- Tests: 241/241 `npm test` (including `splits`, `geometry`, assembler,
+  settings round-trip and the host-geometry route) and 22/22 Playwright steps
+  across desktop and five mobile viewports. The mobile checks include the tab
+  bar, overflow sheet and horizontal-split stacking.
+- Version banners, README/plan/design/keybindings/UI README and `TERM_VERSION`
+  are 0.4.0. Remaining release work: tag `v0.4.0`, publish assets/latest.json,
+  run the live installer smoke and record the release IDs here.

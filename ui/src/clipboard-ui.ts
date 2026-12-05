@@ -34,6 +34,8 @@ let pasteFallbackTarget: PaneState | null = null;
 export interface ClipboardUiDeps {
   readonly state: ShellState;
   readonly clipboard: ClipboardState;
+  /** The focused pane across the active tab, used by Copy Whole defaults. */
+  readonly activePane: () => PaneState | null;
 }
 
 export interface ClipboardUi {
@@ -50,8 +52,7 @@ export interface ClipboardUi {
 }
 
 export function createClipboardUi(deps: ClipboardUiDeps): ClipboardUi {
-  const { state, clipboard } = deps;
-
+  const { clipboard } = deps;
   function legacyCopy(text: string): boolean {
     const area = document.createElement("textarea");
     area.value = text;
@@ -101,7 +102,7 @@ export function createClipboardUi(deps: ClipboardUiDeps): ClipboardUi {
   }
 
   async function copyWholeActivePane(
-    pane: PaneState | null = state.active,
+    pane: PaneState | null = deps.activePane(),
   ): Promise<void> {
     if (pane === null) return;
     const text = allBufferLines(pane.terminal).join("\n").replace(/\n+$/, "");

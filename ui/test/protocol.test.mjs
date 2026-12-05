@@ -6,6 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  DEFAULT_EARLY_BINARY_CAP_BYTES,
+  SnapshotAssembler,
   WriteSequencer,
   base64ToBytes,
   bytesToBase64,
@@ -169,4 +171,101 @@ test("a dual-port relay keeps its own port while following the hostname", () => 
     relayWebSocketUrl(relayUrl, { protocol: "https:", host: "term.example.ts.net:8443" }, uiUrl),
     "wss://term.example.ts.net:8797/",
   );
+});
+
+const SNAPSHOT_START = {
+  pane: 3,
+  sessionId: "ses_abc",
+  snapshotId: "snap_1",
+  seq: 9,
+  totalChunks: 2,
+  totalBytes: 5,
+  truncated: false,
+  geometry: {
+    mode: "fixed",
+    cols: 80,
+    rows: 24,
+    fontScale: "none",
+    minFontPx: 10,
+    resizable: true,
+  },
+  activeBuffer: "normal",
+};
+
+test("SnapshotAssembler reassembles out-of-order chunks and flushes early output", () => {
+  const assembler = new SnapshotAssembler();
+  assert.equal(assembler.start(SNAPSHOT_START), true);
+  assembler.bufferBinary(3, new Uint8Array([0x62, 0x61, 0x72]));
+  assert.equal(
+    assembler.pushChunk({ snapshotId: "snap_1", index: 1, b64: bytesToBase64(new Uint8Array([0x64, 0x65])) }),
+    true,
+  );
+  assert.equal(
+    assembler.pushChunk({ snapshotId: "snap_1", index: 0, b64: bytesToBase64(new Uint8Array([0x61, 0x62, 0x63])) }),
+    true,
+  );
+  assert.equal(assembler.pendingBytes(3), 3);
+  const result = assembler.finish({ snapshotId: "snap_1" });
+  assert.notEqual(result, null);
+  assert.equal(new TextDecoder().decode(result.snapshotBytes), "abcde");
+  assert.deepEqual(
+    result.pendingBinary.map((bytes) => new TextDecoder().decode(bytes)),
+    ["bar"],
+  );
+  assert.equal(result.meta.sessionId, "ses_abc");
+  assert.equal(result.meta.geometry.cols, 80);
+  assert.equal(assembler.pendingBytes(3), 0);
+  assert.equal(assembler.has("snap_1"), false);
+});
+
+test("an empty snapshot finishes with zero bytes", () => {
+  const assembler = new SnapshotAssembler();
+  assert.equal(
+    assembler.start({ ...SNAPSHOT_START, snapshotId: "snap_empty", totalChunks: 0, totalBytes: 0 }),
+    true,
+  );
+  const result = assembler.finish({ snapshotId: "snap_empty" });
+  assert.notEqual(result, null);
+  assert.equal(result.snapshotBytes.length, 0);
+  assert.deepEqual(result.pendingBinary, []);
+});
+
+test("malformed, duplicate and orphan chunks are rejected without crashing", () => {
+  const assembler = new SnapshotAssembler();
+  assert.equal(
+    assembler.pushChunk({ snapshotId: "missing", index: 0, b64: "YQ==" }),
+    false,
+  );
+  assert.equal(assembler.start(SNAPSHOT_START), true);
+  assert.equal(
+    assembler.pushChunk({ snapshotId: "snap_1", index: 5, b64: "YQ==" }),
+    false,
+  );
+  assert.equal(
+    assembler.pushChunk({ snapshotId: "snap_1", index: 0, b64: "not base64!" }),
+    false,
+  );
+  assert.equal(
+    assembler.pushChunk({ snapshotId: "snap_1", index: 0, b64: "YQ==" }),
+    true,
+  );
+  assert.equal(
+    assembler.pushChunk({ snapshotId: "snap_1", index: 0, b64: "YQ==" }),
+    false,
+  );
+  // Incomplete: one chunk still missing, so finish refuses and discards.
+  assert.equal(assembler.finish({ snapshotId: "snap_1" }), null);
+  assert.equal(assembler.finish({ snapshotId: "snap_1" }), null);
+});
+
+test("early binary buffering is bounded to the configured cap", () => {
+  const assembler = new SnapshotAssembler({ maxPendingBytes: 10 });
+  assembler.bufferBinary(2, new Uint8Array(6).fill(0x61));
+  assembler.bufferBinary(2, new Uint8Array(6).fill(0x62));
+  assert.ok(assembler.pendingBytes(2) <= 10);
+  assert.ok(assembler.pendingBytes(2) <= DEFAULT_EARLY_BINARY_CAP_BYTES);
+  const pending = assembler.takePending(2);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0][0], 0x62);
+  assert.equal(assembler.pendingBytes(2), 0);
 });

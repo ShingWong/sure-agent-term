@@ -109,9 +109,10 @@ test("generated theme CSS carries the console compact-viewport contract", () => 
   );
   const [major, minor, patch] = pkg.version.split(".").map(Number);
   assert.ok(
-    major === 0 && minor === 3 && patch >= 10,
-    `sure-ui ${pkg.version} is outside the declared ^0.3.10 range`,
+    major === 0 && minor === 4,
+    `sure-ui ${pkg.version} is outside the declared ^0.4.0 range`,
   );
+  assert.ok(patch >= 0, `sure-ui ${pkg.version} predates the 0.4.0 tabs family`);
 
   for (const theme of THEMES) {
     const css = readFileSync(join(DIST, "themes", `${theme}.css`), "utf8");
@@ -134,6 +135,18 @@ test("generated theme CSS carries the console compact-viewport contract", () => 
       css,
       /@media \(max-width: 640px\)[\s\S]*?\.sure-pane-grid/,
       `${theme}.css is missing the 640px pane collapse`,
+    );
+    assert.match(css, /\.sure-tabs\b/, `${theme}.css is missing the tabs family`);
+    assert.match(css, /\.sure-tab\b/, `${theme}.css is missing the tab rule`);
+    assert.match(
+      css,
+      /@media \(pointer: coarse\)[\s\S]*?\.sure-tab\b/,
+      `${theme}.css is missing the tabs touch rule`,
+    );
+    assert.match(
+      css,
+      /\.sure-console \.sure-tabs__bar/,
+      `${theme}.css is missing the console tab bar override`,
     );
   }
 });

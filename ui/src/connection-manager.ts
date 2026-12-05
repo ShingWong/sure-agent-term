@@ -1,27 +1,26 @@
 // SPDX-License-Identifier: MIT
-// Connection manager: saved hosts, groups, active panes and the connect /
-// disconnect flow. The host owns PTY/SSH; this module owns the settings-panel
-// presentation and calls back into the shell's pane topology.
+// Connection manager: saved hosts, groups, groups' members and the live
+// session list. The workspace owns tabs and splits; this module only asks it
+// to open or focus a session.
 
 import { byId, element } from "./dom";
 import { api, errorMessage } from "./http";
-import { normalisePaneCount } from "./protocol";
 import {
-  credentialKey,
   parseGroups,
   parseHosts,
-  parsePanes,
   targetForHost,
+  credentialKey,
   type ConnectionTarget,
   type GroupSummary,
   type HostSummary,
-  type PaneSummary,
+  type SessionSummary,
   type SettingsSection,
 } from "./settings";
+import type { SplitDirection } from "./splits";
 import { notify } from "./status";
 import { actionButton, actionCell } from "./table";
 import { renderTable as renderHostTable, type ColumnSpec as TableColumn } from "./generated/table-host";
-import type { PaneState, ShellState, SettingsState } from "./main";
+import type { SettingsState } from "./main";
 
 const hostsFilter = byId<HTMLInputElement>("hosts-filter");
 const hostsList = byId<HTMLElement>("hosts-list");
@@ -31,10 +30,14 @@ const groupMembersEmpty = byId<HTMLElement>("group-members-empty");
 const groupMembersTitle = byId<HTMLElement>("group-members-title");
 const connectionsList = byId<HTMLElement>("connections-list");
 
+export interface WorkspaceConnectionHost {
+  openSessionTab(target: ConnectionTarget): Promise<void>;
+  splitSessionInActiveTab(target: ConnectionTarget, direction?: SplitDirection): Promise<void>;
+  focusSession(sessionId: string): boolean;
+}
+
 export interface ConnectionManagerDeps {
-  readonly state: ShellState;
   readonly settings: SettingsState;
-  readonly paneGrid: HTMLElement;
   closeSettings(): void;
   selectSettingsSection(section: SettingsSection): void;
   openResourceForm(
@@ -43,12 +46,10 @@ export interface ConnectionManagerDeps {
     title?: string,
   ): void;
   refreshKeys(): Promise<void>;
-  createPane(target: ConnectionTarget): PaneState;
-  disposePane(pane: PaneState, closeRemote: boolean): Promise<void>;
-  allocatePane(pane: PaneState): Promise<void>;
-  renderLayout(): void;
-  fitAll(): void;
-  focusPane(pane: PaneState): void;
+  readonly workspace: WorkspaceConnectionHost;
+  openDetachedSession(sessionId: string): Promise<void>;
+  killSession(sessionId: string): Promise<void>;
+  refreshSessions(): Promise<void>;
 }
 
 export interface ConnectionManager {
@@ -61,7 +62,7 @@ export interface ConnectionManager {
 }
 
 export function createConnectionManager(deps: ConnectionManagerDeps): ConnectionManager {
-  const { state, settings, paneGrid } = deps;
+  const { settings } = deps;
 
   async function refreshHosts(): Promise<void> {
     try {
@@ -74,6 +75,12 @@ export function createConnectionManager(deps: ConnectionManagerDeps): Connection
     }
   }
 
+  function geometryText(host: HostSummary): string {
+    if (host.geometry === undefined || host.geometry === null) return "default";
+    const geometry = host.geometry;
+    return `${geometry.cols}×${geometry.rows}${geometry.mode === "fixed" ? " locked" : ""}`;
+  }
+
   function renderHosts(): void {
     hostsList.replaceChildren();
     const query = hostsFilter.value.trim().toLowerCase();
@@ -83,6 +90,7 @@ export function createConnectionManager(deps: ConnectionManagerDeps): Connection
       { name: "address", label: "Address" },
       { name: "port", label: "Port" },
       { name: "username", label: "Username" },
+      { name: "geometry", label: "Geometry" },
       { name: "actions", label: "Actions" },
     ];
     const rows = settings.hosts
@@ -95,9 +103,13 @@ export function createConnectionManager(deps: ConnectionManagerDeps): Connection
       )
       .map((host) => ({
         ...host,
+        geometry: geometryText(host),
         actions: actionCell([
-          actionButton("Connect", "btn-primary", () => {
+          actionButton("Open", "btn-primary", () => {
             void connectHost(host);
+          }),
+          actionButton("Split", "btn-secondary", () => {
+            void splitHost(host);
           }),
           ...(host.kind === "ssh"
             ? [
@@ -115,76 +127,46 @@ export function createConnectionManager(deps: ConnectionManagerDeps): Connection
       renderHostTable({
         columns,
         rows,
-        emptyText: "No connections yet. Add a host, then use Connect.",
+        emptyText: "No connections yet. Add a host, then use Open.",
       }),
     );
   }
 
-  async function connectHost(host: HostSummary): Promise<void> {
-    const target = targetForHost(host);
-    if (target.kind === "ssh" && !settings.vaultUnlocked) {
-      await deps.refreshKeys();
-      if (!settings.vaultUnlocked) {
-        notify(
-          "info",
-          "Unlock the vault under Keys & Vault before connecting to an SSH host.",
-          "toast",
-        );
-        deps.selectSettingsSection("keys");
-        return;
-      }
-    }
-
-    let pane = state.panes.find((candidate) => candidate.id === null) ?? null;
-    if (pane !== null) {
-      pane.target = target;
-      pane.exited = false;
-      pane.status.textContent = "waiting for relay";
-      pane.addon.resetMouseMode();
-      pane.mouseReporting = false;
-      pane.mouse.hidden = true;
-      pane.terminal.reset();
-    } else if (state.panes.length < 4) {
-      pane = deps.createPane(target);
-      state.panes.push(pane);
-    } else {
-      const victim = state.active ?? state.panes[0];
-      if (victim === undefined) return;
-      const index = state.panes.indexOf(victim);
-      await deps.disposePane(victim, true);
-      pane = deps.createPane(target);
-      state.panes[index] = pane;
-      paneGrid.insertBefore(pane.element, paneGrid.children[index] ?? null);
-      if (state.active === victim) state.active = pane;
-    }
-
-    state.active = pane;
-    state.desiredCount = normalisePaneCount(state.panes.length);
-    deps.renderLayout();
-    deps.fitAll();
-    deps.closeSettings();
-    deps.focusPane(pane);
-    if (state.socketId === null) {
+  async function ensureVault(host: HostSummary): Promise<boolean> {
+    if (host.kind !== "ssh" || settings.vaultUnlocked) return true;
+    await deps.refreshKeys();
+    if (!settings.vaultUnlocked) {
       notify(
         "info",
-        `The relay is not connected; ${host.name} starts when it reconnects.`,
+        "Unlock the vault under Keys & Vault before connecting to an SSH host.",
         "toast",
       );
-      return;
+      deps.selectSettingsSection("keys");
+      return false;
     }
-    await deps.allocatePane(pane);
+    return true;
+  }
+
+  async function connectHost(host: HostSummary): Promise<void> {
+    if (!(await ensureVault(host))) return;
+    const target = targetForHost(host);
+    deps.closeSettings();
+    await deps.workspace.openSessionTab(target);
+    await refreshConnections();
+  }
+
+  async function splitHost(host: HostSummary): Promise<void> {
+    if (!(await ensureVault(host))) return;
+    const target = targetForHost(host);
+    deps.closeSettings();
+    await deps.workspace.splitSessionInActiveTab(target);
     await refreshConnections();
   }
 
   async function connectLocal(): Promise<void> {
-    await connectHost({
-      id: 0,
-      name: "Local shell",
-      kind: "local",
-      address: "127.0.0.1",
-      port: 0,
-      username: "local",
-    });
+    deps.closeSettings();
+    await deps.workspace.openSessionTab({ kind: "local", name: "Local shell" });
+    await refreshConnections();
   }
 
   async function openHostCredential(host: HostSummary): Promise<void> {
@@ -204,36 +186,34 @@ export function createConnectionManager(deps: ConnectionManagerDeps): Connection
   }
 
   async function refreshConnections(): Promise<void> {
-    try {
-      settings.connections = parsePanes(await api("/api/panes"));
-      renderConnections();
-    } catch (error) {
-      if ((error as { status?: number }).status !== 401) {
-        notify("error", `Connections could not be loaded: ${errorMessage(error)}`);
-      }
-    }
+    await deps.refreshSessions();
+    renderConnections();
   }
 
   function renderConnections(): void {
     connectionsList.replaceChildren();
     const columns: TableColumn[] = [
-      { name: "pane", label: "Pane" },
+      { name: "title", label: "Title" },
       { name: "kind", label: "Kind" },
-      { name: "host", label: "Host" },
+      { name: "state", label: "State" },
       { name: "size", label: "Size" },
       { name: "actions", label: "Actions" },
     ];
-    const rows = settings.connections.map((connection) => ({
-      pane: String(connection.id),
-      kind: connection.kind,
-      host: connection.hostName ?? (connection.kind === "ssh" ? "SSH" : "Local"),
-      size: `${connection.cols}×${connection.rows}`,
+    const rows = settings.connections.map((session: SessionSummary) => ({
+      title: session.title,
+      kind: session.kind,
+      state: session.state,
+      size: `${session.geometry.cols}×${session.geometry.rows}`,
       actions: actionCell([
-        actionButton("Focus", "btn-secondary", () => {
-          focusConnection(connection);
-        }),
-        actionButton("Disconnect", "btn-secondary", () => {
-          void disconnectConnection(connection);
+        session.state === "detached"
+          ? actionButton("Attach", "btn-primary", () => {
+              void attachConnection(session);
+            })
+          : actionButton("Focus", "btn-secondary", () => {
+              focusConnection(session);
+            }),
+        actionButton("Kill", "btn-secondary", () => {
+          void killConnection(session);
         }),
       ]),
     }));
@@ -241,44 +221,38 @@ export function createConnectionManager(deps: ConnectionManagerDeps): Connection
       renderHostTable({
         columns,
         rows,
-        emptyText: "No active panes. Connect a host or use the pane buttons.",
+        emptyText: "No sessions. Connect a host or open a local tab.",
       }),
     );
   }
 
-  function focusConnection(connection: PaneSummary): void {
-    const pane = state.panes.find((candidate) => candidate.id === connection.id);
-    if (pane === undefined) {
-      notify("info", "That pane belongs to another client; disconnect it or connect a new one.");
+  function focusConnection(session: SessionSummary): void {
+    if (deps.workspace.focusSession(session.id)) {
+      deps.closeSettings();
       return;
     }
-    deps.closeSettings();
-    deps.focusPane(pane);
+    notify("info", "That session is not attached to this client; use Attach.", "toast");
   }
 
-  async function disconnectConnection(connection: PaneSummary): Promise<void> {
-    if (!window.confirm(`Disconnect pane ${connection.id}?`)) return;
+  async function attachConnection(session: SessionSummary): Promise<void> {
     try {
-      await api(`/api/panes/${connection.id}`, { method: "DELETE" });
+      await deps.openDetachedSession(session.id);
+      deps.closeSettings();
+      notify("info", `Session "${session.title}" attached.`, "toast");
     } catch (error) {
-      notify("error", `The connection could not be closed: ${errorMessage(error)}`);
-      return;
+      notify("error", `The session could not be attached: ${errorMessage(error)}`);
     }
-    const pane = state.panes.find((candidate) => candidate.id === connection.id);
-    if (pane !== undefined) {
-      const index = state.panes.indexOf(pane);
-      await deps.disposePane(pane, false);
-      const replacement = deps.createPane({ kind: "local", name: "Local shell" });
-      state.panes[index] = replacement;
-      paneGrid.insertBefore(replacement.element, paneGrid.children[index] ?? null);
-      if (state.active === pane) state.active = replacement;
-      state.desiredCount = normalisePaneCount(state.panes.length);
-      deps.renderLayout();
-      deps.fitAll();
-      deps.focusPane(replacement);
-      if (state.socketId !== null) await deps.allocatePane(replacement);
+    await refreshConnections();
+  }
+
+  async function killConnection(session: SessionSummary): Promise<void> {
+    if (!window.confirm(`Kill session "${session.title}"?`)) return;
+    try {
+      await deps.killSession(session.id);
+      notify("info", `Session "${session.title}" killed.`, "toast");
+    } catch (error) {
+      notify("error", `The session could not be killed: ${errorMessage(error)}`);
     }
-    notify("info", `Pane ${connection.id} disconnected.`, "toast");
     await refreshConnections();
   }
 

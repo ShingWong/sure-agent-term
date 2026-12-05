@@ -40,12 +40,13 @@ const approvalDeny = byId<HTMLButtonElement>("approval-deny");
 interface PendingApproval {
   readonly id: string;
   readonly name: string;
-  readonly pane: number;
+  readonly pane: number | null;
 }
 
 export interface SettingsUiDeps {
   readonly state: ShellState;
   readonly settings: SettingsState;
+  activeSessionId(): string | null;
   openScriptletForm(): void;
   openKeyForm(): void;
 }
@@ -61,7 +62,7 @@ export interface SettingsUi {
 }
 
 export function createSettingsUi(deps: SettingsUiDeps): SettingsUi {
-  const { state, settings } = deps;
+  const { settings } = deps;
   let pendingApproval: PendingApproval | null = null;
 
   function settingsNotice(
@@ -184,22 +185,22 @@ export function createSettingsUi(deps: SettingsUiDeps): SettingsUi {
   }
 
   async function runScriptlet(scriptlet: ScriptletSummary): Promise<void> {
-    const pane = state.active?.id ?? null;
-    if (pane === null) {
-      notify("error", "Open a terminal pane before running a scriptlet.");
+    const sessionId = deps.activeSessionId();
+    if (sessionId === null) {
+      notify("error", "Open a terminal session before running a scriptlet.");
       return;
     }
     try {
       const body = await api(`/api/scriptlets/${scriptlet.id}/run`, {
         method: "POST",
-        body: { pane },
+        body: { sessionId },
       });
       const result = scriptletRunState(body);
       if (result.kind === "ran") {
         notify("success", scriptletRanMessage(scriptlet.name), "toast");
         setStatus(scriptletRanMessage(scriptlet.name), "success");
       } else if (result.kind === "pending") {
-        openApprovalModal({ id: result.approvalId, name: scriptlet.name, pane });
+        openApprovalModal({ id: result.approvalId, name: scriptlet.name, pane: null });
         setStatus(scriptletPendingMessage(scriptlet.name), "info");
       } else {
         notify("error", `${scriptlet.name}: ${result.message}`);
@@ -209,7 +210,7 @@ export function createSettingsUi(deps: SettingsUiDeps): SettingsUi {
       const code = failure.body?.code;
       const approvalId = failure.body?.approvalId;
       if (code === "E_CONFIRM" && typeof approvalId === "string") {
-        openApprovalModal({ id: approvalId, name: scriptlet.name, pane });
+        openApprovalModal({ id: approvalId, name: scriptlet.name, pane: null });
         setStatus(scriptletPendingMessage(scriptlet.name), "info");
       } else {
         notify("error", `${scriptlet.name}: ${errorMessage(error)}`);
@@ -220,7 +221,10 @@ export function createSettingsUi(deps: SettingsUiDeps): SettingsUi {
 
   function openApprovalModal(approval: PendingApproval): void {
     pendingApproval = approval;
-    approvalSummaryText.textContent = `${approval.name} is waiting to run in pane ${approval.pane}.`;
+    approvalSummaryText.textContent =
+      approval.pane === null
+        ? `${approval.name} is waiting to run in its session.`
+        : `${approval.name} is waiting to run in pane ${approval.pane}.`;
     if (typeof approvalModal.showModal === "function") {
       try {
         approvalModal.showModal();

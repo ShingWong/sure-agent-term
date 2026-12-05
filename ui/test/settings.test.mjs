@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  DEFAULT_HOST_SETTINGS,
   EMPTY_UPDATE_VIEW,
   SETTINGS_SECTIONS,
   UPDATE_HEADERS,
@@ -16,11 +17,16 @@ import {
   isSettingsSection,
   parseApprovals,
   parseGroups,
+  parseHostGeometry,
+  parseHostSettings,
   parseHosts,
   parseKeys,
   parsePanes,
   parseScriptlets,
+  parseSessions,
   targetForHost,
+  terminalErrorMessage,
+  toHostSettingsPayload,
   scriptletPendingMessage,
   scriptletRanMessage,
   scriptletRunState,
@@ -34,7 +40,7 @@ const BODY = ["echo", "pending", "body"].join(" ");
 test("the settings drawer covers every required section", () => {
   assert.deepEqual(
     SETTINGS_SECTIONS.map((section) => section.id),
-    ["theme", "terminal", "clipboard", "scriptlets", "hosts", "keys", "updates"],
+    ["theme", "terminal", "sessions", "clipboard", "scriptlets", "hosts", "keys", "updates"],
   );
   assert.equal(isSettingsSection("updates"), true);
   assert.equal(isSettingsSection("network"), false);
@@ -46,27 +52,38 @@ test("approvals parse only safe fields and keep the body out of state", () => {
       {
         id: "apr_1",
         scriptletId: 7,
+        sessionId: "ses_1",
         pane: 2,
         name: "Deploy check",
         createdAt: "2026-01-01T00:00:00.000Z",
         body: BODY,
         extra: "ignored",
       },
+      {
+        id: "apr_2",
+        scriptletId: 8,
+        sessionId: "ses_detached",
+        pane: null,
+        name: "Detached check",
+        createdAt: "2026-01-01T00:00:01.000Z",
+      },
       { id: "broken" },
       null,
     ],
   });
-  assert.equal(approvals.length, 1);
+  assert.equal(approvals.length, 2);
   assert.deepEqual(Object.keys(approvals[0]).sort(), [
     "createdAt",
     "id",
     "name",
     "pane",
     "scriptletId",
+    "sessionId",
   ]);
   assert.equal(JSON.stringify(approvals).includes(BODY), false);
-  assert.equal(approvalBadge(approvals), 1);
+  assert.equal(approvalBadge(approvals), 2);
   assert.equal(approvalLabel(approvals[0]), "Deploy check — pane 2");
+  assert.equal(approvalLabel(approvals[1]), "Detached check — ses_detached");
   assert.deepEqual(parseApprovals(null), []);
 });
 
@@ -103,7 +120,15 @@ test("host, group and key lists normalise authenticated responses", () => {
     ],
   });
   assert.deepEqual(hosts, [
-    { id: 1, name: "lab", kind: "ssh", address: "127.0.0.1", port: 22, username: "dev" },
+    {
+      id: 1,
+      name: "lab",
+      kind: "ssh",
+      address: "127.0.0.1",
+      port: 22,
+      username: "dev",
+      geometry: null,
+    },
   ]);
   assert.deepEqual(parseGroups({ groups: [{ id: 2, name: "ops" }, { name: "missing id" }] }), [
     { id: 2, name: "ops" },
@@ -175,12 +200,14 @@ test("updateView reports configured, unconfigured and source-refusal states", ()
     latest: "build-2",
     updateAvailable: true,
     selfUpdate: false,
+    liveSessions: { total: 3, attached: 2, detached: 1 },
     asset: { build: "build-2", size: 10, sha256: "a".repeat(64) },
   });
   assert.equal(ready.status, "ready");
   assert.equal(ready.configured, true);
   assert.equal(ready.available, true);
   assert.equal(ready.latest, "build-2");
+  assert.deepEqual(ready.liveSessions, { total: 3, attached: 2, detached: 1 });
   assert.equal(JSON.stringify(ready).includes("sha256"), false);
   assert.match(updateSummary(ready), /latest build-2/);
 
@@ -223,4 +250,104 @@ test("update actions keep refusal explanatory and require no hidden apply", () =
   assert.equal(applied.status, "ok");
   assert.equal(applied.restarting, true);
   assert.equal(updateActionView({ ok: false, code: "E_UPDATE_CHECKSUM", error: "bad" }, "download").status, "error");
+});
+
+test("sessions parse only the documented, non-sensitive fields", () => {
+  const sessions = parseSessions({
+    sessions: [
+      {
+        id: "ses_1",
+        kind: "ssh",
+        hostId: 7,
+        hostName: "prod",
+        title: "prod",
+        state: "detached",
+        exitCode: null,
+        attachedSocketId: "ws_secret",
+        paneId: null,
+        geometry: {
+          mode: "fixed",
+          cols: 80,
+          rows: 24,
+          fontScale: "none",
+          minFontPx: 10,
+          resizable: true,
+        },
+        activeBuffer: "normal",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        lastActivityAt: "2026-01-01T00:00:01.000Z",
+        detachedAt: "2026-01-01T00:00:02.000Z",
+      },
+      { id: "broken" },
+    ],
+  });
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].id, "ses_1");
+  assert.equal(sessions[0].state, "detached");
+  assert.equal(sessions[0].paneId, null);
+  assert.equal(sessions[0].geometry.cols, 80);
+  assert.equal(JSON.stringify(sessions).includes("ws_secret"), false);
+  assert.equal(JSON.stringify(sessions).includes("attachedSocketId"), false);
+});
+
+test("host settings parse camelCase and map back to canonical dot keys", () => {
+  const parsed = parseHostSettings({
+    settings: {
+      detachedIdleTtlSeconds: 3600,
+      maxDetachedSessions: 4,
+      approvalOnDetach: "cancel",
+      geometryMode: "fixed",
+      geometryCols: 132,
+      geometryRows: 43,
+      geometryFontScale: "fit-floor",
+      geometryMinFontPx: 12,
+    },
+    entries: [],
+  });
+  assert.deepEqual(parsed, {
+    detachedIdleTtlSeconds: 3600,
+    maxDetachedSessions: 4,
+    approvalOnDetach: "cancel",
+    geometryMode: "fixed",
+    geometryCols: 132,
+    geometryRows: 43,
+    geometryFontScale: "fit-floor",
+    geometryMinFontPx: 12,
+  });
+  assert.deepEqual(parseHostSettings(null), DEFAULT_HOST_SETTINGS);
+  assert.deepEqual(toHostSettingsPayload(parsed), {
+    "session.detachedIdleTtlSeconds": 3600,
+    "session.maxDetachedSessions": 4,
+    "session.approvalOnDetach": "cancel",
+    "terminal.geometry.mode": "fixed",
+    "terminal.geometry.cols": 132,
+    "terminal.geometry.rows": 43,
+    "terminal.geometry.fontScale": "fit-floor",
+    "terminal.geometry.minFontPx": 12,
+  });
+  assert.deepEqual(toHostSettingsPayload({ maxDetachedSessions: 2 }), {
+    "session.maxDetachedSessions": 2,
+  });
+});
+
+test("host geometry profiles parse strictly", () => {
+  assert.deepEqual(
+    parseHostGeometry({
+      mode: "fixed",
+      cols: 80,
+      rows: 24,
+      fontScale: "none",
+      minFontPx: 10,
+    }),
+    { mode: "fixed", cols: 80, rows: 24, fontScale: "none", minFontPx: 10 },
+  );
+  assert.equal(parseHostGeometry({ mode: "fixed" }), null);
+  assert.equal(parseHostGeometry(null), null);
+});
+
+test("terminal error codes map to actionable messages", () => {
+  assert.match(terminalErrorMessage("E_PTY_NOT_RESIZABLE", "x"), /cannot be resized/);
+  assert.match(terminalErrorMessage("E_BUFFER_ALT_SCREEN", "x"), /full-screen app/);
+  assert.match(terminalErrorMessage("E_SESSION_LIMIT", "x"), /detached-session limit/);
+  assert.equal(terminalErrorMessage(null, "fallback"), "fallback");
 });

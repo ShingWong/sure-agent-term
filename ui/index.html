@@ -70,7 +70,36 @@
           <div id="console-actions" class="sure-console__actions"></div>
         </header>
         <div id="console-viewport" class="sure-console__viewport">
-          <div id="pane-grid" class="sure-pane-grid" data-layout="1x1" aria-label="1 terminal pane">
+          <div id="workspace" class="sure-tabs" aria-label="Terminal workspace">
+            <div class="sure-tabs__bar">
+              <div
+                id="tab-strip"
+                class="sure-tabs__strip"
+                role="tablist"
+                aria-label="Terminal tabs"
+              ></div>
+              <div class="sure-tabs__actions">
+                <button
+                  id="tab-add"
+                  class="sure-tabs__add"
+                  type="button"
+                  title="New terminal tab (Alt+Shift+T)"
+                  aria-label="New terminal tab"
+                >
+                  +
+                </button>
+                <button
+                  id="tab-overflow"
+                  class="sure-tabs__overflow"
+                  type="button"
+                  title="Show all tabs and sessions"
+                  aria-label="Show all tabs"
+                >
+                  ▾
+                </button>
+              </div>
+            </div>
+            <div id="tab-panels" class="sure-tabs__panels"></div>
             <noscript>
               <p class="sure-console__noscript">
                 This console needs JavaScript. The host API is still available at
@@ -123,6 +152,25 @@
                 hidden
               >
                 <div id="terminal-form-host"></div>
+                <div id="terminal-geometry-host"></div>
+                <div id="terminal-host-settings-host"></div>
+              </section>
+
+              <section
+                id="settings-panel-sessions"
+                class="sure-crud sure-settings__panel"
+                role="tabpanel"
+                aria-labelledby="settings-tab-sessions"
+                hidden
+              >
+                <h3 class="sure-form__title">Sessions</h3>
+                <p class="sure-settings__hint" id="sessions-empty">
+                  No sessions. Open a tab to start one.
+                </p>
+                <div id="sessions-list" class="sure-settings__list"></div>
+                <div class="sure-settings__actions">
+                  <button id="sessions-refresh" class="btn-secondary" type="button">Refresh</button>
+                </div>
               </section>
 
               <section
@@ -344,6 +392,7 @@
             The host will download, verify and replace its own binary, then restart.
             Nothing is applied until you confirm.
           </p>
+          <p id="update-live-warning" class="sure-dialog__hint" hidden></p>
           <div class="sure-dialog__actions">
             <button id="update-confirm-cancel" class="sure-dialog__button" type="button">Cancel</button>
             <button id="update-confirm-apply" class="sure-dialog__button sure-dialog__button--primary" type="button">
@@ -351,6 +400,45 @@
             </button>
           </div>
         </form>
+      </dialog>
+
+      <dialog
+        id="close-session-dialog"
+        class="sure-dialog sure-modal"
+        aria-labelledby="close-session-title"
+        aria-describedby="close-session-summary"
+      >
+        <form method="dialog" class="sure-dialog__form">
+          <h2 id="close-session-title" class="sure-dialog__title">Close terminal?</h2>
+          <p id="close-session-summary" class="sure-dialog__hint"></p>
+          <div class="sure-dialog__actions">
+            <button id="close-session-cancel" class="sure-dialog__button" type="button">Cancel</button>
+            <button id="close-session-detach" class="sure-dialog__button" type="button">
+              Detach (keep running)
+            </button>
+            <button
+              id="close-session-kill"
+              class="sure-dialog__button sure-dialog__button--primary"
+              type="button"
+            >
+              Kill session
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog
+        id="tab-sheet"
+        class="sure-dialog sure-tabs__sheet"
+        aria-labelledby="tab-sheet-title"
+      >
+        <div class="sure-dialog__form">
+          <h2 id="tab-sheet-title" class="sure-dialog__title">Tabs and sessions</h2>
+          <div id="tab-sheet-body"></div>
+          <div class="sure-dialog__actions">
+            <button id="tab-sheet-close" class="sure-dialog__button" type="button">Close</button>
+          </div>
+        </div>
       </dialog>
 
       <dialog id="paste-confirm" class="sure-dialog sure-dialog--paste" aria-labelledby="paste-confirm-title">

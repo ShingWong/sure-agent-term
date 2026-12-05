@@ -25,6 +25,7 @@ const downloadButton = byId<HTMLButtonElement>("update-download");
 const applyButton = byId<HTMLButtonElement>("update-apply");
 const confirmDialog = byId<HTMLDialogElement>("update-confirm");
 const confirmCancel = byId<HTMLButtonElement>("update-confirm-cancel");
+const liveWarning = document.getElementById("update-live-warning");
 
 export interface UpdatePanel {
   loadCheck(): Promise<void>;
@@ -50,6 +51,16 @@ export function createUpdatePanel(settings: SettingsState): UpdatePanel {
           : view.status === "ready" || view.status === "error"
             ? "Configured"
             : "Unknown";
+    if (liveWarning !== null) {
+      const total = view.liveSessions?.total ?? 0;
+      liveWarning.hidden = total === 0;
+      liveWarning.textContent =
+        total === 0
+          ? ""
+          : `Restarting for this update will end ${total} active/detached session${
+              total === 1 ? "" : "s"
+            }.`;
+    }
     const busy = settings.updateBusy;
     checkButton.disabled = busy;
     downloadButton.disabled = busy;

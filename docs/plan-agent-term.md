@@ -1,13 +1,14 @@
 # Plan: M0–M4
 
-**Delivery status (v0.3.15).** M0, M1, M2 and the committed M3 scope are
-implemented and green. M2 is complete: security/port foundation, loopback
-server and relay, the CLI, the update boundary and the SEA package all ship in
-v0.2.0. M3a adds the browser shell; M3b-1 adds the live buffer, clipboard and
-print/export; M3b-2 adds the settings/CRUD drawer, the scriptlet approval
-API/UI and the updater UI; M3c adds the committed browser matrix in `e2e/` and
-the v0.3.0 release candidate. M4 (v0.4.0) is next; nothing in the M4 section is
-implemented in this tree.
+**Delivery status (v0.4.0).** M0, M1, M2, M3 and M4 are implemented and green.
+M2 is complete: security/port foundation, loopback server and relay, the CLI,
+the update boundary and the SEA package all ship in v0.2.0. M3a adds the browser
+shell; M3b-1 adds the live buffer, clipboard and print/export; M3b-2 adds the
+settings/CRUD drawer, the scriptlet approval API/UI and the updater UI; M3c adds
+the committed browser matrix in `e2e/` and the v0.3.0 release candidate. M4
+(v0.4.0) adds persistent sessions, the multi-tab workspace, per-tab splits,
+geometry/font scaling, the Sessions panel and the 3-way close prompt. M5
+(v0.5.0) federation and the SSH host-key UX remain planned.
 
 The original work order described a terminal with a full host, CRT UI and brain
 federation. This delivery is deliberately re-scoped: the zero-I/O core and its
@@ -234,9 +235,9 @@ logout and no product logic added to generic packages all pass in the real
 browser matrix. Scrollback search and a fully keyboard-only management flow
 are explicit post-M3 follow-ups; they are not claimed by v0.3.0.
 
-## M4 — Persistent sessions, multi-tab, geometry and agent CLI (v0.4.0)
+## M4 — Persistent sessions, multi-tab, geometry and agent CLI (v0.4.0) — done
 
-Planned:
+Delivered:
 
 - Tier-1 in-host persistent sessions behind `SessionManager`/`SessionHost`:
   socket drop detaches, explicit kill or the detached idle TTL ends, host
@@ -247,11 +248,15 @@ Planned:
   `script` fallback.
 - Local bearer control channel, `host.lock`/`host.runtime.json`, CLI
   `session`/`vault`/`config` verbs and Windows compatibility.
-- Multi-tab UI is the Order 3A release surface; the final `v0.4.0` tag, release
-  assets and installer publication happen there.
+- Order 3A multi-tab UI: `@shing.wong/sure-ui@0.4.0` tabs, per-tab split trees
+  (up to four panes), hidden-tab xterm lifecycle, snapshot reassembly,
+  persistence/reconnect reattach, Sessions/Geometry settings and the 3-way
+  Kill/Detach/Cancel close prompt.
+- `v0.4.0` tag, release assets and installer publication.
 
 Exit criteria: unit/security/docs/cold/package gates pass, the snapshot and
-ownership tests are green, and the packaged binary still starts under 350 ms.
+ownership tests are green, the committed browser matrix is 22/22, and the
+packaged binary still starts under 350 ms.
 
 ## M5 — Federation and SSH host-key UX (v0.5.0)
 
@@ -509,3 +514,27 @@ test-teardown hang, so the test script now uses
 `--test-timeout=120000 --test-force-exit` and the tag was moved to the hardened
 commit (`cfd54aa`). The docs gate now also fails on stale status-banner
 versions.
+
+### Multi-tab workspace and persistent sessions 2026-12-05 (v0.4.0)
+
+Order 2 landed the tier-1 backend without tagging: persistent `SessionManager`
+records, the headless emulator and snapshot barrier, socket ownership, rolling
+2000-line buffers, geometry/font policy, approvals on detached sessions, the
+bearer control channel, CLI `session`/`vault`/`config` verbs, `host.lock` and
+the Windows ConPTY gate. Order 3A adds the release surface:
+
+- `@shing.wong/sure-ui@0.4.0` tabs plus a product-owned split tree
+  (`ui/src/splits.ts`), font-scale math (`ui/src/geometry.ts`), snapshot
+  assembler (`ui/src/protocol.ts`) and the session client.
+- Per-tab splits (up to four panes), hidden-tab xterm lifecycle, tab
+  persistence (`sure-agent-term.tabs.v1`), reconnect/reattach, Sessions and
+  Geometry settings and the 3-way Kill/Detach/Cancel close prompt.
+- `POST /api/hosts` now validates and stores an optional geometry profile;
+  `POST /api/sessions` inherits it.
+- The browser matrix is 22/22 across desktop and five mobile viewports,
+  including hidden-tab refit, split focus, geometry lock, fit-floor,
+  alternate-screen clear, reload reattach, stale-tab restart and the updater's
+  live-session warning.
+
+Released 2026-12-05 as `v0.4.0`; the release record is filled in once the tag
+workflow publishes the Linux/Windows assets and `latest.json`.

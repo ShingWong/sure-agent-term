@@ -1,9 +1,9 @@
 # Keybindings contract
 
-This is the M3 console contract. It is fixed before the UI exists so the
-implementation has a specification rather than an accident. M0 does not
-implement any of these bindings. M3 must implement this table or update this
-document in the same commit.
+This is the M4 console contract (M3 bindings stay valid unless listed below).
+It is fixed before the UI changes so the implementation has a specification
+rather than an accident. M0–M2 do not implement any of these bindings. A
+milestone must implement this table or update this document in the same commit.
 
 Modifier notation: `Ctrl`, `Shift`, `Alt`, `Meta`. A binding fires only when the
 terminal has focus and the application is not in a modal text field. Bindings
@@ -12,29 +12,33 @@ not the same as typing an uppercase `C`.
 
 ## Global
 
+Browser-reserved `Ctrl+Shift+T`/`Ctrl+Shift+W` and `Ctrl+Tab` are not
+interceptable in every browser. The M4 workspace uses `Alt+Shift` instead.
+Bindings fire when focus is not in a text field and no modal is open.
+
 | Binding | Action |
 | --- | --- |
-| `Ctrl+Shift+K` | Command palette (not implemented in v0.3.1) |
-| `Ctrl+Shift+T` | New terminal pane |
-| `Ctrl+Shift+W` | Close focused pane (confirm if a child is running) |
-| `Ctrl+Shift+Q` | Quit the host |
+| `Alt+Shift+T` | New terminal tab |
+| `Alt+Shift+W` | Close the focused pane or active tab (3-way prompt if running) |
+| `Alt+Shift+]` / `Alt+Shift+[` | Next / previous tab |
+| `Alt+Shift+1…9` | Focus tab 1…9 |
+| `Alt+Shift+D` | Split right inside the active tab (up to four panes) |
+| `Alt+Shift+E` | Split down inside the active tab (up to four panes) |
+| `Escape` | Close the topmost overlay; otherwise pass through |
 | `Ctrl+Shift+,` | Open settings |
 | `F1` | Help overlay with this table |
-| `Escape` | Close the topmost overlay; otherwise pass through |
 
-## Panes and focus
+## Tabs and panes
 
-| Binding | Action |
-| --- | --- |
-| `Ctrl+Shift+Enter` | Split right |
-| `Ctrl+Shift+Alt+Enter` | Split down |
-| `Ctrl+Tab` | Next pane |
-| `Ctrl+Shift+Tab` | Previous pane |
-| `Alt+ArrowLeft/Right/Up/Down` | Move focus by direction |
-| `Ctrl+Shift+ArrowLeft/Right` | Resize pane horizontally |
-| `Ctrl+Shift+ArrowUp/Down` | Resize pane vertically |
-| `Ctrl+Shift+1…9` | Focus pane by ordinal |
-| `Ctrl+Shift+F6` | Cycle focus (keyboard-only fallback) |
+| Binding | Scope | Action |
+| --- | --- | --- |
+| `ArrowLeft/Right/Home/End/Delete` | `.sure-tabs__strip` focused only | WAI-ARIA tablist navigation / close |
+| `Alt+ArrowLeft/Right/Up/Down` | Tab strip, pane headers and split dividers only (never inside `.xterm`) | Move split focus by direction |
+| Drag `.sure-split__divider` | Split chrome | Resize the split (clamped to 15–85%) |
+| `ArrowLeft/Right/Up/Down` on a divider | Split divider focused | Adjust the split ratio |
+
+Arrows inside `.xterm` always belong to the PTY, including `Alt+Arrow`. The
+split-focus binding deliberately does not attach a handler to xterm.
 
 ## Terminal editing and scrollback
 
@@ -97,9 +101,12 @@ the state is `awaiting-approval`. `Ctrl+Shift+X` maps to `reset`.
    mirrors selections to CLIPBOARD. On a non-secure LAN HTTP origin the shell
    falls back to a `<textarea>` paste box instead of assuming Clipboard API
    access.
-3. **No destructive binding is unconfirmed.** Closing a pane with a live child,
-   quitting with running panes and resetting an active scriptlet require a
-   confirmation unless the user enabled "don't ask again".
+3. **No destructive binding is unconfirmed.** Closing a tab or split pane with
+   a live session, quitting with running panes and resetting an active
+   scriptlet require a confirmation unless the user enabled "don't ask again".
+   A terminal close offers **Kill** (end the child), **Detach** (keep it running
+   for reattach) and **Cancel**; a multi-session detach never half-closes the
+   tab when the host's detached-session cap is hit.
 4. **Bindings are discoverable.** Every action appears in the command palette
    and the help overlay with its current binding.
 5. **Platform differences are explicit.** On macOS, `Meta` may substitute for

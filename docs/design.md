@@ -1008,8 +1008,7 @@ Not implemented (M4): real brain federation, the SSH UX and bundled native
 memory; the server documents that a restart signs clients out, forgets host
 keys and discards pending approvals.
 
-## Dependency floors (M0/M1)
-
+## Dependency floors
 
 The workspace pins these minimums. A lower version is not supported, and a
 major bump requires a decision note and a full gate run.
@@ -1017,12 +1016,14 @@ major bump requires a decision note and a full gate run.
 | Dependency | Floor |
 | --- | --- |
 | `@shing.wong/sure-wasm-helper` | `^0.2.0` |
-| `@shing.wong/sure-ui` | `^0.3.10` |
+| `@shing.wong/sure-ui` | `^0.4.0` |
 | `@shing.wong/sure-factor` | `^0.6.4` |
 | `@shing.wong/sure-state` | `^0.1.10` |
 | `@shing.wong/sure-document` | `^0.1.0` |
 | `@xterm/xterm` | `^6.0.0` |
 | `@xterm/addon-fit` | `^0.11.0` |
+| `@xterm/headless` | `6.0.0` |
+| `@xterm/addon-serialize` | `0.14.0` |
 | `assemblyscript` | `^0.28.21` |
 
 `node-pty` `^1.1.0` and `ssh2` `^1.17.0` are host dependencies and are
@@ -1381,3 +1382,67 @@ order and `server.ts`. One-shot CLI control requests send `Connection: close`
 so the process exits promptly after the response. A dedicated `windows-latest`
 CI job runs `windows-compat.test.mjs` and the shared control tests to lock the
 PowerShell/ComSpec default, the non-pausable queue cap and lock recovery.
+
+## ADR-036 — Multi-tab workspace, per-tab splits and geometry scaling (M4)
+
+**Decision.** The console is a tab workspace, not a fixed 1/2/4 grid.
+`@shing.wong/sure-ui@0.4.0` supplies the tab CSS and the zero-DOM
+`createTabStore`/`tablistKeyAction` controller; the product owns the split
+tree, the pane lifecycle and the snapshot client. The split tree lives in
+`ui/src/splits.ts` and is never pushed into sure-ui. A tab holds one tree with
+at most four leaves; `horizontal` means side-by-side and `vertical` means
+stacked, and ratios clamp to `[0.15, 0.85]`.
+
+**Hidden tabs stay mounted.** Switching tabs never disposes an xterm. Inactive
+`.sure-tabs__panel` elements carry `hidden`; activation refits adaptive panes
+inside `requestAnimationFrame`, applies fixed geometry/font size, and focuses
+the active pane. `.sure-pane.is-active` is set only for the focused pane in the
+active tab, so DOM selectors have exactly one focus target.
+
+**Snapshot reassembly.** `attach` sends `snapshot-start` / chunks /
+`snapshot-end` before the HTTP response. `SnapshotAssembler` keys chunks by
+`snapshotId`, accepts out-of-order indices, handles `totalChunks = 0`, and
+buffers post-barrier binary frames per pane (64 KiB cap). The pane is registered
+by `sessionId` before `attach`; a create-with-socket pane is registered as the
+FIFO pending create so its early snapshot is not dropped. Snapshot bytes are
+written after `terminal.reset()`, then buffered binary frames are flushed; a
+truncated snapshot raises a non-intrusive toast.
+
+**Activity is not `dirty`.** `TabRecord.dirty` is reserved for unsaved modal/
+form state because it drives `snapshot().hasDirty` and `beforeunload`.
+Background terminal output uses the `badge`/`status` fields (`•`, `!`), and a
+non-zero OSC 133:D sets the tab status to `error`.
+
+**Geometry scaling.** Fixed geometry is a font-size change, never a CSS
+`transform: scale(...)`: xterm mouse hit-testing must stay exact. Fixed panes
+resize the terminal to the host's `cols × rows`, size the terminal host to the
+computed content box and let `.sure-pane__scroll` provide native scrollbars.
+`fit-floor` picks the largest integer font size in `[minFontPx, baseFontPx]`
+that fits both axes and clamps at `minFontPx`.
+
+**Close policy.** Closing a tab or split with a running session opens
+Kill/Detach/Cancel. A multi-session detach pre-flights the detached-session cap;
+if a concurrent detach still returns `429 E_SESSION_LIMIT`, the already
+detached panes are removed from the tree, the remaining live panes stay open,
+and the tab close is vetoed. No session is silently lost.
+
+**Persistence and reattach.** `localStorage["sure-agent-term.tabs.v1"]` stores
+`{ version: 1, activeId, tabs }`; each tab meta stores `{ tree,
+activePaneKey }` with no scrollback and no secrets. On relay ready the client
+fetches `GET /api/sessions` once, reattaches live ids, marks missing ids
+`session ended` with a one-click Restart shell, and starts only panes that were
+never started. A tab is never destroyed because its host session vanished.
+
+**Settings wire shape.** `GET /api/settings` returns camelCase
+`HostSettings`; `PUT /api/settings` accepts only the canonical dot keys
+(`session.*`, `terminal.geometry.*`). The UI parses camelCase and maps back with
+`toHostSettingsPayload`; the round-trip is covered by a test. `POST /api/hosts`
+validates an optional `geometry` object with the same policy and stores it in
+`hosts.geometry_json`; `POST /api/sessions` inherits it when no explicit
+geometry is given.
+
+**Keybindings.** `Alt+Shift+T/W/]/[/1..9/D/E` are global when focus is not in a
+text field or modal. Arrow keys inside `.xterm` always belong to the PTY; the
+`Alt+Arrow` split-focus binding fires only when focus is on the tab strip, a
+pane header or a split divider. The tab strip owns WAI-ARIA roving tabindex and
+`tablistKeyAction`.

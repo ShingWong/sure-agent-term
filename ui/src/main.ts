@@ -1,28 +1,11 @@
 // SPDX-License-Identifier: MIT
-// M3a/M3b browser shell: login, authenticated config, one binary WebSocket
-// relay connection, 1/2/4 local xterm panes, the live buffer, dual-buffer
-// clipboard, print/export, the settings/CRUD drawer, scriptlet approvals and
-// the updater panel. The shell owns no PTY: the host spawns processes and this
-// module decodes relay frames and forwards input/resize messages.
+// M4 browser shell: login, authenticated config, one binary WebSocket relay,
+// multi-tab persistent sessions, per-tab splits, geometry/font scaling, the
+// settings/CRUD drawer, scriptlet approvals and the updater panel. The host
+// owns every PTY; this module decodes relay frames and forwards input/resize.
 
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
-
-import { SureAgentAddon, type AgentOscEvent } from "./sure-agent-addon";
-import { byId, cssVar, element, readInteger, readString, storageGet, storageSet } from "./dom";
-import { createAuthUi } from "./auth-ui";
-import { createClipboardUi } from "./clipboard-ui";
-import { createSettingsUi } from "./settings-ui";
-import { createConnectionManager } from "./connection-manager";
-import { createUpdatePanel } from "./update-panel";
-import {
-  adminConfiguredFrom,
-  api,
-  errorMessage,
-  missingAdminMessage,
-  type HttpError,
-} from "./http";
+import { byId, element, readInteger, readString, storageGet, storageSet } from "./dom";
+import { api, adminConfiguredFrom, errorMessage, missingAdminMessage, type HttpError } from "./http";
 import { notify, setLinkStatus, setStatus } from "./status";
 import {
   CONSOLE_ACTIONS,
@@ -33,9 +16,7 @@ import {
 } from "./actions";
 import {
   ClipboardState,
-  consoleKeyAction,
-  decodeOsc52Payload,
-  middlePasteText,
+  type ConsoleKeyAction,
 } from "./clipboard";
 import {
   PRINT_DEFAULT_LIMIT,
@@ -45,14 +26,8 @@ import {
   visibleBufferLines,
 } from "./print";
 import {
-  base64ToBytes,
-  decodeServerFrame,
-  encodeClientResize,
   encodeClientWrite,
-  layoutForPaneCount,
   menuLabel,
-  normalisePaneCount,
-  planPaneChange,
   relayWebSocketUrl,
   WriteSequencer,
 } from "./protocol";
@@ -65,19 +40,51 @@ import {
   type ResourceKind,
 } from "./forms";
 import {
+  DEFAULT_HOST_SETTINGS,
   EMPTY_UPDATE_VIEW,
   SETTINGS_SECTIONS,
-  connectionErrorMessage,
+  parseSessions,
+  terminalErrorMessage,
   type ApprovalSummary,
   type ConnectionTarget,
   type GroupSummary,
   type HostSummary,
   type KeySummary,
-  type PaneSummary,
   type ScriptletSummary,
+  type SessionSummary,
   type SettingsSection,
   type UpdateView,
 } from "./settings";
+import {
+  MAX_PANES_PER_TAB,
+  countLeaves,
+  createLeaf,
+  deserializeSplitTree,
+  findLeaf,
+  listLeaves,
+  moveFocus,
+  removeLeaf,
+  setSplitRatio,
+  splitLeaf,
+  updateLeafSession,
+  type SplitDirection,
+  type SplitNode,
+} from "./splits";
+import { renderSplitTree, renderTabStrip, type TabStripView } from "./workspace-ui";
+import { createSessionClient } from "./session-client";
+import { createCloseDialog } from "./close-dialog";
+import { createSessionsPanel } from "./sessions-panel";
+import { createClipboardUi } from "./clipboard-ui";
+import { createAuthUi } from "./auth-ui";
+import { createSettingsUi } from "./settings-ui";
+import { createConnectionManager, type WorkspaceConnectionHost } from "./connection-manager";
+import { createUpdatePanel } from "./update-panel";
+import {
+  createTabStore,
+  tablistKeyAction,
+  type SerializedTabState,
+  type TabRecord,
+} from "@shing.wong/sure-ui/tabs";
 import {
   GENERATED_FIELDS as HOST_FIELDS,
   renderForm as renderHostForm,
@@ -94,7 +101,10 @@ import {
   renderForm as renderTerminalForm,
   GENERATED_FIELDS as TERMINAL_FIELDS,
 } from "./generated/form-terminal";
+import type { PaneState } from "./pane";
 import "./app.css";
+
+export type { PaneState } from "./pane";
 
 type PhosphorMode = "theme" | "amber" | "green" | "white";
 
@@ -106,11 +116,6 @@ interface ThemeChoice {
   readonly scanlines: boolean;
 }
 
-/**
- * Terminal-first themes sit at the top of the selector. They reuse the
- * positronic base stylesheet and drive the CRT console's phosphor/scanline
- * attributes, so the xterm surface and the console chrome share one palette.
- */
 const TERMINAL_THEMES: readonly ThemeChoice[] = [
   { id: "crt", label: "CRT", base: "positronic", phosphor: "theme", scanlines: true },
   { id: "amber", label: "Amber", base: "positronic", phosphor: "amber", scanlines: true },
@@ -145,7 +150,9 @@ const THEME_STORAGE_KEY = "sure-agent-term.theme";
 const TERMINAL_PHOSPHOR_KEY = "sure-agent-term.phosphor";
 const TERMINAL_SCANLINES_KEY = "sure-agent-term.scanlines";
 const CLIPBOARD_MODE_STORAGE_KEY = "sure-agent-term.clipboard-mode";
+const TABS_STORAGE_KEY = "sure-agent-term.tabs.v1";
 const BUFFER_EXPORT_LIMIT = clampPrintLimit(PRINT_MAX_LIMIT);
+const LOCAL_TARGET: ConnectionTarget = { kind: "local", name: "Local shell" };
 
 interface AppConfig {
   readonly uiUrl: string;
@@ -161,40 +168,21 @@ interface PendingWrite {
   readonly retried: boolean;
 }
 
-export interface PaneState {
-  readonly terminal: Terminal;
-  readonly fit: FitAddon;
-  readonly addon: SureAgentAddon;
-  readonly element: HTMLElement;
-  readonly label: HTMLElement;
-  readonly status: HTMLElement;
-  readonly mouse: HTMLElement;
-  target: ConnectionTarget;
-  id: number | null;
-  exited: boolean;
-  disposed: boolean;
-  allocating: boolean;
-  mouseReporting: boolean;
-  mouseHintShown: boolean;
-  lastCols: number;
-  lastRows: number;
-  sentCols: number;
-  sentRows: number;
-}
-
 export interface ShellState {
   config: AppConfig | null;
   socket: WebSocket | null;
   socketId: string | null;
-  panes: PaneState[];
-  active: PaneState | null;
-  desiredCount: 1 | 2 | 4;
   sequencer: WriteSequencer;
   pendingWrites: Map<number, PendingWrite[]>;
   reconnectAttempt: number;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   stopping: boolean;
   activeTheme: string;
+}
+
+export interface TermTabMeta {
+  tree: SplitNode;
+  activePaneKey: string;
 }
 
 interface ResourceFormState {
@@ -213,7 +201,7 @@ export interface SettingsState {
   scriptlets: ScriptletSummary[];
   hosts: HostSummary[];
   groups: GroupSummary[];
-  connections: PaneSummary[];
+  connections: SessionSummary[];
   keys: KeySummary[];
   selectedGroupId: number | null;
   vaultUnlocked: boolean;
@@ -225,9 +213,6 @@ const state: ShellState = {
   config: null,
   socket: null,
   socketId: null,
-  panes: [],
-  active: null,
-  desiredCount: 1,
   sequencer: new WriteSequencer(),
   pendingWrites: new Map(),
   reconnectAttempt: 0,
@@ -249,6 +234,7 @@ let exportMenuOpen = false;
 let approvalRefreshTimer: ReturnType<typeof setInterval> | null = null;
 let formState: ResourceFormState | null = null;
 let settingsFocusBeforeOpen: HTMLElement | null = null;
+let paneCounter = 0;
 
 const settingsState: SettingsState = {
   open: false,
@@ -268,7 +254,13 @@ const settingsState: SettingsState = {
 const consoleView = byId<HTMLElement>("console-view");
 const actionsHost = byId<HTMLElement>("console-actions");
 const viewport = byId<HTMLElement>("console-viewport");
-const paneGrid = byId<HTMLElement>("pane-grid");
+const tabStrip = byId<HTMLElement>("tab-strip");
+const tabPanels = byId<HTMLElement>("tab-panels");
+const tabOverflow = byId<HTMLButtonElement>("tab-overflow");
+const tabAdd = byId<HTMLButtonElement>("tab-add");
+const tabSheet = byId<HTMLDialogElement>("tab-sheet");
+const tabSheetBody = byId<HTMLElement>("tab-sheet-body");
+const tabSheetClose = byId<HTMLButtonElement>("tab-sheet-close");
 const themeLink = byId<HTMLLinkElement>("theme-link");
 const settingsOverlay = byId<HTMLElement>("settings-overlay");
 const settingsNav = byId<HTMLElement>("settings-nav");
@@ -280,32 +272,104 @@ const connectionNewLocal = byId<HTMLButtonElement>("connection-new-local");
 const groupAdd = byId<HTMLButtonElement>("group-add");
 const keyAdd = byId<HTMLButtonElement>("key-add");
 const formModal = byId<HTMLDialogElement>("form-modal");
+const formModalBody = byId<HTMLElement>("form-modal-body");
 
-const settingsUi = createSettingsUi({
-  state,
-  settings: settingsState,
-  openScriptletForm: () => openResourceForm("scriptlet"),
-  openKeyForm: () => openResourceForm("key"),
+const panelByTab = new Map<string, HTMLElement>();
+const renderedTree = new Map<string, string>();
+let recentOsc = new Map<string, number>();
+
+/* Tab store -------------------------------------------------------------- */
+
+function tabIdGenerator(): string {
+  return `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function paneKeyGenerator(): string {
+  paneCounter += 1;
+  return `pane_${Date.now().toString(36)}_${paneCounter.toString(36)}`;
+}
+
+function tabPersistence() {
+  return {
+    load(): SerializedTabState<TermTabMeta> | null {
+      const raw = storageGet(TABS_STORAGE_KEY);
+      if (raw === null) return null;
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed !== "object" || parsed === null) return null;
+        const record = parsed as Record<string, unknown>;
+        if (record.version !== 1 || !Array.isArray(record.tabs)) return null;
+        return parsed as SerializedTabState<TermTabMeta>;
+      } catch {
+        return null;
+      }
+    },
+    save(stateValue: SerializedTabState<TermTabMeta>): void {
+      storageSet(TABS_STORAGE_KEY, JSON.stringify(stateValue));
+    },
+  };
+}
+
+const tabStore = createTabStore<TermTabMeta>({
+  maxTabs: 16,
+  idGenerator: tabIdGenerator,
+  canClose: (tab) => canCloseTab(tab),
+  persistence: tabPersistence(),
+  onPersistenceError: () => {
+    notify("info", "Tabs could not be saved in this browser; the workspace still works.", "toast");
+  },
 });
 
-const connectionManager = createConnectionManager({
+/* Components ------------------------------------------------------------- */
+
+const updatePanel = createUpdatePanel(settingsState);
+const clipboardUi = createClipboardUi({ state, clipboard, activePane });
+const sessionClient = createSessionClient({
   state,
+  clipboard,
+  clipboardUi,
+  onActivity: handlePaneActivity,
+  onStatus: handlePaneStatus,
+  onExit: handlePaneExit,
+  onCommandExit: handleCommandExit,
+  onFocus: focusPane,
+  onClose: requestClosePane,
+  onReattach: reattachPane,
+  onGeometryRequest: requestPaneGeometry,
+  onConsoleKey: (pane, action) => runConsoleKey(pane, action),
+});
+const closeDialog = createCloseDialog();
+const sessionsPanel = createSessionsPanel({
+  activePane,
+  attachSession: openDetachedSession,
+  applyGeometry: (pane, geometry) => {
+    sessionClient.setGeometry(pane, geometry);
+    sessionClient.sendResize(pane, true);
+  },
+});
+const workspaceHost: WorkspaceConnectionHost = {
+  openSessionTab,
+  splitSessionInActiveTab,
+  focusSession,
+};
+const connectionManager = createConnectionManager({
   settings: settingsState,
-  paneGrid,
   closeSettings,
   selectSettingsSection,
   openResourceForm: (kind, initial, title) => openResourceForm(kind, initial, title),
-  refreshKeys: settingsUi.refreshKeys,
-  createPane,
-  disposePane,
-  allocatePane,
-  renderLayout,
-  fitAll,
-  focusPane,
+  refreshKeys: () => settingsUi.refreshKeys(),
+  workspace: workspaceHost,
+  openDetachedSession,
+  killSession: (sessionId) => sessionClient.killSession(sessionId),
+  refreshSessions,
 });
-
-const updatePanel = createUpdatePanel(settingsState);
-const clipboardUi = createClipboardUi({ state, clipboard });
+const settingsUi = createSettingsUi({
+  state,
+  settings: settingsState,
+  activeSessionId: () => activePane()?.sessionId ?? null,
+  openScriptletForm: () => openResourceForm("scriptlet"),
+  openKeyForm: () => openResourceForm("key"),
+});
 const authUi = createAuthUi({
   loadConsole,
   stopConsole,
@@ -319,9 +383,7 @@ const authUi = createAuthUi({
   },
 });
 
-const formModalBody = byId<HTMLElement>("form-modal-body");
-
-let recentOsc = new Map<string, number>();
+/* Theme and toolbar ------------------------------------------------------ */
 
 function themeChoice(value: string): ThemeChoice | null {
   return THEME_CHOICES.find((choice) => choice.id === value) ?? null;
@@ -349,7 +411,7 @@ function setTerminalSettings(next: TerminalSettings): void {
   terminalSettings = next;
   applyTerminalAppearance();
   persistTerminalSettings();
-  refreshTerminalThemes();
+  sessionClient.refreshThemes();
 }
 
 function renderTerminalSettings(): void {
@@ -413,7 +475,7 @@ async function loadTheme(name: string, applyPreset = true): Promise<void> {
   settingsTheme.value = choice.id;
   const toolbarTheme = document.getElementById("theme-select");
   if (toolbarTheme instanceof HTMLSelectElement) toolbarTheme.value = choice.id;
-  refreshTerminalThemes();
+  sessionClient.refreshThemes();
   if (settingsState.open && settingsState.section === "terminal") renderTerminalSettings();
 }
 
@@ -435,47 +497,6 @@ function setClipboardMode(putty: boolean, announce: boolean): void {
       "info",
     );
   }
-}
-
-function applyTerminalTheme(pane: PaneState): void {
-  const consoleStyle = getComputedStyle(consoleView);
-  const consoleVar = (name: string, fallback: string): string => {
-    const value = consoleStyle.getPropertyValue(name).trim();
-    return value.length > 0 ? value : fallback;
-  };
-  const foreground = consoleVar("--console-fg", cssVar("--text", "#e8eaf0"));
-  const background = consoleVar("--console-bg", cssVar("--bg", "#0d0f14"));
-  const accent = consoleVar("--console-accent", cssVar("--primary", "#7c9cff"));
-  pane.terminal.options.theme = {
-    background,
-    foreground,
-    cursor: accent,
-    selectionBackground: cssVar("--highlight", "#1b1f2a"),
-    black: background,
-    brightBlack: cssVar("--muted", "#9aa3b5"),
-    white: foreground,
-    brightWhite: foreground,
-    red: cssVar("--error", "#ff6b6b"),
-    green: cssVar("--success", "#4bd68a"),
-    yellow: cssVar("--warn", "#ffd479"),
-    blue: accent,
-  };
-  pane.terminal.options.fontFamily = consoleVar(
-    "--console-font",
-    cssVar(
-      "--font-mono",
-      'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
-    ),
-  );
-  try {
-    pane.terminal.refresh(0, Math.max(0, pane.terminal.rows - 1));
-  } catch {
-    // Refresh is best-effort while a pane is being laid out.
-  }
-}
-
-function refreshTerminalThemes(): void {
-  for (const pane of state.panes) applyTerminalTheme(pane);
 }
 
 function makeToolbar(): void {
@@ -511,19 +532,19 @@ function makeToolbar(): void {
 
   const runs: Record<string, () => void> = {
     "copy-whole": () => {
-      void clipboardUi.copyWholeActivePane();
+      void clipboardUi.copyWholeActivePane(activePane());
     },
     clear: () => {
-      void clearActivePane();
+      void clearActivePane(activePane());
     },
     export: () => {
       setExportMenu(!exportMenuOpen);
     },
     "print-screen": () => {
-      void printScreen();
+      void printScreen(activePane());
     },
     "print-buffer": () => {
-      void printBuffer();
+      void printBuffer(activePane());
     },
   };
   for (const action of CONSOLE_ACTIONS) {
@@ -543,14 +564,14 @@ function makeToolbar(): void {
   }
 
   divider();
-  addButton("panes-1", "▢", "Single Pane", null, () => {
-    void setPaneCount(1);
+  addButton("new-tab", "＋", "New Terminal Tab", "Alt+Shift+T", () => {
+    void openSessionTab(LOCAL_TARGET);
   });
-  addButton("panes-2", "▥", "Two Panes", null, () => {
-    void setPaneCount(2);
+  addButton("split-right", "⇥", "Split Right", "Alt+Shift+D", () => {
+    void splitSessionInActiveTab(LOCAL_TARGET, "horizontal");
   });
-  addButton("panes-4", "▦", "Four Panes", null, () => {
-    void setPaneCount(4);
+  addButton("split-down", "⇩", "Split Down", "Alt+Shift+E", () => {
+    void splitSessionInActiveTab(LOCAL_TARGET, "vertical");
   });
 
   divider();
@@ -635,7 +656,658 @@ function setExportMenu(open: boolean): void {
   if (button !== null) button.setAttribute("aria-expanded", String(open));
 }
 
-/* M3b-2 settings, CRUD, approvals and updater ---------------------------- */
+/* Tab and split helpers -------------------------------------------------- */
+
+function normalizeMeta(raw: unknown): TermTabMeta | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const tree = deserializeSplitTree(record.tree);
+  if (tree === null) return null;
+  const leaves = listLeaves(tree);
+  if (leaves.length === 0) return null;
+  const requested = record.activePaneKey;
+  const active =
+    typeof requested === "string" &&
+    leaves.some((leaf) => leaf.type === "leaf" && leaf.paneKey === requested)
+      ? requested
+      : firstPaneKey(tree);
+  return { tree, activePaneKey: active };
+}
+
+function firstPaneKey(tree: SplitNode): string {
+  const leaf = listLeaves(tree)[0];
+  return leaf !== undefined && leaf.type === "leaf" ? leaf.paneKey : "";
+}
+
+function activeTabRecord(): TabRecord<TermTabMeta> | undefined {
+  const snapshot = tabStore.snapshot();
+  return snapshot.tabs.find((tab) => tab.id === snapshot.activeId);
+}
+
+function activePane(): PaneState | null {
+  const tab = activeTabRecord();
+  if (tab === undefined) return null;
+  const meta = normalizeMeta(tab.meta);
+  if (meta === null) return null;
+  return sessionClient.pane(meta.activePaneKey) ?? null;
+}
+
+function findTabForPane(paneKey: string): string | null {
+  for (const tab of tabStore.snapshot().tabs) {
+    const meta = normalizeMeta(tab.meta);
+    if (meta !== null && findLeaf(meta.tree, paneKey) !== null) return tab.id;
+  }
+  return null;
+}
+
+/** Persist the host session id on the split-tree leaf that owns the pane. */
+function syncLeafSession(pane: PaneState): void {
+  const tabId = findTabForPane(pane.paneKey);
+  if (tabId === null) return;
+  const tab = tabStore.get(tabId);
+  if (tab === undefined) return;
+  const meta = normalizeMeta(tab.meta);
+  if (meta === null) return;
+  const leaf = findLeaf(meta.tree, pane.paneKey);
+  if (leaf === null || leaf.type !== "leaf" || leaf.sessionId === pane.sessionId) return;
+  tabStore.update(tabId, {
+    meta: { ...meta, tree: updateLeafSession(meta.tree, pane.paneKey, pane.sessionId) },
+  });
+}
+
+function tabTitle(tab: TabRecord<TermTabMeta>): string {
+  const meta = normalizeMeta(tab.meta);
+  if (meta === null) return "Terminal";
+  const pane = sessionClient.pane(meta.activePaneKey);
+  const leafCount = countLeaves(meta.tree);
+  const base = pane?.label.textContent?.trim() || pane?.target.name || "Terminal";
+  return leafCount > 1 ? `${base} (${leafCount})` : base;
+}
+
+function ensurePaneForLeaf(leaf: SplitNode): PaneState {
+  if (leaf.type !== "leaf") throw new Error("expected a leaf");
+  const existing = sessionClient.pane(leaf.paneKey);
+  if (existing !== undefined) return existing;
+  return sessionClient.createPane(leaf.paneKey, {
+    kind: "local",
+    name: leaf.sessionId === null ? "Local shell" : "Restoring session…",
+  });
+}
+
+function renderWorkspace(): void {
+  if (state.stopping) return;
+  const snapshot = tabStore.snapshot();
+  const views: TabStripView[] = snapshot.tabs.map((tab) => ({
+    id: tab.id,
+    title: tab.title,
+    badge: tab.badge,
+    status: tab.status,
+    dirty: tab.dirty,
+    closable: tab.closable,
+    pinned: tab.pinned,
+  }));
+  renderTabStrip(tabStrip, views, snapshot.activeId, {
+    onActivate: activateTab,
+    onClose: (id) => void requestCloseTab(id),
+    onKeyDown: handleTabKeyDown,
+  });
+  tabOverflow.textContent = `▾ ${snapshot.tabs.length}`;
+  tabOverflow.setAttribute("aria-label", `Show all ${snapshot.tabs.length} tabs`);
+  renderPanels(snapshot);
+}
+
+function renderPanels(snapshot: ReturnType<typeof tabStore.snapshot>): void {
+  const seen = new Set<string>();
+  for (const tab of snapshot.tabs) {
+    seen.add(tab.id);
+    let panel = panelByTab.get(tab.id);
+    if (panel === undefined) {
+      panel = element("div", "sure-tabs__panel");
+      panel.id = `tab-panel-${tab.id}`;
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", `tab-${tab.id}`);
+      tabPanels.append(panel);
+      panelByTab.set(tab.id, panel);
+    }
+    panel.hidden = tab.id !== snapshot.activeId;
+    const meta = normalizeMeta(tab.meta);
+    if (meta === null) {
+      panel.replaceChildren();
+      renderedTree.delete(tab.id);
+      continue;
+    }
+    for (const leaf of listLeaves(meta.tree)) ensurePaneForLeaf(leaf);
+    const key = JSON.stringify(meta.tree);
+    if (renderedTree.get(tab.id) !== key) {
+      renderSplitTree(panel, meta.tree, {
+        paneElement: (paneKey) => sessionClient.elementFor(paneKey),
+        onRatio: (path, ratio) => {
+          const current = tabStore.get(tab.id);
+          if (current === undefined) return;
+          const currentMeta = normalizeMeta(current.meta);
+          if (currentMeta === null) return;
+          tabStore.update(tab.id, {
+            meta: {
+              ...currentMeta,
+              tree: setSplitRatio(currentMeta.tree, path, ratio),
+            },
+          });
+        },
+      });
+      renderedTree.set(tab.id, key);
+    }
+    const leafCount = countLeaves(meta.tree);
+    for (const leaf of listLeaves(meta.tree)) {
+      if (leaf.type !== "leaf") continue;
+      const pane = sessionClient.pane(leaf.paneKey);
+      if (pane === undefined) continue;
+      pane.element.classList.toggle(
+        "is-active",
+        tab.id === snapshot.activeId && leaf.paneKey === meta.activePaneKey,
+      );
+      sessionClient.setChrome(pane, { closeVisible: leafCount > 1 });
+    }
+  }
+  for (const [id, panel] of [...panelByTab]) {
+    if (seen.has(id)) continue;
+    panel.remove();
+    panelByTab.delete(id);
+    renderedTree.delete(id);
+  }
+}
+
+function activateTab(tabId: string): void {
+  if (!tabStore.activate(tabId)) return;
+  const tab = tabStore.get(tabId);
+  if (tab !== undefined && (tab.badge !== null || tab.status === "active")) {
+    tabStore.update(tabId, { badge: null, status: tab.status === "error" ? "error" : "idle" });
+  }
+  requestAnimationFrame(() => activateTabPanes(tabId));
+}
+
+function activateTabPanes(tabId: string): void {
+  const tab = tabStore.get(tabId);
+  if (tab === undefined || state.stopping) return;
+  const meta = normalizeMeta(tab.meta);
+  if (meta === null) return;
+  for (const leaf of listLeaves(meta.tree)) {
+    if (leaf.type !== "leaf") continue;
+    const pane = sessionClient.pane(leaf.paneKey);
+    if (pane === undefined) continue;
+    sessionClient.openPane(pane);
+    if (pane.geometry === null || (pane.geometry.mode !== "fixed" && pane.geometry.resizable)) {
+      sessionClient.fitPane(pane);
+      sessionClient.sendResize(pane, false);
+    } else {
+      sessionClient.applyGeometry(pane);
+    }
+  }
+  const pane = sessionClient.pane(meta.activePaneKey);
+  if (pane !== undefined) sessionClient.focusPane(pane);
+}
+
+function handleTabKeyDown(event: KeyboardEvent, index: number, id: string): void {
+  const count = tabStore.snapshot().tabs.length;
+  const action = tablistKeyAction(event.key, index, count);
+  if (action === null) return;
+  event.preventDefault();
+  if (action.type === "close") {
+    void requestCloseTab(id);
+    return;
+  }
+  tabStore.activateByIndex(action.index + 1);
+  requestAnimationFrame(() => {
+    const active = tabStore.snapshot().activeId;
+    if (active !== null) {
+      tabStrip.querySelector<HTMLElement>(`[data-tab-id="${active}"]`)?.focus();
+    }
+  });
+}
+
+async function openSessionTab(target: ConnectionTarget): Promise<void> {
+  if (state.stopping) return;
+  const paneKey = paneKeyGenerator();
+  const pane = sessionClient.createPane(paneKey, target);
+  const opened = tabStore.open({
+    kind: "terminal",
+    title: target.name,
+    meta: { tree: createLeaf(paneKey, null), activePaneKey: paneKey },
+  });
+  if (!opened.ok) {
+    sessionClient.disposePane(pane);
+    notify("error", `The tab limit (${opened.maxTabs}) was reached; close a tab first.`);
+    return;
+  }
+  renderWorkspace();
+  activateTabPanes(opened.tab.id);
+  await sessionClient.startSession(pane);
+  syncLeafSession(pane);
+}
+
+async function splitSessionInActiveTab(
+  target: ConnectionTarget,
+  direction: SplitDirection = "horizontal",
+): Promise<void> {
+  const tab = activeTabRecord();
+  if (tab === undefined) {
+    await openSessionTab(target);
+    return;
+  }
+  const meta = normalizeMeta(tab.meta);
+  if (meta === null) {
+    await openSessionTab(target);
+    return;
+  }
+  if (countLeaves(meta.tree) >= MAX_PANES_PER_TAB) {
+    notify("info", `A tab supports at most ${MAX_PANES_PER_TAB} panes.`, "toast");
+    return;
+  }
+  const paneKey = paneKeyGenerator();
+  const pane = sessionClient.createPane(paneKey, target);
+  const result = splitLeaf(meta.tree, meta.activePaneKey, direction, paneKey, null);
+  if (!result.ok) {
+    sessionClient.disposePane(pane);
+    notify("info", "Select a pane before splitting.", "toast");
+    return;
+  }
+  tabStore.update(tab.id, { meta: { tree: result.root, activePaneKey: paneKey } });
+  renderWorkspace();
+  activateTabPanes(tab.id);
+  await sessionClient.startSession(pane);
+  syncLeafSession(pane);
+}
+
+/* Workspace callbacks ---------------------------------------------------- */
+
+function focusPane(pane: PaneState): void {
+  const tabId = findTabForPane(pane.paneKey);
+  if (tabId === null) return;
+  const tab = tabStore.get(tabId);
+  if (tab === undefined) return;
+  const meta = normalizeMeta(tab.meta);
+  if (meta === null) return;
+  if (tabStore.snapshot().activeId !== tabId) {
+    tabStore.activate(tabId);
+  }
+  if (meta.activePaneKey !== pane.paneKey) {
+    tabStore.update(tabId, { meta: { ...meta, activePaneKey: pane.paneKey } });
+  }
+  for (const leaf of listLeaves(meta.tree)) {
+    if (leaf.type !== "leaf") continue;
+    sessionClient.pane(leaf.paneKey)?.element.classList.toggle(
+      "is-active",
+      leaf.paneKey === pane.paneKey,
+    );
+  }
+  sessionClient.focusPane(pane);
+}
+
+function handlePaneActivity(pane: PaneState): void {
+  const tabId = findTabForPane(pane.paneKey);
+  if (tabId === null) return;
+  const snapshot = tabStore.snapshot();
+  if (snapshot.activeId === tabId) return;
+  const tab = tabStore.get(tabId);
+  if (tab === undefined || tab.badge === "•") return;
+  tabStore.update(tabId, { badge: "•", status: "active" });
+}
+
+function handlePaneStatus(pane: PaneState): void {
+  const tabId = findTabForPane(pane.paneKey);
+  if (tabId === null) return;
+  const tab = tabStore.get(tabId);
+  if (tab === undefined) return;
+  const title = tabTitle(tab);
+  if (tab.title !== title) tabStore.update(tabId, { title });
+}
+
+function handlePaneExit(pane: PaneState, exitCode: number | null): void {
+  const tabId = findTabForPane(pane.paneKey);
+  if (tabId === null) return;
+  const tab = tabStore.get(tabId);
+  if (tab === undefined) return;
+  const snapshot = tabStore.snapshot();
+  const status = exitCode === null || exitCode === 0 ? "idle" : "error";
+  tabStore.update(tabId, {
+    status,
+    badge: snapshot.activeId === tabId || status === "idle" ? null : "!",
+    title: tabTitle(tab),
+  });
+}
+
+function handleCommandExit(pane: PaneState, exitCode: number | undefined): void {
+  const tabId = findTabForPane(pane.paneKey);
+  if (tabId === null) return;
+  if (exitCode === undefined || exitCode !== 0) {
+    tabStore.update(tabId, { status: "error" });
+  } else {
+    const tab = tabStore.get(tabId);
+    if (tab?.status === "error") tabStore.update(tabId, { status: "idle" });
+  }
+}
+
+function requestPaneGeometry(pane: PaneState): void {
+  focusPane(pane);
+  openSettings("terminal");
+  void sessionsPanel.renderTerminal();
+}
+
+function reattachPane(pane: PaneState): void {
+  if (pane.exited || pane.sessionId === null) {
+    void restartPane(pane);
+    return;
+  }
+  void sessionClient.attachSession(pane, pane.sessionId).then(() => syncLeafSession(pane));
+}
+
+async function restartPane(pane: PaneState): Promise<void> {
+  sessionClient.releaseSession(pane);
+  pane.exited = false;
+  pane.awaitingStart = true;
+  pane.reattach.hidden = true;
+  pane.reattach.textContent = "Reattach";
+  pane.terminal.reset();
+  const tabId = findTabForPane(pane.paneKey);
+  if (tabId !== null) {
+    const tab = tabStore.get(tabId);
+    const meta = tab === undefined ? null : normalizeMeta(tab.meta);
+    if (meta !== null) {
+      tabStore.update(tabId, {
+        meta: {
+          tree: updateLeafSession(meta.tree, pane.paneKey, null),
+          activePaneKey: meta.activePaneKey,
+        },
+      });
+    }
+  }
+  await sessionClient.startSession(pane);
+  syncLeafSession(pane);
+}
+
+/* Session reconciliation ------------------------------------------------ */
+
+let reconcileToken = 0;
+
+async function refreshSessions(): Promise<void> {
+  try {
+    settingsState.connections = parseSessions(await api("/api/sessions"));
+  } catch (error) {
+    if ((error as { status?: number }).status !== 401) {
+      notify("error", `Sessions could not be loaded: ${errorMessage(error)}`);
+    }
+  }
+}
+
+async function openDetachedSession(sessionId: string): Promise<void> {
+  const existing = sessionClient.findBySessionId(sessionId);
+  if (existing !== undefined) {
+    focusPane(existing);
+    return;
+  }
+  const paneKey = paneKeyGenerator();
+  const pane = sessionClient.createPane(paneKey, {
+    kind: "local",
+    name: "Restoring session…",
+  });
+  pane.sessionId = sessionId;
+  const opened = tabStore.open({
+    kind: "terminal",
+    title: "Session",
+    meta: { tree: createLeaf(paneKey, sessionId), activePaneKey: paneKey },
+  });
+  if (!opened.ok) {
+    sessionClient.disposePane(pane);
+    notify("error", `The tab limit (${opened.maxTabs}) was reached; close a tab first.`);
+    return;
+  }
+  renderWorkspace();
+  activateTabPanes(opened.tab.id);
+  await sessionClient.attachSession(pane, sessionId);
+  syncLeafSession(pane);
+  const tab = tabStore.get(opened.tab.id);
+  if (tab !== undefined) tabStore.update(opened.tab.id, { title: tabTitle(tab) });
+}
+
+function focusSession(sessionId: string): boolean {
+  const pane = sessionClient.findBySessionId(sessionId);
+  if (pane === undefined) return false;
+  focusPane(pane);
+  return true;
+}
+
+async function ensureTabs(): Promise<void> {
+  if (tabStore.snapshot().tabs.length === 0) {
+    await openSessionTab(LOCAL_TARGET);
+  } else {
+    renderWorkspace();
+  }
+}
+
+async function reconcileSessions(): Promise<void> {
+  const token = ++reconcileToken;
+  let sessions: SessionSummary[] = [];
+  try {
+    sessions = parseSessions(await api("/api/sessions"));
+  } catch (error) {
+    if ((error as { status?: number }).status !== 401) {
+      notify("error", `Sessions could not be reconciled: ${errorMessage(error)}`);
+    }
+    return;
+  }
+  if (token !== reconcileToken || state.stopping) return;
+  const live = new Set(sessions.map((session) => session.id));
+  for (const tab of tabStore.snapshot().tabs) {
+    const meta = normalizeMeta(tab.meta);
+    if (meta === null) continue;
+    let tree = meta.tree;
+    for (const leaf of listLeaves(meta.tree)) {
+      if (leaf.type !== "leaf") continue;
+      const pane = ensurePaneForLeaf(leaf);
+      if (leaf.sessionId !== null) {
+        if (live.has(leaf.sessionId)) {
+          await sessionClient.attachSession(pane, leaf.sessionId);
+        } else {
+          sessionClient.releaseSession(pane);
+          tree = updateLeafSession(tree, leaf.paneKey, null);
+          pane.exited = true;
+          pane.awaitingStart = false;
+          pane.status.textContent = "session ended";
+          pane.reattach.hidden = false;
+          pane.reattach.textContent = "Restart shell";
+        }
+      } else if (pane.awaitingStart && !pane.exited) {
+        await sessionClient.startSession(pane);
+        syncLeafSession(pane);
+      }
+    }
+    if (tree !== meta.tree) {
+      tabStore.update(tab.id, { meta: { tree, activePaneKey: meta.activePaneKey } });
+    }
+  }
+  await ensureTabs();
+  renderWorkspace();
+}
+
+/* Close prompts --------------------------------------------------------- */
+
+interface RunningSession {
+  readonly pane: PaneState;
+  readonly sessionId: string;
+}
+
+function runningSessions(tree: SplitNode): RunningSession[] {
+  const running: RunningSession[] = [];
+  for (const leaf of listLeaves(tree)) {
+    if (leaf.type !== "leaf" || leaf.sessionId === null) continue;
+    const pane = sessionClient.pane(leaf.paneKey);
+    if (pane === undefined || pane.exited) continue;
+    running.push({ pane, sessionId: leaf.sessionId });
+  }
+  return running;
+}
+
+async function detachCap(): Promise<number | null> {
+  try {
+    const [sessionsBody, settingsBody] = await Promise.all([
+      api("/api/sessions"),
+      api("/api/settings"),
+    ]);
+    const sessions = parseSessions(sessionsBody);
+    const settings = settingsBody.settings as Record<string, unknown> | undefined;
+    const maxDetached =
+      typeof settings?.maxDetachedSessions === "number"
+        ? settings.maxDetachedSessions
+        : DEFAULT_HOST_SETTINGS.maxDetachedSessions;
+    const detached = sessions.filter((session) => session.state === "detached").length;
+    return maxDetached - detached;
+  } catch {
+    return null;
+  }
+}
+
+async function canCloseTab(tab: TabRecord<TermTabMeta>): Promise<boolean> {
+  const meta = normalizeMeta(tab.meta);
+  if (meta === null) return true;
+  const running = runningSessions(meta.tree);
+  if (running.length === 0) return true;
+  const choice = await closeDialog.ask({
+    title: `Close “${tab.title}”?`,
+    sessionCount: running.length,
+  });
+  if (choice === "cancel") return false;
+  if (choice === "kill") {
+    await killSessions(running);
+    return true;
+  }
+  const remaining = await detachSessions(running);
+  if (remaining === 0) return true;
+  // A partial detach leaves the tab open with the sessions that could not be
+  // detached; the successfully detached panes are removed from the split tree.
+  const succeeded = running.length - remaining;
+  let tree = meta.tree;
+  for (const entry of running.slice(0, succeeded)) {
+    tree = removeLeaf(tree, entry.pane.paneKey) ?? tree;
+    sessionClient.disposePane(entry.pane);
+  }
+  tabStore.update(tab.id, {
+    meta: { tree, activePaneKey: firstPaneKey(tree) || meta.activePaneKey },
+  });
+  return false;
+}
+
+async function requestCloseTab(tabId: string): Promise<void> {
+  const result = await tabStore.close(tabId);
+  if (!result.ok) return;
+  disposeTab(tabId);
+  if (tabStore.snapshot().tabs.length === 0) {
+    await openSessionTab(LOCAL_TARGET);
+  }
+}
+
+function disposeTab(tabId: string): void {
+  const tab = tabStore.get(tabId);
+  if (tab !== undefined) {
+    const meta = normalizeMeta(tab.meta);
+    if (meta !== null) {
+      for (const leaf of listLeaves(meta.tree)) {
+        if (leaf.type !== "leaf") continue;
+        const pane = sessionClient.pane(leaf.paneKey);
+        if (pane !== undefined) sessionClient.disposePane(pane);
+      }
+    }
+  }
+  panelByTab.get(tabId)?.remove();
+  panelByTab.delete(tabId);
+  renderedTree.delete(tabId);
+}
+
+async function requestClosePane(pane: PaneState): Promise<void> {
+  const tabId = findTabForPane(pane.paneKey);
+  if (tabId === null) {
+    sessionClient.disposePane(pane);
+    return;
+  }
+  const tab = tabStore.get(tabId);
+  if (tab === undefined) return;
+  const meta = normalizeMeta(tab.meta);
+  if (meta === null) return;
+  const running = pane.sessionId !== null && !pane.exited
+    ? [{ pane, sessionId: pane.sessionId }]
+    : [];
+  if (running.length > 0) {
+    const choice = await closeDialog.ask({ title: `Close “${pane.label.textContent ?? "pane"}”?`, sessionCount: 1 });
+    if (choice === "cancel") return;
+    if (choice === "kill") {
+      await killSessions(running);
+    } else {
+      const remaining = await detachSessions(running);
+      if (remaining > 0) return;
+    }
+  }
+  const tree = removeLeaf(meta.tree, pane.paneKey);
+  if (tree === null) {
+    await tabStore.close(tabId, { force: true });
+    disposeTab(tabId);
+    sessionClient.disposePane(pane);
+    if (tabStore.snapshot().tabs.length === 0) await openSessionTab(LOCAL_TARGET);
+    return;
+  }
+  tabStore.update(tabId, {
+    meta: {
+      tree,
+      activePaneKey: firstPaneKey(tree) || meta.activePaneKey,
+    },
+  });
+  sessionClient.disposePane(pane);
+  renderWorkspace();
+  activateTabPanes(tabId);
+}
+
+async function killSessions(running: readonly RunningSession[]): Promise<void> {
+  for (const entry of running) {
+    try {
+      await sessionClient.killSession(entry.sessionId);
+    } catch (error) {
+      notify("error", `A session could not be killed: ${errorMessage(error)}`);
+    }
+  }
+}
+
+/**
+ * Detach every session, stopping early if the host reports the detached cap.
+ * Returns how many sessions were NOT detached; 0 means all succeeded.
+ */
+async function detachSessions(running: readonly RunningSession[]): Promise<number> {
+  const room = await detachCap();
+  if (room !== null && room < running.length) {
+    notify(
+      "error",
+      `Cannot detach ${running.length} session(s): would exceed maxDetachedSessions (${
+        room < 0 ? 0 : room
+      } slot(s) free). Kill an old detached session or raise the limit.`,
+    );
+    return running.length;
+  }
+  let index = 0;
+  for (; index < running.length; index += 1) {
+    try {
+      await sessionClient.detachSession(running[index]!.sessionId);
+    } catch (error) {
+      const code = (error as HttpError).body?.code;
+      notify(
+        "error",
+        terminalErrorMessage(
+          typeof code === "string" ? code : null,
+          `Detach failed after ${index} session(s): ${errorMessage(error)}`,
+        ),
+      );
+      break;
+    }
+  }
+  return running.length - index;
+}
+
+/* Settings drawer ------------------------------------------------------- */
 
 function panelFor(section: SettingsSection): HTMLElement | null {
   return document.getElementById(`settings-panel-${section}`);
@@ -709,17 +1381,20 @@ function loadSettingsSection(section: SettingsSection): Promise<void> {
     return Promise.all([
       connectionManager.refreshHosts(),
       connectionManager.refreshGroups(),
-      connectionManager.refreshConnections(),
+      refreshSessions().then(() => connectionManager.refreshConnections()),
     ]).then(() => undefined);
   }
+  if (section === "sessions") return sessionsPanel.refresh();
   if (section === "terminal") {
     renderTerminalSettings();
-    return Promise.resolve();
+    return sessionsPanel.renderTerminal();
   }
   if (section === "keys") return settingsUi.refreshKeys();
   if (section === "updates") return updatePanel.loadCheck();
   return Promise.resolve();
 }
+
+/* CRUD forms ------------------------------------------------------------ */
 
 function formFieldsFor(kind: ResourceKind): FieldSpec[] {
   const generated: readonly FieldSpec[] =
@@ -775,9 +1450,7 @@ function renderResourceForm(): void {
     fields: formFieldsFor(formState.kind),
   };
   if (formState.formError !== null) {
-    formModalBody.append(
-      element("p", "sure-form__error", formState.formError),
-    );
+    formModalBody.append(element("p", "sure-form__error", formState.formError));
   }
   const render =
     formState.kind === "host"
@@ -805,12 +1478,6 @@ function renderResourceForm(): void {
   formModalBody.append(form);
 }
 
-/**
- * The sure-factor template applies `value` as an HTML attribute. That is
- * ignored by textarea, clobbers a select before its options exist, and puts a
- * secret into outerHTML. Re-apply the live form state after the control tree
- * exists and keep secrets out of attributes.
- */
 function decorateResourceForm(form: HTMLElement): void {
   if (formState?.kind !== "key") return;
   const value = form.querySelector<HTMLTextAreaElement>('textarea[name="value"]');
@@ -905,365 +1572,12 @@ async function submitResourceForm(): Promise<void> {
     formState.busy = false;
     formState.errors = mapped.fields;
     formState.formError =
-      mapped.form ??
-      (Object.keys(mapped.fields).length === 0 ? errorMessage(error) : null);
+      mapped.form ?? (Object.keys(mapped.fields).length === 0 ? errorMessage(error) : null);
     renderResourceForm();
   }
 }
 
-function paneStatusText(pane: PaneState): string {
-  if (pane.id === null) return "waiting for relay";
-  if (pane.exited) return "exited";
-  return "running";
-}
-
-const LOCAL_TARGET: ConnectionTarget = { kind: "local", name: "Local shell" };
-
-function createPane(target: ConnectionTarget = { ...LOCAL_TARGET }): PaneState {
-  const shell = element("section", "sure-pane");
-  shell.setAttribute("aria-label", "Terminal pane");
-
-  const header = element("div", "sure-pane__header");
-  const label = element("span", "sure-pane__label", "Pane");
-  const status = element("span", "sure-pane__status", "waiting for relay");
-  const mouse = element("span", "sure-pane__mouse", "mouse");
-  mouse.hidden = true;
-  mouse.title = "The application is capturing mouse events; hold Shift and drag to select text.";
-  header.append(label, status, mouse);
-
-  const host = element("div", "sure-pane__terminal");
-  shell.append(header, host);
-  paneGrid.append(shell);
-
-  let pane: PaneState;
-  const addon = new SureAgentAddon({
-    onOsc: (event) => handleAddonOsc(pane, event),
-    onMouseMode: (active) => {
-      pane.mouseReporting = active;
-      pane.mouse.hidden = !active;
-      if (active && !pane.mouseHintShown) {
-        pane.mouseHintShown = true;
-        notify(
-          "info",
-          "Mouse reporting is on in this pane. Hold Shift and drag to select text for copy.",
-          "toast",
-        );
-      }
-    },
-  });
-  const terminal = new Terminal({
-    allowTransparency: true,
-    cursorBlink: true,
-    fontFamily: cssVar(
-      "--font-mono",
-      'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
-    ),
-    fontSize: 13,
-    scrollback: 2000,
-    theme: { background: cssVar("--bg", "#0d0f14"), foreground: cssVar("--text", "#e8eaf0") },
-  });
-  const fit = new FitAddon();
-  terminal.loadAddon(fit);
-  terminal.loadAddon(addon);
-  pane = {
-    terminal,
-    fit,
-    addon,
-    element: shell,
-    label,
-    status,
-    mouse,
-    target: { ...target },
-    id: null,
-    exited: false,
-    disposed: false,
-    allocating: false,
-    mouseReporting: false,
-    mouseHintShown: false,
-    lastCols: 0,
-    lastRows: 0,
-    sentCols: 0,
-    sentRows: 0,
-  };
-
-  terminal.open(host);
-  applyTerminalTheme(pane);
-  fitPane(pane);
-  terminal.onData((data) => sendInput(pane, data));
-  terminal.attachCustomKeyEventHandler((event) => {
-    if (event.type !== "keydown") return true;
-    const action = consoleKeyAction(event);
-    if (action === null) return true;
-    event.preventDefault();
-    event.stopPropagation();
-    void runConsoleKey(pane, action);
-    return false;
-  });
-  terminal.onSelectionChange(() => {
-    const text = terminal.getSelection();
-    if (text.length === 0) return;
-    clipboard.select(text);
-    if (clipboard.syncPrimaryToClipboard) {
-      void clipboardUi.writeClipboard(text, true);
-    }
-  });
-  let middlePastePending = false;
-  let middlePasteTimer: ReturnType<typeof setTimeout> | null = null;
-  const clearMiddlePasteTimer = (): void => {
-    if (middlePasteTimer !== null) {
-      clearTimeout(middlePasteTimer);
-      middlePasteTimer = null;
-    }
-  };
-  const fallbackMiddlePaste = (): void => {
-    if (!middlePastePending || pane.disposed) return;
-    middlePastePending = false;
-    clearMiddlePasteTimer();
-    void clipboardUi.pasteText(pane, clipboard.primary, "PRIMARY");
-  };
-  const startMiddlePasteTimer = (): void => {
-    if (!middlePastePending) return;
-    clearMiddlePasteTimer();
-    // The fallback starts after mouseup, not on mousedown: a slow middle click
-    // must not outrun the native paste and write twice.
-    middlePasteTimer = setTimeout(fallbackMiddlePaste, 250);
-  };
-  host.addEventListener(
-    "mousedown",
-    (event) => {
-      if (event.button !== 1) return;
-      if (pane.mouseReporting && !event.shiftKey) {
-        // The application owns mouse events; let xterm forward this one.
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      middlePastePending = true;
-      clearMiddlePasteTimer();
-      focusPane(pane);
-    },
-    true,
-  );
-  host.addEventListener(
-    "mouseup",
-    (event) => {
-      if (event.button === 1 && middlePastePending) startMiddlePasteTimer();
-    },
-    true,
-  );
-  host.addEventListener(
-    "paste",
-    (event) => {
-      if (!middlePastePending) return;
-      middlePastePending = false;
-      clearMiddlePasteTimer();
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      const native = event.clipboardData?.getData("text/plain") ?? "";
-      void clipboardUi.pasteText(pane, middlePasteText(native, clipboard.primary), "PRIMARY");
-    },
-    true,
-  );
-  host.addEventListener("auxclick", (event) => {
-    if (event.button === 1) {
-      event.preventDefault();
-      startMiddlePasteTimer();
-    }
-  });
-  // xterm 6 treats Shift+drag as a local selection even when the application
-  // has enabled mouse reporting; the shell does not preventDefault that path.
-  shell.addEventListener("mousedown", () => focusPane(pane));
-  return pane;
-}
-
-function fitPane(pane: PaneState): { cols: number; rows: number } {
-  try {
-    pane.fit.fit();
-  } catch {
-    // xterm reports no dimensions while a pane is hidden; keep the last size.
-  }
-  const cols = Math.max(1, pane.terminal.cols || pane.lastCols || 80);
-  const rows = Math.max(1, pane.terminal.rows || pane.lastRows || 24);
-  pane.lastCols = cols;
-  pane.lastRows = rows;
-  return { cols, rows };
-}
-
-function focusPane(pane: PaneState): void {
-  if (pane.disposed) return;
-  state.active = pane;
-  for (const candidate of state.panes) {
-    candidate.element.classList.toggle("is-active", candidate === pane);
-  }
-  try {
-    pane.terminal.focus();
-  } catch {
-    // Focus is best-effort; the pane still accepts clicks.
-  }
-}
-
-function renderLayout(): void {
-  paneGrid.dataset.layout = layoutForPaneCount(Math.max(1, state.panes.length));
-  paneGrid.setAttribute(
-    "aria-label",
-    `${state.panes.length} terminal pane${state.panes.length === 1 ? "" : "s"}`,
-  );
-  for (const [index, pane] of state.panes.entries()) {
-    const ssh = pane.target.kind === "ssh";
-    pane.label.textContent = ssh ? pane.target.name : `Pane ${index + 1}`;
-    pane.label.title = ssh
-      ? `SSH connection "${pane.target.name}" in pane ${index + 1}`
-      : `Local shell in pane ${index + 1}`;
-    pane.status.textContent = paneStatusText(pane);
-    pane.mouse.hidden = !pane.mouseReporting;
-  }
-}
-
-function fitAll(force = false): void {
-  for (const pane of state.panes) {
-    fitPane(pane);
-    if (force) sendResize(pane, true);
-  }
-}
-
-async function disposePane(pane: PaneState, closeRemote: boolean): Promise<void> {
-  if (pane.disposed) return;
-  pane.disposed = true;
-  const id = pane.id;
-  pane.id = null;
-  if (closeRemote && id !== null) {
-    try {
-      await api(`/api/panes/${id}`, { method: "DELETE" });
-    } catch {
-      // The relay will reap it on socket close; never block the UI.
-    }
-  }
-  if (id !== null) state.pendingWrites.delete(id);
-  pane.addon.dispose();
-  try {
-    pane.terminal.dispose();
-  } catch {
-    // Double-dispose is harmless.
-  }
-  pane.element.remove();
-}
-
-function closeAllPanes(): void {
-  for (const pane of state.panes) {
-    pane.disposed = true;
-    pane.addon.dispose();
-    try {
-      pane.terminal.dispose();
-    } catch {
-      // ignore
-    }
-    pane.element.remove();
-  }
-  state.panes = [];
-  state.active = null;
-  paneGrid.replaceChildren();
-}
-
-async function syncPanes(targetCount: number, allocate: boolean): Promise<void> {
-  const target = normalisePaneCount(targetCount);
-  state.desiredCount = target;
-  while (state.panes.length > target) {
-    const pane = state.panes.pop();
-    if (pane === undefined) break;
-    if (state.active === pane) state.active = null;
-    await disposePane(pane, true);
-  }
-  while (state.panes.length < target) {
-    state.panes.push(createPane());
-  }
-  if (state.active === null || !state.panes.includes(state.active)) {
-    state.active = state.panes[0] ?? null;
-  }
-  renderLayout();
-  fitAll();
-  if (state.active !== null) focusPane(state.active);
-  if (!allocate || state.socketId === null) return;
-  for (const pane of state.panes) {
-    if (pane.id === null) await allocatePane(pane);
-    else sendResize(pane, true);
-  }
-}
-
-async function allocatePane(pane: PaneState): Promise<void> {
-  if (
-    state.stopping ||
-    pane.disposed ||
-    pane.allocating ||
-    state.socketId === null ||
-    pane.id !== null
-  ) {
-    return;
-  }
-  pane.allocating = true;
-  const socketId = state.socketId;
-  const { cols, rows } = fitPane(pane);
-  pane.status.textContent = "allocating";
-  try {
-    const created = await api("/api/panes", {
-      method: "POST",
-      body: {
-        kind: pane.target.kind,
-        ...(pane.target.hostId === undefined ? {} : { hostId: pane.target.hostId }),
-        cols,
-        rows,
-        socketId,
-      },
-    });
-    const record = created.pane;
-    const id =
-      typeof record === "object" && record !== null
-        ? (record as Record<string, unknown>).id
-        : undefined;
-    if (typeof id !== "number" || !Number.isInteger(id)) {
-      throw new Error("the host did not return a pane id");
-    }
-    if (pane.disposed || state.socketId !== socketId) {
-      try {
-        await api(`/api/panes/${id}`, { method: "DELETE" });
-      } catch {
-        // The socket close path will clean it up.
-      }
-      return;
-    }
-    pane.id = id;
-    pane.exited = false;
-    state.sequencer.reset(id);
-    pane.status.textContent = "running";
-    sendResize(pane, true);
-  } catch (error) {
-    pane.status.textContent = "error";
-    const code = (error as HttpError).body?.code;
-    notify(
-      "error",
-      connectionErrorMessage(
-        typeof code === "string" ? code : null,
-        `${pane.target.name}: ${errorMessage(error)}`,
-      ),
-    );
-  } finally {
-    pane.allocating = false;
-  }
-}
-
-function sendResize(pane: PaneState, force: boolean): void {
-  if (pane.id === null || state.socket === null || state.socket.readyState !== WebSocket.OPEN) {
-    return;
-  }
-  const { cols, rows } = fitPane(pane);
-  if (!force && cols === pane.sentCols && rows === pane.sentRows) return;
-  try {
-    state.socket.send(JSON.stringify(encodeClientResize(pane.id, cols, rows)));
-    pane.sentCols = cols;
-    pane.sentRows = rows;
-  } catch {
-    notify("error", "Resize could not be sent; the relay is not connected.");
-  }
-}
+/* Relay ----------------------------------------------------------------- */
 
 function queueWrite(paneId: number, seq: number, b64: string, retried = false): void {
   const queue = state.pendingWrites.get(paneId) ?? [];
@@ -1272,36 +1586,11 @@ function queueWrite(paneId: number, seq: number, b64: string, retried = false): 
   state.pendingWrites.set(paneId, queue);
 }
 
-function sendInput(pane: PaneState, data: string): void {
-  if (pane.id === null || pane.disposed) {
-    notify("error", "Input was not sent: the pane has no relay binding yet.");
-    return;
-  }
-  if (state.socket === null || state.socket.readyState !== WebSocket.OPEN) {
-    notify("error", "Input was not sent: the relay is disconnected.");
-    return;
-  }
-  if (pane.exited) {
-    notify("error", "Input was not sent: the pane has exited.");
-    return;
-  }
-  const bytes = new TextEncoder().encode(data);
-  const seq = state.sequencer.next(pane.id);
-  const message = encodeClientWrite(pane.id, seq, bytes);
-  queueWrite(pane.id, seq, message.b64);
-  try {
-    state.socket.send(JSON.stringify(message));
-  } catch {
-    notify("error", "Input was not sent: the WebSocket write failed.");
-  }
-}
-
 function handleStale(message: Record<string, unknown>): void {
   const paneId = readInteger(message, "pane");
   const expected = readInteger(message, "expected");
   const got = readInteger(message, "got");
-  const pane =
-    paneId === null ? undefined : state.panes.find((candidate) => candidate.id === paneId);
+  const pane = paneId === null ? undefined : sessionClient.findByRelayId(paneId);
   if (pane === undefined || expected === null) {
     notify("error", "The host rejected input with a stale sequence and no pane context.");
     return;
@@ -1310,13 +1599,10 @@ function handleStale(message: Record<string, unknown>): void {
     notify("error", "The host sent an invalid stale-sequence expectation.");
     return;
   }
-  state.sequencer.resync(pane.id as number, expected);
-  const queue = state.pendingWrites.get(pane.id as number) ?? [];
-  const failed =
-    got === null ? undefined : queue.find((entry) => entry.seq === got);
+  state.sequencer.resync(paneId as number, expected);
+  const queue = state.pendingWrites.get(paneId as number) ?? [];
+  const failed = got === null ? undefined : queue.find((entry) => entry.seq === got);
   if (failed === undefined) {
-    // Never replay an older already-executed keystroke just because the exact
-    // sequence is not in the queue.
     notify("error", "Input was rejected by the host (stale sequence) and was not delivered.");
     return;
   }
@@ -1324,14 +1610,14 @@ function handleStale(message: Record<string, unknown>): void {
     notify("error", "Input was rejected twice by the host and was not delivered.");
     return;
   }
-  if (state.socket === null || state.socket.readyState !== WebSocket.OPEN || pane.id === null) {
+  if (state.socket === null || state.socket.readyState !== WebSocket.OPEN) {
     notify("error", "Input was rejected by the host and the relay is not connected.");
     return;
   }
-  const seq = state.sequencer.next(pane.id);
-  queueWrite(pane.id, seq, failed.b64, true);
+  const seq = state.sequencer.next(paneId as number);
+  queueWrite(paneId as number, seq, failed.b64, true);
   try {
-    state.socket.send(JSON.stringify({ type: "write", pane: pane.id, seq, b64: failed.b64 }));
+    state.socket.send(JSON.stringify({ type: "write", pane: paneId, seq, b64: failed.b64 }));
   } catch {
     notify("error", "The stale input could not be resent; the relay is not connected.");
     return;
@@ -1347,82 +1633,21 @@ function handleError(message: Record<string, unknown>): void {
   }
   if (code === "buffer_limit") {
     const paneId = readInteger(message, "pane");
-    const pane =
-      paneId === null ? undefined : state.panes.find((candidate) => candidate.id === paneId);
-    if (pane !== undefined) pane.status.textContent = "scrollback full";
     setStatus("E_BUFFER_LIMIT (507): scrollback full; clear it to resume appends.", "error");
     notify(
       "error",
       "E_BUFFER_LIMIT (507): the scrollback is full. Clear the buffer to resume.",
       "toast",
     );
+    if (paneId !== null) {
+      const pane = sessionClient.findByRelayId(paneId);
+      if (pane !== undefined) pane.status.textContent = "scrollback full";
+    }
     return;
   }
   const detail = readString(message, "message") ?? "relay error";
   setStatus(`${code}: ${detail}`, "error");
   notify("error", `${code}: ${detail}`);
-}
-
-function handleAddonOsc(pane: PaneState, event: AgentOscEvent): void {
-  handleOscEvent(pane, event.kind, event.payload, event.exitCode);
-}
-
-function handleOscEvent(
-  pane: PaneState,
-  kind: string,
-  payload: string,
-  exitCode: number | undefined,
-): void {
-  const key = `${pane.id ?? "local"}:${kind}:${exitCode ?? ""}:${payload.slice(0, 32)}`;
-  const now = Date.now();
-  const previous = recentOsc.get(key);
-  if (previous !== undefined && now - previous < 500) return;
-  recentOsc.set(key, now);
-  if (recentOsc.size > 64) {
-    for (const [entry, at] of recentOsc) {
-      if (now - at > 5000) recentOsc.delete(entry);
-    }
-  }
-  if (kind === "133:D") {
-    if (exitCode === undefined) {
-      setStatus("Command finished (exit status not reported)", "info");
-    } else if (exitCode === 0) {
-      setStatus("Command finished (0)", "success");
-      notify("success", "Command finished successfully (exit 0).", "toast", 4000);
-    } else {
-      setStatus(`Command finished with exit ${exitCode}`, "error");
-      notify(
-        "error",
-        `Pane ${pane.id ?? "local"} exited command with status ${exitCode}. Brain recall placeholder: no brain adapter is configured in M3b-1.`,
-        "sidePanel",
-      );
-    }
-    return;
-  }
-  if (kind === "52:c" || kind === "52:p") {
-    const text = decodeOsc52Payload(payload);
-    if (text === null) {
-      setStatus("E_OSC_INVALID: OSC 52 payload was not valid base64; clipboard unchanged.", "error");
-      notify("error", "E_OSC_INVALID: the OSC 52 payload was malformed; the previous clipboard value was kept.", "toast");
-      return;
-    }
-    const target = clipboard.writeOsc(kind, text);
-    // A remote application asked for the system clipboard, not just the
-    // in-memory mirror. The write is quiet: a denied permission must not turn
-    // a working terminal action into an error toast.
-    if (kind === "52:c") void clipboardUi.writeClipboard(text, true);
-    setStatus(`OSC 52 updated ${target.toUpperCase()} (${text.length} characters).`, "info");
-    return;
-  }
-  if (kind === "133:A" || kind === "133:B" || kind === "133:C") {
-    setStatus("Command running…", "info");
-  }
-}
-
-function paneForMessage(message: Record<string, unknown>): PaneState | undefined {
-  const paneId = readInteger(message, "pane");
-  if (paneId === null) return undefined;
-  return state.panes.find((pane) => pane.id === paneId);
 }
 
 function handleServerMessage(message: Record<string, unknown>): void {
@@ -1433,69 +1658,12 @@ function handleServerMessage(message: Record<string, unknown>): void {
       void onSocketReady(socketId);
       return;
     }
-    const pane = paneForMessage(message);
-    const paneState = readString(message, "state");
-    if (paneState === "exited") {
-      const exitCode = readInteger(message, "exitCode");
-      if (pane !== undefined) {
-        pane.exited = true;
-        pane.status.textContent = exitCode === null ? "exited" : `exited ${exitCode}`;
-      }
-      setStatus(
-        exitCode === null ? "A pane exited." : `A pane exited with status ${exitCode}.`,
-        exitCode === 0 ? "info" : "error",
-      );
-      notify("info", "A terminal pane exited. Its scrollback is still visible.");
-      return;
-    }
-    if (paneState === "closed" && pane !== undefined) {
-      pane.status.textContent = "closed";
-      return;
-    }
-    if (paneState === "resized" && pane !== undefined) {
-      const cols = readInteger(message, "cols");
-      const rows = readInteger(message, "rows");
-      if (cols !== null && rows !== null) pane.status.textContent = `running ${cols}×${rows}`;
-      return;
-    }
-    if (paneState === "fence" && pane !== undefined) {
-      const expected = readInteger(message, "expected");
-      if (expected !== null && pane.id !== null) {
-        state.sequencer.resync(pane.id, expected);
-        state.pendingWrites.delete(pane.id);
-      }
-      return;
-    }
-    return;
   }
   if (type === "error") {
     handleError(message);
     return;
   }
-  if (type === "osc") {
-    const pane = paneForMessage(message);
-    if (pane === undefined) return;
-    const kind = readString(message, "kind");
-    if (kind === null) return;
-    const exitCode = readInteger(message, "exitCode") ?? undefined;
-    const b64 = readString(message, "b64");
-    let payload = "";
-    if (b64 !== null) {
-      if (kind === "52:c" || kind === "52:p") {
-        // The WS envelope already carries OSC 52 as base64, exactly like the
-        // addon path. Decoding here made handleOscEvent decode it a second
-        // time, corrupting base64-looking text and breaking deduplication.
-        payload = b64;
-      } else {
-        try {
-          payload = new TextDecoder().decode(base64ToBytes(b64));
-        } catch {
-          payload = "";
-        }
-      }
-    }
-    handleOscEvent(pane, kind, payload, exitCode);
-  }
+  sessionClient.handleServerMessage(message);
 }
 
 async function onSocketReady(socketId: string): Promise<void> {
@@ -1504,28 +1672,16 @@ async function onSocketReady(socketId: string): Promise<void> {
   state.sequencer.resetAll();
   state.pendingWrites.clear();
   setLinkStatus("open");
-  await syncPanes(state.desiredCount, true);
+  await reconcileSessions();
+  const active = tabStore.snapshot().activeId;
+  if (active !== null) activateTabPanes(active);
   if (settingsState.open && settingsState.section === "hosts") {
     void connectionManager.refreshConnections();
   }
 }
 
 function handleBinary(bytes: Uint8Array): void {
-  const frame = decodeServerFrame(bytes);
-  if (frame === null) {
-    notify("error", "The relay sent an invalid binary frame; it was ignored.");
-    return;
-  }
-  if (frame.kind === "data") {
-    const pane = state.panes.find((candidate) => candidate.id === frame.pane);
-    if (pane !== undefined) pane.terminal.write(frame.payload);
-    return;
-  }
-  if (frame.kind === "resize") {
-    setStatus(`Relay resize frame: ${frame.cols}×${frame.rows}`, "info");
-    return;
-  }
-  setStatus(`Group frame received (${frame.payload.length} bytes)`, "info");
+  sessionClient.handleBinary(bytes);
 }
 
 function handleText(text: string): void {
@@ -1550,28 +1706,10 @@ function clearReconnectTimer(): void {
   }
 }
 
-function preparePanesForReconnect(): void {
-  state.sequencer.resetAll();
-  state.pendingWrites.clear();
-  for (const pane of state.panes) {
-    pane.id = null;
-    pane.exited = true;
-    pane.lastCols = 0;
-    pane.lastRows = 0;
-    pane.sentCols = 0;
-    pane.sentRows = 0;
-    pane.addon.resetMouseMode();
-    pane.mouseReporting = false;
-    pane.mouse.hidden = true;
-    pane.terminal.reset();
-    pane.terminal.write("\r\n[relay disconnected]\r\n");
-    pane.status.textContent = "reconnecting";
-  }
-}
-
 function scheduleReconnect(): void {
   clearReconnectTimer();
-  const delay = RECONNECT_DELAYS[Math.min(state.reconnectAttempt, RECONNECT_DELAYS.length - 1)] ??
+  const delay =
+    RECONNECT_DELAYS[Math.min(state.reconnectAttempt, RECONNECT_DELAYS.length - 1)] ??
     RECONNECT_DELAYS[RECONNECT_DELAYS.length - 1] ??
     8000;
   state.reconnectAttempt += 1;
@@ -1649,7 +1787,7 @@ function connect(): void {
     if (state.socket !== socket) return;
     state.socket = null;
     state.socketId = null;
-    preparePanesForReconnect();
+    sessionClient.resetForReconnect();
     if (state.stopping) return;
     setLinkStatus("closed");
     scheduleReconnect();
@@ -1672,6 +1810,8 @@ function stopConsole(): void {
   settingsUi.stop();
   clipboardUi.closeDialogs();
   updatePanel.closeConfirmation();
+  closeDialog.close();
+  if (tabSheet.open) tabSheet.close();
   recentOsc.clear();
   if (state.socket !== null) {
     const socket = state.socket;
@@ -1683,11 +1823,14 @@ function stopConsole(): void {
     }
   }
   state.socketId = null;
-  closeAllPanes();
+  sessionClient.disposeAll();
+  sessionClient.reset();
+  for (const panel of panelByTab.values()) panel.remove();
+  panelByTab.clear();
+  renderedTree.clear();
   state.sequencer.resetAll();
   state.pendingWrites.clear();
   state.reconnectAttempt = 0;
-  renderLayout();
 }
 
 async function loadConsole(): Promise<void> {
@@ -1735,7 +1878,8 @@ async function loadConsole(): Promise<void> {
   makeToolbar();
   setClipboardMode(clipboard.syncPrimaryToClipboard, false);
   authUi.showConsole();
-  await syncPanes(1, false);
+  await ensureTabs();
+  activateTabPanes(tabStore.snapshot().activeId ?? "");
   setStatus(`sure-agent-term ${config.version} · core ABI ${config.coreAbi}`, "info");
   connect();
   void settingsUi.refreshApprovals();
@@ -1746,26 +1890,44 @@ async function loadConsole(): Promise<void> {
   }
 }
 
-async function clearActivePane(pane: PaneState | null = state.active): Promise<void> {
+/* Buffer, print and export ---------------------------------------------- */
+
+function paneQuery(pane: PaneState): string | null {
+  if (pane.sessionId !== null) return `session=${encodeURIComponent(pane.sessionId)}`;
+  if (pane.relayPaneId !== null) return `pane=${pane.relayPaneId}`;
+  return null;
+}
+
+async function clearActivePane(pane: PaneState | null = activePane()): Promise<void> {
   if (pane === null) return;
-  pane.terminal.clear();
-  if (pane.id !== null) {
-    try {
-      await api("/api/buffer/clear", { method: "POST", body: { pane: pane.id } });
-    } catch (error) {
-      notify("error", `The server buffer could not be cleared: ${errorMessage(error)}`);
-      return;
-    }
+  const query = pane.relayPaneId !== null ? { pane: pane.relayPaneId } : pane.sessionId !== null ? { sessionId: pane.sessionId } : null;
+  if (query === null) {
+    pane.terminal.clear();
+    return;
   }
+  try {
+    await api("/api/buffer/clear", { method: "POST", body: query });
+  } catch (error) {
+    const code = (error as HttpError).body?.code;
+    notify(
+      "error",
+      terminalErrorMessage(
+        typeof code === "string" ? code : null,
+        `The server buffer could not be cleared: ${errorMessage(error)}`,
+      ),
+    );
+    return;
+  }
+  pane.terminal.clear();
   setStatus("Scrollback cleared.", "success");
 }
 
-function runConsoleKey(pane: PaneState, action: ReturnType<typeof consoleKeyAction>): void {
+function runConsoleKey(pane: PaneState, action: ConsoleKeyAction): void {
   if (action === null) return;
   if (action === "copy-smart") {
     const selection = pane.terminal.getSelection();
     if (selection.length > 0) void clipboardUi.copySelection(pane);
-    else sendInput(pane, "\x03");
+    else sendControlC(pane);
     return;
   }
   if (action === "copy-selection") {
@@ -1794,9 +1956,26 @@ function runConsoleKey(pane: PaneState, action: ReturnType<typeof consoleKeyActi
   }
   if (action === "print-buffer") {
     void printBuffer(pane);
+    return;
   }
   if (action === "open-approvals") {
     openSettings("scriptlets");
+  }
+}
+
+function sendControlC(pane: PaneState): void {
+  if (pane.relayPaneId === null || state.socket === null || state.socket.readyState !== WebSocket.OPEN) {
+    notify("error", "Input was not sent: the relay is disconnected.");
+    return;
+  }
+  const bytes = new Uint8Array([0x03]);
+  const seq = state.sequencer.next(pane.relayPaneId);
+  const message = encodeClientWrite(pane.relayPaneId, seq, bytes);
+  queueWrite(pane.relayPaneId, seq, message.b64);
+  try {
+    state.socket.send(JSON.stringify(message));
+  } catch {
+    notify("error", "Input was not sent: the WebSocket write failed.");
   }
 }
 
@@ -1830,11 +2009,11 @@ function printHtml(html: string, label: string): void {
   document.body.append(frame);
 }
 
-async function printScreen(pane: PaneState | null = state.active): Promise<void> {
+async function printScreen(pane: PaneState | null = activePane()): Promise<void> {
   if (pane === null) return;
   const lines = visibleBufferLines(pane.terminal.buffer.active, pane.terminal.rows);
   const html = renderBufferDocument({
-    pane: pane.id,
+    pane: pane.relayPaneId,
     lines,
     total: lines.length,
     truncated: false,
@@ -1844,14 +2023,16 @@ async function printScreen(pane: PaneState | null = state.active): Promise<void>
   printHtml(html, "screen");
 }
 
-async function printBuffer(pane: PaneState | null = state.active): Promise<void> {
-  if (pane === null || pane.id === null) {
-    notify("error", "Print Buffer needs a live pane bound to the relay.");
+async function printBuffer(pane: PaneState | null = activePane()): Promise<void> {
+  if (pane === null) return;
+  const query = paneQuery(pane);
+  if (query === null) {
+    notify("error", "Print Buffer needs a live session.");
     return;
   }
   try {
     const response = await fetch(
-      `/api/buffer/export?pane=${pane.id}&format=html&limit=${PRINT_DEFAULT_LIMIT}`,
+      `/api/buffer/export?${query}&format=html&limit=${PRINT_DEFAULT_LIMIT}`,
       { credentials: "same-origin" },
     );
     if (!response.ok) {
@@ -1890,14 +2071,16 @@ function downloadBlob(filename: string, mime: string, text: string): void {
 }
 
 async function exportBuffer(format: ExportFormat): Promise<void> {
-  const pane = state.active;
-  if (pane === null || pane.id === null) {
-    notify("error", "Export needs a live pane bound to the relay.");
+  const pane = activePane();
+  if (pane === null) return;
+  const query = paneQuery(pane);
+  if (query === null) {
+    notify("error", "Export needs a live session.");
     return;
   }
   try {
     const response = await fetch(
-      `/api/buffer/export?pane=${pane.id}&format=${format}&limit=${BUFFER_EXPORT_LIMIT}`,
+      `/api/buffer/export?${query}&format=${format}&limit=${BUFFER_EXPORT_LIMIT}`,
       { credentials: "same-origin" },
     );
     if (!response.ok) {
@@ -1905,7 +2088,7 @@ async function exportBuffer(format: ExportFormat): Promise<void> {
       throw new Error(detail.length > 0 ? detail : `status ${response.status}`);
     }
     const body = await response.text();
-    downloadBlob(exportFilename(pane.id, format), exportMime(format), body);
+    downloadBlob(exportFilename(pane.relayPaneId, format), exportMime(format), body);
     setStatus(`Exported the live buffer as .${format}.`, "success");
     if (response.headers.get("x-sure-term-truncated") === "true") {
       notify(
@@ -1919,13 +2102,206 @@ async function exportBuffer(format: ExportFormat): Promise<void> {
   }
 }
 
-async function setPaneCount(count: number): Promise<void> {
-  const target = normalisePaneCount(count);
-  const change = planPaneChange(state.panes.length, target);
-  if (change.from === change.to && state.panes.length === target) return;
-  await syncPanes(target, state.socketId !== null);
-  setStatus(`${target} pane${target === 1 ? "" : "s"} (${layoutForPaneCount(target)}).`, "info");
+/* Tab overflow sheet ---------------------------------------------------- */
+
+function renderTabSheet(): void {
+  tabSheetBody.replaceChildren();
+  const snapshot = tabStore.snapshot();
+  const section = (title: string): HTMLElement => element("h3", "sure-form__title", title);
+  const row = (label: string, onPick: () => void): HTMLElement => {
+    const button = element("button", "sure-menu__choice sure-tabs__sheet-row", label);
+    button.type = "button";
+    button.addEventListener("click", onPick);
+    return button;
+  };
+
+  tabSheetBody.append(section("Open tabs"));
+  for (const tab of snapshot.tabs) {
+    tabSheetBody.append(
+      row(`${tab.id === snapshot.activeId ? "●" : "○"} ${tab.title}`, () => {
+        activateTab(tab.id);
+        requestAnimationFrame(() => activateTabPanes(tab.id));
+        tabSheet.close();
+      }),
+    );
+  }
+  tabSheetBody.append(section("New"));
+  tabSheetBody.append(
+    row("＋ New local shell", () => {
+      tabSheet.close();
+      void openSessionTab(LOCAL_TARGET);
+    }),
+  );
+
+  if (settingsState.hosts.length > 0) {
+    tabSheetBody.append(section("Saved connections"));
+    for (const host of settingsState.hosts) {
+      tabSheetBody.append(
+        row(`${host.name} (${host.kind})`, () => {
+          tabSheet.close();
+          void connectionManagerConnectHost(host);
+        }),
+      );
+    }
+  }
+
+  const detached = settingsState.connections.filter((session) => session.state === "detached");
+  if (detached.length > 0) {
+    tabSheetBody.append(section("Detached sessions"));
+    for (const session of detached) {
+      tabSheetBody.append(
+        row(`${session.title} — ${session.geometry.cols}×${session.geometry.rows}`, () => {
+          tabSheet.close();
+          void openDetachedSession(session.id);
+        }),
+      );
+    }
+  }
 }
+
+async function connectionManagerConnectHost(host: HostSummary): Promise<void> {
+  const target: ConnectionTarget =
+    host.kind === "ssh" ? { kind: "ssh", hostId: host.id, name: host.name } : { kind: "local", name: host.name };
+  await openSessionTab(target);
+}
+
+async function openTabSheet(): Promise<void> {
+  renderTabSheet();
+  if (typeof tabSheet.showModal === "function") {
+    try {
+      tabSheet.showModal();
+    } catch {
+      tabSheet.setAttribute("open", "");
+    }
+  } else {
+    tabSheet.setAttribute("open", "");
+  }
+  try {
+    await Promise.all([connectionManager.refreshHosts(), refreshSessions()]);
+  } catch {
+    // The sheet still lists local tabs if the host list fails.
+  }
+  renderTabSheet();
+}
+
+/* Global shortcuts ------------------------------------------------------ */
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const tag = target.tagName.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  return target.closest("[contenteditable='true']") !== null;
+}
+
+function dialogsOpen(): boolean {
+  if (settingsState.open) return true;
+  if (formModal.open || closeDialog.isOpen() || tabSheet.open) return true;
+  if (settingsUi.isApprovalOpen() || clipboardUi.isDialogOpen() || updatePanel.isConfirmationOpen()) {
+    return true;
+  }
+  return document.querySelector("dialog[open]") !== null;
+}
+
+function splitChromeTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target.closest(".xterm") !== null) return false;
+  return (
+    target.closest(".sure-pane__header") !== null ||
+    target.closest(".sure-split__divider") !== null ||
+    target.closest(".sure-tabs__bar") !== null
+  );
+}
+
+function moveSplitFocus(direction: "left" | "right" | "up" | "down"): void {
+  const tab = activeTabRecord();
+  if (tab === undefined) return;
+  const meta = normalizeMeta(tab.meta);
+  if (meta === null) return;
+  const next = moveFocus(meta.tree, meta.activePaneKey, direction);
+  if (next === meta.activePaneKey) return;
+  const pane = sessionClient.pane(next);
+  if (pane !== undefined) focusPane(pane);
+}
+
+function installGlobalKeys(): void {
+  document.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.metaKey) return;
+    if (event.altKey && event.shiftKey) {
+      if (isTypingTarget(event.target) || dialogsOpen()) return;
+      const key = event.key.toLowerCase();
+      if (key === "t") {
+        event.preventDefault();
+        void openSessionTab(LOCAL_TARGET);
+        return;
+      }
+      if (key === "w") {
+        event.preventDefault();
+        const pane = activePane() ?? null;
+        if (pane !== null) void requestClosePane(pane);
+        else {
+          const tab = activeTabRecord();
+          if (tab !== undefined) void requestCloseTab(tab.id);
+        }
+        return;
+      }
+      if (key === "]") {
+        event.preventDefault();
+        const next = tabStore.activateNext();
+        if (next !== null) requestAnimationFrame(() => activateTabPanes(next));
+        return;
+      }
+      if (key === "[") {
+        event.preventDefault();
+        const prev = tabStore.activatePrev();
+        if (prev !== null) requestAnimationFrame(() => activateTabPanes(prev));
+        return;
+      }
+      if (key === "d") {
+        event.preventDefault();
+        void splitSessionInActiveTab(LOCAL_TARGET, "horizontal");
+        return;
+      }
+      if (key === "e") {
+        event.preventDefault();
+        void splitSessionInActiveTab(LOCAL_TARGET, "vertical");
+        return;
+      }
+      if (/^[1-9]$/.test(key)) {
+        event.preventDefault();
+        const index = Number(key);
+        if (tabStore.activateByIndex(index)) {
+          const active = tabStore.snapshot().activeId;
+          if (active !== null) requestAnimationFrame(() => activateTabPanes(active));
+        }
+        return;
+      }
+      return;
+    }
+    if (event.altKey && !event.shiftKey && /^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown)$/.test(event.key)) {
+      if (!splitChromeTarget(event.target)) return;
+      event.preventDefault();
+      const direction =
+        event.key === "ArrowLeft"
+          ? "left"
+          : event.key === "ArrowRight"
+            ? "right"
+            : event.key === "ArrowUp"
+              ? "up"
+              : "down";
+      moveSplitFocus(direction);
+      return;
+    }
+    if (event.key === "Escape") {
+      if (clipboardUi.isDialogOpen() || formModal.open || settingsUi.isApprovalOpen() || updatePanel.isConfirmationOpen()) {
+        return;
+      }
+      if (exportMenuOpen) setExportMenu(false);
+      if (settingsState.open) closeSettings();
+    }
+  });
+}
+
+/* Boot ------------------------------------------------------------------ */
 
 function boot(): void {
   populateSettingsControls();
@@ -1937,6 +2313,7 @@ function boot(): void {
     void loadTheme(settingsTheme.value);
   });
   settingsUi.bind();
+  sessionsPanel.bind();
   hostAdd.addEventListener("click", () => openResourceForm("host"));
   byId<HTMLInputElement>("hosts-filter").addEventListener("input", () => connectionManager.renderHosts());
   connectionsRefresh.addEventListener("click", () => {
@@ -1972,6 +2349,14 @@ function boot(): void {
   });
   authUi.bind();
   clipboardUi.bind();
+  tabAdd.addEventListener("click", () => {
+    void openSessionTab(LOCAL_TARGET);
+  });
+  tabOverflow.addEventListener("click", () => {
+    void openTabSheet();
+  });
+  tabSheetClose.addEventListener("click", () => tabSheet.close());
+  tabSheet.addEventListener("cancel", () => tabSheet.close());
   document.addEventListener("click", (event) => {
     if (!exportMenuOpen) return;
     const target = event.target;
@@ -1993,13 +2378,19 @@ function boot(): void {
     if (exportMenuOpen) setExportMenu(false);
     if (settingsState.open) closeSettings();
   });
+  installGlobalKeys();
+  tabStore.subscribe(() => renderWorkspace());
   const resizeObserver = new ResizeObserver(() => {
     if (consoleView.hidden) return;
-    fitAll();
-    for (const pane of state.panes) sendResize(pane, false);
+    for (const pane of sessionClient.panes()) {
+      if (pane.geometry === null || (pane.geometry.mode !== "fixed" && pane.geometry.resizable)) {
+        sessionClient.fitPane(pane);
+        sessionClient.sendResize(pane, false);
+      }
+    }
   });
   resizeObserver.observe(viewport);
-  window.addEventListener("beforeunload", () => {
+  window.addEventListener("pagehide", () => {
     state.stopping = true;
     clearReconnectTimer();
     if (state.socket !== null) {
@@ -2009,6 +2400,11 @@ function boot(): void {
         // ignore
       }
     }
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (!tabStore.snapshot().hasDirty) return;
+    event.preventDefault();
+    event.returnValue = "";
   });
   void (async () => {
     try {

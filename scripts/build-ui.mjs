@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Build the M3a browser shell: bundle ui/src/main.ts with esbuild, copy the
 // HTML template, and generate one sure-ui theme stylesheet per supported
-// theme with compose({ theme, console: true }).
+// theme with compose({ theme, console: true, tabs: true }).
 //
 // The CRUD forms and tables are generated first, from the synthetic schema in
 // scripts/generate-client-components.mjs, with sure-factor's
@@ -72,7 +72,7 @@ async function main() {
   await copyFile(join(SRC, "index.html"), join(DIST, "index.html"));
 
   for (const theme of THEMES) {
-    const css = compose({ theme, console: true });
+    const css = compose({ theme, console: true, tabs: true });
     await writeFile(
       join(DIST, "themes", `${theme}.css`),
       `/* SPDX-License-Identifier: MIT */\n${css}\n`,

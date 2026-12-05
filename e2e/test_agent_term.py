@@ -125,6 +125,21 @@ def _panes(mgr):
     return _api(mgr, "/api/panes").get("panes", [])
 
 
+def _sessions(mgr):
+    return _api(mgr, "/api/sessions").get("sessions", [])
+
+
+def _tab_count(mgr) -> int:
+    return _ev(mgr, "document.querySelectorAll('.sure-tab').length")
+
+
+def _active_pane_count(mgr) -> int:
+    return _ev(
+        mgr,
+        "document.querySelectorAll('.sure-tabs__panel:not([hidden]) .sure-pane').length",
+    )
+
+
 def _type(mgr, page, command: str) -> None:
     page.locator(".sure-pane.is-active .sure-pane__terminal").click()
     page.keyboard.type(command + "\n")
@@ -199,8 +214,9 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             message="console never opened",
         )
         _wait_body(mgr, "Relay connected", timeout=15)
-        assert mgr.get_attribute("#pane-grid", "data-layout")["data"]["value"] == "1x1"
-        return "one relay socket, one pane"
+        _poll(lambda: _tab_count(mgr), lambda count: count == 1, timeout=10, message="initial tab did not open")
+        assert _active_pane_count(mgr) == 1
+        return "one relay socket, one tab and pane"
 
     step("sign in", sign_in)
 
@@ -220,46 +236,136 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
     step("toolbar title/aria-label contract", toolbar_labels)
 
     def pane_matrix():
-        assert len(_panes(mgr)) == 1
-        _ok(mgr.click('[data-action="panes-2"]'), "two panes")
-        _poll(lambda: len(_panes(mgr)) == 2 and len(_ev(mgr, "document.querySelectorAll('.sure-pane')")) == 2, timeout=10)
-        assert mgr.get_attribute("#pane-grid", "data-layout")["data"]["value"] == "2x1"
-        assert mgr.get_attribute("#pane-grid", "aria-label")["data"]["value"] == "2 terminal panes"
-        ids_two = [pane["id"] for pane in _panes(mgr)]
+        assert _tab_count(mgr) == 1
+        assert _active_pane_count(mgr) == 1
 
-        page.locator(".sure-pane").nth(1).locator(".sure-pane__terminal").click()
-        active = _ev(
+        _ok(mgr.click('[data-action="new-tab"]'), "new tab")
+        _poll(
+            lambda: _tab_count(mgr) == 2
+            and _ev(mgr, "document.querySelectorAll('.sure-pane').length") == 2,
+            timeout=15,
+            message="second tab did not open",
+        )
+        _type(mgr, page, "printf 'TAB_TWO\\n'")
+        _poll(
+            lambda: "TAB_TWO" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(),
+            timeout=8,
+        )
+
+        # Switch to the first tab: the hidden xterm is refit, never disposed.
+        page.locator(".sure-tab").first.click()
+        _poll(
+            lambda: _active_pane_count(mgr),
+            lambda count: count == 1,
+            timeout=8,
+            message="first tab did not become the only visible pane",
+        )
+        geometry = _ev(
             mgr,
-            "[...document.querySelectorAll('.sure-pane')].findIndex(e => e.classList.contains('is-active'))",
+            """() => {
+              const screen = document.querySelector(
+                '.sure-tabs__panel:not([hidden]) .xterm-screen');
+              const rect = screen.getBoundingClientRect();
+              return { width: rect.width, height: rect.height };
+            }""",
         )
-        assert active == 1, active
-        assert _ev(mgr, "document.activeElement.classList.contains('xterm-helper-textarea')")
-
-        _ok(mgr.click('[data-action="panes-4"]'), "four panes")
-        _poll(lambda: len(_panes(mgr)) == 4 and len(_ev(mgr, "document.querySelectorAll('.sure-pane')")) == 4, timeout=10)
-        assert mgr.get_attribute("#pane-grid", "data-layout")["data"]["value"] == "2x2"
-        assert mgr.get_attribute("#pane-grid", "aria-label")["data"]["value"] == "4 terminal panes"
-        ids_four = [pane["id"] for pane in _panes(mgr)]
-        assert len(set(ids_four)) == 4 and set(ids_two).issubset(ids_four)
-
-        before = {pane["id"]: (pane["cols"], pane["rows"]) for pane in _panes(mgr)}
-        page.set_viewport_size({"width": 1600, "height": 1000})
-        after = _poll(
-            lambda: {pane["id"]: (pane["cols"], pane["rows"]) for pane in _panes(mgr)},
-            lambda state: any(state[key] != before[key] for key in before),
-            timeout=10,
-            message="no pane resized",
+        assert geometry["width"] > 0 and geometry["height"] > 0, geometry
+        _type(mgr, page, "printf 'TAB_ONE\\n'")
+        _poll(
+            lambda: "TAB_ONE" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(),
+            timeout=8,
         )
-        statuses = _ev(mgr, "[...document.querySelectorAll('.sure-pane__status')].map(e => e.innerText)")
-        assert all(status.startswith("running ") and "×" in status for status in statuses), statuses
 
-        _ok(mgr.click('[data-action="panes-1"]'), "one pane")
-        _poll(lambda: len(_panes(mgr)) == 1 and len(_ev(mgr, "document.querySelectorAll('.sure-pane')")) == 1, timeout=10)
-        assert mgr.get_attribute("#pane-grid", "data-layout")["data"]["value"] == "1x1"
-        assert _panes(mgr)[0]["id"] == ids_four[0]
-        return f"ids 1/2/4 {ids_two}->{ids_four}, resize {before[ids_four[0]]}->{after[ids_four[0]]}"
+        page.locator(".sure-tab").nth(1).click()
+        _poll(
+            lambda: "TAB_TWO" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(),
+            timeout=8,
+            message="hidden tab lost its xterm contents",
+        )
 
-    step("1/2/4 pane creation, focus, layout and resize", pane_matrix)
+        # Split right inside the second tab and verify the pane geometry.
+        _ok(mgr.click('[data-action="split-right"]'), "split right")
+        _poll(
+            lambda: _active_pane_count(mgr),
+            lambda count: count == 2,
+            timeout=12,
+            message="split did not create a second pane",
+        )
+        flex = _ev(
+            mgr,
+            "getComputedStyle(document.querySelector('.sure-tabs__panel:not([hidden]) .sure-split--horizontal')).flexDirection",
+        )
+        assert flex == "row", flex
+        sizes = _ev(
+            mgr,
+            """() => [...document.querySelectorAll(
+              '.sure-tabs__panel:not([hidden]) .xterm-screen')]
+              .map(e => { const r = e.getBoundingClientRect(); return [r.width, r.height]; })""",
+        )
+        assert all(width > 0 and height > 0 for width, height in sizes), sizes
+
+        # Alt+Arrow moves split focus from pane chrome, never from inside xterm.
+        page.locator(".sure-pane.is-active .sure-pane__header").click()
+        page.keyboard.press("Alt+ArrowLeft")
+        _poll(
+            lambda: _ev(
+                mgr,
+                "[...document.querySelectorAll('.sure-tabs__panel:not([hidden]) .sure-pane')]"
+                ".findIndex(e => e.classList.contains('is-active'))",
+            ),
+            lambda index: index == 0,
+            timeout=6,
+            message="split focus did not move left",
+        )
+
+        # Background output on an inactive tab raises a badge, not dirty state.
+        _type(mgr, page, "sleep 2; printf 'BACKGROUND_MARKER\\n'")
+        page.locator(".sure-tab").first.click()
+        _poll(
+            lambda: _ev(
+                mgr,
+                "document.querySelectorAll('.sure-tab')[1]?.querySelector('.sure-tab__badge')?.textContent ?? ''",
+            ),
+            lambda value: value == "•",
+            timeout=12,
+            message="background activity badge did not appear",
+        )
+        page.locator(".sure-tab").nth(1).click()
+        _poll(
+            lambda: _ev(
+                mgr,
+                "document.querySelectorAll('.sure-tab')[1]?.querySelector('.sure-tab__badge')?.textContent ?? ''",
+            ),
+            lambda value: value == "",
+            timeout=8,
+            message="activity badge did not clear on activation",
+        )
+
+        # Three-way close prompt: Cancel keeps the tab, Kill closes it.
+        page.locator(".sure-tab").nth(1).locator(".sure-tab__close").click()
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#close-session-dialog').open"),
+            timeout=8,
+            message="close dialog did not open (cancel case)",
+        )
+        page.locator("#close-session-cancel").click()
+        assert _tab_count(mgr) == 2
+        page.locator(".sure-tab").nth(1).locator(".sure-tab__close").click()
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#close-session-dialog').open"),
+            timeout=8,
+            message="close dialog did not open (kill case)",
+        )
+        page.locator("#close-session-kill").click()
+        _poll(
+            lambda: _tab_count(mgr) == 1 and _active_pane_count(mgr) == 1,
+            timeout=15,
+            message="killed tab did not close",
+        )
+        _poll(lambda: len(_panes(mgr)) == 1, timeout=10)
+        return "2 tabs, hidden-tab refit, split row, Alt+Arrow focus, badge, cancel/kill"
+
+    step("multi-tab create, split, hidden-tab refit and close prompt", pane_matrix)
 
     def baseline_output():
         _type(mgr, page, "printf 'EXPORT_ALPHA\\nEXPORT_BETA\\n'")
@@ -270,9 +376,84 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("terminal output reaches the live buffer", baseline_output)
 
+    def geometry_and_alt_screen():
+        def attached_geometry():
+            attached = [s for s in _sessions(mgr) if s["state"] == "attached"]
+            return attached[0]["geometry"] if attached else None
+
+        page.locator('[data-action="settings"]').click()
+        page.locator("#settings-tab-terminal").click()
+        _poll(lambda: page.locator("#geometry-apply").count(), lambda count: count == 1, timeout=10)
+        page.select_option("#geometry-mode", "fixed")
+        page.select_option("#geometry-preset", "80x24")
+        page.click("#geometry-apply")
+        geometry = _poll(
+            attached_geometry,
+            lambda value: value is not None
+            and value["mode"] == "fixed"
+            and value["cols"] == 80
+            and value["rows"] == 24,
+            timeout=10,
+            message="fixed geometry did not reach the host",
+        )
+        page.set_viewport_size({"width": 1600, "height": 1000})
+        time.sleep(0.5)
+        assert attached_geometry()["cols"] == 80 and attached_geometry()["rows"] == 24
+
+        page.select_option("#geometry-font-scale", "fit-floor")
+        page.fill("#geometry-min-font", "10")
+        page.click("#geometry-apply")
+        _poll(
+            attached_geometry,
+            lambda value: value is not None and value["fontScale"] == "fit-floor",
+            timeout=10,
+            message="fit-floor did not persist",
+        )
+        page.set_viewport_size({"width": 700, "height": 500})
+        time.sleep(0.5)
+        scroll = _ev(
+            mgr,
+            """() => {
+              const box = document.querySelector('.sure-pane.is-active .sure-pane__scroll');
+              return { width: box.scrollWidth, client: box.clientWidth,
+                       height: box.scrollHeight, clientHeight: box.clientHeight };
+            }""",
+        )
+        assert scroll["width"] > 0 and scroll["height"] > 0, scroll
+
+        page.select_option("#geometry-mode", "adaptive")
+        page.click("#geometry-apply")
+        _poll(
+            attached_geometry,
+            lambda value: value is not None and value["mode"] == "adaptive",
+            timeout=10,
+            message="adaptive geometry did not restore",
+        )
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.locator("#settings-close").click()
+
+        _type(mgr, page, "printf '\\033[?1049h'")
+        time.sleep(0.4)
+        page.locator('[data-action="clear"]').click()
+        _poll(
+            lambda: _body_text(mgr),
+            lambda text: "full-screen app" in text,
+            timeout=8,
+            message="alternate-screen clear toast did not appear",
+        )
+        _type(mgr, page, "printf '\\033[?1049l'")
+        return f"fixed {geometry['cols']}x{geometry['rows']}, fit-floor, alt-screen clear toast"
+
+    step("geometry lock, fit-floor and alternate-screen clear toast", geometry_and_alt_screen)
+
     def clipboard_copy():
+        _type(mgr, page, "printf 'EXPORT_ALPHA\\nEXPORT_BETA\\n'")
+        _poll(
+            lambda: "EXPORT_BETA" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(),
+            timeout=8,
+        )
         rows = page.locator(".sure-pane.is-active .xterm-rows > div").filter(has_text="EXPORT_ALPHA")
-        assert rows.count() >= 1
+        assert rows.count() >= 1, f"no EXPORT_ALPHA row (rows={rows.count()})"
         row = rows.last
         box = row.bounding_box()
         assert box is not None
@@ -293,7 +474,10 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             lambda text: "EXPORT_ALPHA" in text and "EXPORT_BETA" in text,
             message="copy whole did not capture both lines",
         )
-        assert _ev(mgr, "window.__clipboard.writes.length") >= 2
+        assert _ev(mgr, "window.__clipboard.writes.length") >= 2, (
+            f"clipboard writes={_ev(mgr, 'window.__clipboard.writes.length')} "
+            f"text={_ev(mgr, 'window.__clipboard.text')!r}"
+        )
         return f"selection {selected[:24]!r}, whole {len(whole)} chars"
 
     step("selection copy and Copy Whole", clipboard_copy)
@@ -378,7 +562,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         _type(mgr, page, "printf '\\033]133;D;1\\a'")
         side = _poll(
             lambda: _ev(mgr, "[...document.querySelectorAll('.side-panel__item')].map(e => e.innerText)"),
-            lambda items: any("Brain recall placeholder" in item for item in items),
+            lambda items: any("exited command with status 1" in item for item in items),
             timeout=8,
             message="sticky sidePanel did not appear",
         )
@@ -386,8 +570,8 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
         # A fresh pane has an empty write queue, so an injected out-of-order
         # write exercises the host 409 stale response and the client toast.
-        _ok(mgr.click('[data-action="panes-2"]'), "second pane for stale")
-        _poll(lambda: len(_panes(mgr)) == 2, timeout=10)
+        _ok(mgr.click('[data-action="split-right"]'), "second pane for stale")
+        _poll(lambda: _active_pane_count(mgr) == 2, timeout=10)
         pane_id = _panes(mgr)[-1]["id"]
         _ev(
             mgr,
@@ -401,7 +585,10 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
             timeout=8,
             message="stale toast did not appear",
         )
-        _ok(mgr.click('[data-action="panes-1"]'), "back to one pane")
+        page.locator(".sure-pane.is-active .sure-pane__close").click()
+        _poll(lambda: _ev(mgr, "document.querySelector('#close-session-dialog').open"), timeout=8)
+        page.locator("#close-session-kill").click()
+        _poll(lambda: _active_pane_count(mgr) == 1, timeout=15)
         _poll(lambda: len(_panes(mgr)) == 1, timeout=10)
         return f"sidePanel {side[0][:40]!r}, stale toast"
 
@@ -487,7 +674,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.locator("#scriptlets-list button", has_text="Run").first.click()
         _poll(lambda: _ev(mgr, "document.querySelector('#approval-modal').open"), timeout=8)
         summary = page.locator("#approval-summary").inner_text()
-        assert "Approval check" in summary and "pane" in summary
+        assert "Approval check" in summary and ("pane" in summary or "session" in summary)
         assert "APPROVED_MARKER" not in page.locator("#approval-modal").inner_text()
         badge = _poll(
             lambda: _ev(mgr, "document.querySelector('[data-action=approvals] .sure-menu__badge')?.innerText ?? ''"),
@@ -561,6 +748,12 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
         page.locator("#update-apply").click()
         _poll(lambda: _ev(mgr, "document.querySelector('#update-confirm').open"), timeout=6)
+        _poll(
+            lambda: page.locator("#update-live-warning").inner_text(),
+            lambda text: "active/detached session" in text,
+            timeout=6,
+            message="live session warning was not shown",
+        )
         page.locator("#update-confirm-apply").click()
         _poll(
             lambda: page.locator("#update-result").inner_text(),
@@ -710,6 +903,93 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
 
     step("theme, clipboard, OSC 52 and mouse badge", review_clipboard_and_theme)
 
+    def reload_persistence():
+        _ok(mgr.click('[data-action="new-tab"]'), "new tab for reload")
+        _poll(lambda: _tab_count(mgr) >= 2, timeout=10)
+        _type(mgr, page, "printf 'RELOAD_MARKER\\n'")
+        _poll(
+            lambda: "RELOAD_MARKER" in page.locator(".sure-pane.is-active .xterm-rows").inner_text(),
+            timeout=8,
+        )
+        page.reload()
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#console-view').hidden === false"),
+            timeout=20,
+            message="console did not reopen after reload",
+        )
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#console-status').textContent"),
+            lambda text: text.startswith("Relay"),
+            timeout=20,
+        )
+        _poll(
+            lambda: _ev(
+                mgr,
+                "[...document.querySelectorAll('.sure-pane.is-active .xterm-rows')]"
+                ".map(r => r.innerText).join('\\n')",
+            ),
+            lambda text: "RELOAD_MARKER" in text,
+            timeout=20,
+            message="persisted tab did not reattach to its session",
+        )
+        return "tab and marker survived reload and snapshot reattach"
+
+    step("browser reload persistence and reattach", reload_persistence)
+
+    def stale_restored_tab():
+        _ev(
+            mgr,
+            """() => {
+              localStorage.setItem('sure-agent-term.tabs.v1', JSON.stringify({
+                version: 1,
+                activeId: 'tab_stale',
+                tabs: [{
+                  id: 'tab_stale',
+                  kind: 'terminal',
+                  title: 'Stale session',
+                  pinned: false,
+                  closable: true,
+                  dirty: false,
+                  meta: {
+                    tree: { type: 'leaf', paneKey: 'pane_stale', sessionId: 'ses_missing' },
+                    activePaneKey: 'pane_stale',
+                  },
+                }],
+              }));
+              return true;
+            }""",
+        )
+        page.reload()
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('#console-view').hidden === false"),
+            timeout=20,
+            message="console did not reopen for the stale tab",
+        )
+        _poll(
+            lambda: _ev(
+                mgr,
+                "document.querySelector('.sure-pane__reattach:not([hidden])')?.textContent ?? ''",
+            ),
+            lambda text: "Restart shell" in text,
+            timeout=20,
+            message="stale tab did not offer Restart shell",
+        )
+        page.locator(".sure-pane__reattach").click()
+        _poll(
+            lambda: [s for s in _sessions(mgr) if s["state"] == "attached"],
+            lambda attached: len(attached) == 1,
+            timeout=20,
+            message="Restart shell did not start a session",
+        )
+        _poll(
+            lambda: _ev(mgr, "document.querySelector('.sure-pane__reattach').hidden"),
+            lambda hidden: hidden is True,
+            timeout=10,
+        )
+        return "stale session stayed visible and restarted cleanly"
+
+    step("stale restored tab and Restart shell", stale_restored_tab)
+
     def review_vault_keys():
         page.locator('[data-action="settings"]').click()
         page.click("#settings-tab-keys")
@@ -741,7 +1021,7 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.fill("#field-username", "e2e")
         page.locator("#form-modal button[type=submit]").click()
         _poll(lambda: page.locator("#hosts-list").inner_text(), lambda text: "e2e-local" in text, timeout=8)
-        page.locator("#hosts-list tr", has_text="e2e-local").get_by_role("button", name="Connect").click()
+        page.locator("#hosts-list tr", has_text="e2e-local").get_by_role("button", name="Open").click()
         _poll(lambda: page.locator(".sure-pane").count(), lambda count: count == 2, timeout=10, message="connect did not add a pane")
 
         # Group creation and membership.
@@ -768,13 +1048,15 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
         page.locator("#form-modal").get_by_role("button", name="Cancel").click()
         page.locator("#settings-close").click()
 
-        # Active connections can disconnect a pane without changing the grid size.
+        # Killing a session from Connections removes it from the host list; the
+        # tab stays visible so the user can see the exit state.
         page.locator('[data-action="connections"]').click()
         _poll(lambda: page.locator("#connections-list tr").count(), lambda count: count > 1, timeout=8)
-        page.locator("#connections-list").get_by_role("button", name="Disconnect").first.click()
-        _poll(lambda: page.locator(".sure-pane").count(), lambda count: count == 2, timeout=10)
+        before_sessions = len(_sessions(mgr))
+        page.locator("#connections-list").get_by_role("button", name="Kill").first.click()
+        _poll(lambda: len(_sessions(mgr)), lambda count: count == before_sessions - 1, timeout=10)
         page.locator("#settings-close").click()
-        return "host add/connect, group add/member, form state, disconnect"
+        return "host add/open, group add/member, form state, session kill"
 
     step("connections, groups and form state", review_connections_and_forms)
 
@@ -834,7 +1116,18 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
                 inside("#theme-select", "theme select")
                 inside('[data-action="settings"]', "settings button")
                 inside(".sure-console__actions", "actions strip")
+                inside(".sure-tabs__bar", "tab bar")
                 menu_box = inside("#console-actions .sure-menu", "menu")
+
+                mobile.locator("#tab-overflow").click()
+                mobile.wait_for_selector("#tab-sheet[open]", timeout=5000)
+                sheet_box = inside("#tab-sheet", "tab sheet")
+                assert sheet_box["y"] + sheet_box["height"] <= vh + 0.5, (width, sheet_box, vh)
+                mobile.locator("#tab-sheet-close").click()
+                mobile.wait_for_function(
+                    "document.querySelector('#tab-sheet').open === false",
+                    timeout=5000,
+                )
 
                 mobile.locator('[data-action="export"]').click()
                 mobile.wait_for_selector("#export-menu:not([hidden])", timeout=5000)
@@ -909,6 +1202,26 @@ def run_all_tests(mgr) -> list[tuple[str, str, str]]:
                 mobile.wait_for_function(
                     """() => [...document.querySelectorAll('.sure-pane.is-active .xterm-rows')]
                       .map((row) => row.innerText).join('\\n').includes('MOBILE_OK')""",
+                    timeout=12000,
+                )
+
+                mobile.locator('[data-action="split-right"]').click()
+                mobile.wait_for_function(
+                    "document.querySelectorAll('.sure-tabs__panel:not([hidden]) .sure-pane').length === 2",
+                    timeout=12000,
+                )
+                flex = mobile.evaluate(
+                    "getComputedStyle(document.querySelector('.sure-tabs__panel:not([hidden]) .sure-split--horizontal')).flexDirection"
+                )
+                assert flex == ("column" if width <= 720 else "row"), (width, flex)
+                mobile.locator(".sure-pane.is-active .sure-pane__close").click()
+                try:
+                    mobile.wait_for_selector("#close-session-dialog[open]", timeout=2000)
+                    mobile.locator("#close-session-kill").click()
+                except Exception:  # noqa: BLE001 - a not-yet-started pane closes directly
+                    pass
+                mobile.wait_for_function(
+                    "document.querySelectorAll('.sure-tabs__panel:not([hidden]) .sure-pane').length === 1",
                     timeout=12000,
                 )
                 checked.append(f"{width}x{height}")

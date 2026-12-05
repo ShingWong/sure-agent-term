@@ -2,11 +2,12 @@
 
 # UI
 
-`ui/` is the M3a/M3b/M3c browser shell (version 0.3.2). It is a real terminal
+`ui/` is the M3/M4 browser shell (version 0.4.0). It is a real terminal
 surface, not the old M2 status page: login, authenticated config, a single relay
-socket, 1/2/4 xterm panes, the live buffer/clipboard/print work, the M3b-2
-settings/CRUD drawer and the v0.3.1 Connections panel. `ui/index.html` is the
-source template; `ui/dist` is the built output embedded by `sure-pack`.
+socket, a multi-tab workspace with per-tab splits, persistent-session reattach,
+the live buffer/clipboard/print work, the settings/CRUD drawer, the Sessions/
+Geometry panels and the v0.3.1 Connections panel. `ui/index.html` is the source
+template; `ui/dist` is the built output embedded by `sure-pack`.
 
 ## Build
 
@@ -23,7 +24,7 @@ npm run build:ui   # or npm run build
 - `ui/dist/themes/{positronic,nord,forest,dracula,dark,vision-system,vision-atkinson}.css`
   (the CRT/Amber/Green/White choices reuse `positronic.css` and drive the
   console layer's `data-phosphor`/`data-scanlines` attributes)
-  from `@shing.wong/sure-ui/compose` with `console: true`
+  from `@shing.wong/sure-ui/compose` with `console: true, tabs: true`
 
 `ui/dist` is gitignored. The CLI default is `ui/dist`; `--ui-dir` and
 `SURE_TERM_UI_DIR` still override it.
@@ -142,6 +143,40 @@ npm run build:ui   # or npm run build
   `Ctrl+Shift+C` copies to CLIPBOARD, or enable PuTTY mode to mirror selection
   immediately. The terminal remains the source of truth.
 
+## M4 multi-tab workspace and persistent sessions
+
+- **Tabs:** `@shing.wong/sure-ui@0.4.0` `createTabStore`/`tablistKeyAction` plus
+  the `tabs` CSS family. `ui/src/workspace-ui.ts` renders `.sure-tabs` and the
+  per-tab split tree; inactive `.sure-tabs__panel` elements stay mounted with
+  `hidden`, and xterm is never disposed on a tab switch.
+- **Splits:** `ui/src/splits.ts` is a pure four-leaf tree. `horizontal` is
+  side-by-side, `vertical` stacks, ratios clamp to 15–85%, and the mobile
+  media query stacks horizontal splits below 720px. Drag a
+  `.sure-split__divider` or use its arrow keys.
+- **Sessions:** `ui/src/session-client.ts` owns xterm and the
+  `POST /api/sessions`/`attach`/`detach` lifecycle. `SnapshotAssembler` in
+  `ui/src/protocol.ts` reassembles `snapshot-start`/chunks/`snapshot-end`
+  before the attach response and buffers post-barrier binary frames per pane.
+- **Persistence:** `localStorage["sure-agent-term.tabs.v1"]` stores the tab order,
+  active tab, split tree and session ids (no scrollback, no secrets). On relay
+  ready the shell reconciles `GET /api/sessions`, reattaches live ids, and marks
+  missing ids `session ended` with a **Restart shell** action.
+- **Geometry:** `ui/src/geometry.ts` computes fixed font sizes without a CSS
+  transform; `computeFixedFontScale` keeps xterm mouse hit-testing exact and lets
+  `.sure-pane__scroll` provide native overflow. Settings → Terminal has the
+  live-pane card, presets and host defaults. `POST /api/hosts` accepts an
+  optional per-host `geometry` profile.
+- **Close prompt:** a tab/split close with running sessions offers
+  Kill/Detach/Cancel. Detach pre-flights `maxDetachedSessions`; a partial
+  failure removes only the already-detached panes and leaves the rest open.
+- **Keybindings:** `Alt+Shift+T/W/]/[/1…9/D/E`; `Alt+Arrow` moves split focus
+  only from the tab strip, pane headers or split dividers, never from xterm.
+- **Tests:** `ui/test/splits.test.mjs`, `geometry.test.mjs`, the new
+  `protocol.test.mjs` assembler cases and `settings.test.mjs` parsers. The
+  Playwright matrix is 22/22, including hidden-tab refit, split focus, geometry
+  lock, fit-floor, alternate-screen clear, reload reattach, stale-tab restart
+  and the updater live-session warning.
+
 ## Browser permission limits
 
 The Clipboard API is only available in a secure context (HTTPS or
@@ -157,9 +192,10 @@ truth.
 ## M3c browser proof
 
 - `e2e/` runs the real host and drives this UI through Chromium via
-  `sure-web-testing`'s `BrowserManager` (ADR-031). It covers login, 1/2/4 panes,
-  focus, FIT resize, selection/copy, paste and the fallback, print/export,
-  approvals, updates, reconnect and logout.
+  `sure-web-testing`'s `BrowserManager` (ADR-031). It covers login, tabs,
+  hidden-tab refit, splits, geometry/font scaling, selection/copy, paste and
+  the fallback, print/export, approvals, updates, reload reattach, stale-tab
+  restart and logout. The matrix is 22/22.
 - The matrix caught the Print Screen viewport bug: xterm 6 keeps the viewport
   height on `Terminal.rows`, not on `IBuffer`. `visibleBufferLines` now takes
   that value explicitly.
@@ -175,9 +211,10 @@ truth.
 
 ## Tests
 
-`ui/test/*.test.mjs` covers frame decoding, base64, sequences/resync, pane
-layout, menu labels, the relay URL, clipboard/print actions, the CRUD form
-state, the settings/approval/updater state and the Print Screen viewport shape;
-`build.test.mjs` checks the
-emitted artifacts, the generated sure-form/sure-table/settings markup and the
-closed-dialog rule. They run under `node --test` without a browser.
+`ui/test/*.test.mjs` covers frame decoding, base64, sequences/resync, split-tree
+operations, font-scale math, the snapshot assembler, menu labels, the relay URL,
+clipboard/print actions, the CRUD form state, session/host-settings parsers, the
+approval/updater state and the Print Screen viewport shape; `build.test.mjs`
+checks the emitted artifacts, the generated sure-form/sure-table/settings markup,
+the tabs CSS family and the closed-dialog rule. They run under `node --test`
+without a browser.

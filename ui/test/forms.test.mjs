@@ -22,11 +22,16 @@ test("every resource starts with valid empty state", () => {
     address: "",
     port: "",
     username: "",
+    geometry_mode: "",
+    geometry_cols: "",
+    geometry_rows: "",
+    geometry_font_scale: "",
+    geometry_min_font_px: "",
   });
   assert.deepEqual(emptyValues("group"), { name: "" });
   assert.deepEqual(emptyValues("key"), { name: "", value: "" });
   assert.deepEqual(emptyValues("scriptlet"), { name: "", mode: "semi-auto", body: "" });
-  assert.equal(RESOURCE_FIELDS.host.length, 5);
+  assert.equal(RESOURCE_FIELDS.host.length, 10);
   assert.equal(RESOURCE_FIELDS.scriptlet.some((field) => field.control === "textarea"), true);
   const keyValue = RESOURCE_FIELDS.key.find((field) => field.name === "value");
   assert.equal(keyValue?.control, "textarea");
@@ -84,6 +89,11 @@ test("valuesFromRecord copies product fields and clears the key value", () => {
     address: "127.0.0.1",
     port: "22",
     username: "dev",
+    geometry_mode: "",
+    geometry_cols: "",
+    geometry_rows: "",
+    geometry_font_scale: "",
+    geometry_min_font_px: "",
   });
   const key = valuesFromRecord("key", { name: "api", value: "hidden" });
   assert.deepEqual(key, { name: "api", value: "" });
@@ -114,6 +124,55 @@ test("create payloads are trimmed and typed for each endpoint", () => {
   assert.deepEqual(
     createPayload("scriptlet", { name: " build ", mode: "auto", body: "npm test\nnpm run build\n" }),
     { name: "build", mode: "auto", body: "npm test\nnpm run build\n" },
+  );
+});
+
+test("host geometry fields validate and serialize only when set", () => {
+  const base = {
+    name: "lab",
+    kind: "ssh",
+    address: "127.0.0.1",
+    port: "22",
+    username: "dev",
+  };
+  assert.deepEqual(createPayload("host", base), {
+    name: "lab",
+    kind: "ssh",
+    address: "127.0.0.1",
+    port: 22,
+    username: "dev",
+  });
+  assert.deepEqual(
+    createPayload("host", {
+      ...base,
+      geometry_mode: "fixed",
+      geometry_cols: "132",
+      geometry_rows: "43",
+      geometry_font_scale: "fit-floor",
+      geometry_min_font_px: "12",
+    }),
+    {
+      name: "lab",
+      kind: "ssh",
+      address: "127.0.0.1",
+      port: 22,
+      username: "dev",
+      geometry: {
+        mode: "fixed",
+        cols: 132,
+        rows: 43,
+        fontScale: "fit-floor",
+        minFontPx: 12,
+      },
+    },
+  );
+  assert.match(
+    validateResource("host", { ...base, geometry_cols: "10" }).geometry_cols,
+    /20\.\.500/,
+  );
+  assert.match(
+    validateResource("host", { ...base, geometry_mode: "weird" }).geometry_mode,
+    /adaptive or fixed/,
   );
 });
 

@@ -882,3 +882,154 @@ dialog.sure-dialog {
   background: var(--console-bg, var(--surface, #14171f));
   color: var(--console-fg, var(--muted, #9aa3b5));
 }
+
+/* M4: multi-tab workspace and per-tab splits ----------------------------- */
+
+#workspace {
+  height: 100%;
+}
+
+.sure-tabs__panels {
+  position: relative;
+}
+
+.sure-tabs__panel {
+  padding: 0.45rem;
+}
+
+.sure-split {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sure-split--horizontal {
+  flex-direction: row;
+}
+
+.sure-split--vertical {
+  flex-direction: column;
+}
+
+.sure-split__child {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sure-split__child > .sure-pane {
+  width: 100%;
+  height: 100%;
+}
+
+.sure-split__divider {
+  position: relative;
+  flex: 0 0 5px;
+  align-self: stretch;
+  background: transparent;
+  cursor: col-resize;
+}
+
+.sure-split--vertical > .sure-split__divider {
+  cursor: row-resize;
+}
+
+.sure-split__divider:hover,
+.sure-split__divider:focus-visible,
+.sure-split__divider.is-dragging {
+  background: var(--console-accent, var(--primary, #7c9cff));
+  outline: none;
+}
+
+.sure-pane {
+  width: 100%;
+  height: 100%;
+}
+
+.sure-pane__scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-color: var(--console-border, var(--border, #646d84)) transparent;
+}
+
+.sure-pane__scroll > .sure-pane__terminal {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 0.3rem 0.35rem;
+}
+
+.sure-pane__header {
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.sure-pane__geometry,
+.sure-pane__reattach,
+.sure-pane__close {
+  padding: 0.05rem 0.35rem;
+  border: 1px solid transparent;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.66rem;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.sure-pane__geometry {
+  color: var(--console-accent, var(--primary, #7c9cff));
+  border-color: var(--console-border, var(--border, #646d84));
+}
+
+.sure-pane__reattach {
+  color: var(--console-accent, var(--primary, #7c9cff));
+  border-color: var(--console-accent, var(--primary, #7c9cff));
+}
+
+.sure-pane__close {
+  margin-inline-start: auto;
+}
+
+.sure-pane__geometry:hover,
+.sure-pane__reattach:hover,
+.sure-pane__close:hover {
+  background: var(--console-border, var(--highlight, #1b1f2a));
+}
+
+.sure-tabs__sheet-row {
+  display: block;
+  width: 100%;
+  text-align: start;
+}
+
+.sure-session-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--border, #646d84);
+  font-size: 0.82rem;
+}
+
+@media (max-width: 720px) {
+  .sure-split--horizontal {
+    flex-direction: column;
+  }
+
+  .sure-split--horizontal > .sure-split__divider {
+    cursor: row-resize;
+  }
+
+  .sure-tabs__panel {
+    padding: 0.25rem;
+  }
+}
