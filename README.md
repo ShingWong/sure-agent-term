@@ -61,6 +61,28 @@ Flags: `sh install.sh --version v0.4.1` (or `--uninstall`); on Windows save
 Supported assets are `linux-x64` and `win32-x64`; macOS is not built in this
 milestone.
 
+### Android and mobile browsers
+
+There is no Android APK or PWA in v0.4.1; both are deferred to `1.0`. The
+console is a browser UI served by the host, so Android Chrome can use the same
+loopback-only host:
+
+1. Start the host on the computer (`sure-agent-term serve --ui`). It prints the
+   UI URL, normally `http://127.0.0.1:8798/`.
+2. **USB:** enable Developer options and USB debugging, connect the phone, then
+   run `adb reverse tcp:8798 tcp:8798`. Open `http://127.0.0.1:8798/` in
+   Chrome. Same-port tunnels need no extra configuration.
+3. **SSH or Tailscale:** forward the same port, for example
+   `ssh -L 8798:127.0.0.1:8798 user@host`, then open
+   `http://127.0.0.1:8798/`. A different local port (for example
+   `-L 9000:127.0.0.1:8798`) requires
+   `SURE_TERM_ALLOWED_ORIGINS=http://127.0.0.1:9000` on the host.
+4. Sign in with the local admin account. "Add to Home screen" is only a browser
+   shortcut; it is not an offline PWA.
+
+The host intentionally refuses non-loopback binds. Do not expose it directly on
+a LAN interface; use a same-port tunnel or an allow-listed reverse proxy.
+
 ## Packages
 
 | Package | Status | Purpose |
