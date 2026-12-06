@@ -269,6 +269,23 @@ Planned:
 - Packaging follows the Sure helper pattern; no new runtime dependency is
   implied by federation.
 
+## Android track (post-M4)
+
+The standalone Android APK is a post-M4 track delivered through
+`sure-android-helper`, the generic Android host runtime. It is not part of M5
+and it is not shipped by `v0.4.1`.
+
+- The product-local native plugin stays in this repository
+  (`packages/host-android-plugin`); `sure-android-helper` stays generic and
+  carries no terminal or session logic.
+- SSH2 is pure-JVM first, measured by a dedicated Android pre-flight spike,
+  with mandatory known-hosts / TOFU host-key verification and no security
+  regression against the desktop client.
+- A local on-device PTY is optional and only after a dedicated spike. If the
+  Android platform blocks it, the APK ships honestly as SSH-only; a local
+  shell is never faked.
+- Offline PWA support remains deferred to `1.0` and is not part of this track.
+
 ## Re-scope rules
 
 - M0/M1 must never depend on M2–M4 to pass a gate.

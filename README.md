@@ -5,8 +5,9 @@ part of Project Sure. The terminal core is deterministic, zero-I/O
 AssemblyScript; the host owns every side effect.
 
 **Status: M0–M4 delivered (version 0.4.1).** Real Positronic federation and
-explicit SSH host-key trust UX are planned for M5 (`v0.5.0`); Android APK and
-offline PWA support are deferred to `1.0`.
+explicit SSH host-key trust UX are planned for M5 (`v0.5.0`); a standalone
+Android APK is planned for the post-M4 Android track delivered through
+`sure-android-helper`, while offline PWA support remains deferred to `1.0`.
 
 ## Highlights
 
@@ -64,9 +65,11 @@ in this milestone.
 
 ### Using from Android or mobile browsers
 
-There is no Android APK or offline PWA in `v0.4.1` (both are deferred to `1.0`).
-Because the console is served over HTTP/WebSocket by the loopback host, mobile
-browsers can connect over a same-port tunnel:
+There is no Android APK in `v0.4.1`; the standalone APK is planned for the
+post-M4 Android track delivered through `sure-android-helper`. Offline PWA
+support remains deferred to `1.0`. Until that APK ships, the tunnel is the
+interim path: because the console is served over HTTP/WebSocket by the loopback
+host, mobile browsers can connect over a same-port tunnel:
 
 1. Start the host on your computer: `sure-agent-term serve --ui` (listens on
    `http://127.0.0.1:8798/` by default).
