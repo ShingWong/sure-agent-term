@@ -80,7 +80,7 @@ jobs:
           path: |
             dist/${{ matrix.asset }}
             dist/latest-${{ matrix.platform }}-${{ matrix.arch }}.json
-          retention-days: 7
+          retention-days: 1
 
   publish:
     name: publish
