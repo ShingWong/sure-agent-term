@@ -571,6 +571,8 @@ network. The running version is `TERM_VERSION` and the build is
   merges them into `latest.json`, renders `install.sh`/`install.ps1` through the
   shared helper, and publishes all five. Asset URLs in the manifest are
   tag-specific; only the manifest itself is fetched from `releases/latest`.
+  Platform binaries are uploaded as Actions artifacts only to feed the
+  `publish` job in the same run, with one-day retention.
 - `POST /__update/download` and `POST /__update/apply` additionally require
   `x-sure-term: 1` (a header a cross-origin form cannot set) and, when an
   `Origin` is present, a loopback UI origin. A missing cookie is 401; a missing
